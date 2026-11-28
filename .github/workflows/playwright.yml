@@ -4,11 +4,6 @@ on:
   workflow_dispatch:
   workflow_call:
     inputs:
-      publish_report:
-        description: Publish this run to the persistent visual dashboard
-        required: false
-        type: boolean
-        default: false
       upload_artifacts:
         description: Retain the report and diagnostics as GitHub artifacts
         required: false
@@ -29,13 +24,6 @@ on:
         required: false
         type: boolean
         default: false
-    secrets:
-      S3_ACCESS_KEY_ID:
-        description: Access key used to publish visual reports
-        required: false
-      S3_SECRET_ACCESS_KEY:
-        description: Secret key used to publish visual reports
-        required: false
 
 permissions:
   contents: read
@@ -61,6 +49,8 @@ jobs:
         shard: [1, 2, 3, 4, 5, 6]
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
       # Boots beside pnpm install so the harness does not wait on Testcontainers after install.
       - name: Start Postgres
         uses: ./.github/actions/start-postgres
@@ -162,6 +152,8 @@ jobs:
             agent_browser: false
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
       - name: Start Postgres
         uses: ./.github/actions/start-postgres
       - uses: ./.github/actions/setup-workspace
@@ -204,6 +196,8 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
       - uses: ./.github/actions/setup-workspace
         with:
           playwright: "true"
@@ -238,15 +232,11 @@ jobs:
           (needs.heavy.result == 'success' || (inputs.e2e == 'false' && needs.heavy.result == 'skipped')) &&
           (needs.www-screenshots.result == 'success' || (inputs.www == 'false' && needs.www-screenshots.result == 'skipped'))
         }}
-    outputs:
-      history_entry: ${{ steps.publish.outputs.history_entry }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-      # Only the report publisher needs the workspace; merging the shard reports needs Playwright alone.
-      - uses: ./.github/actions/setup-workspace
-        if: inputs.publish_report
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
-        if: ${{ !inputs.publish_report }}
         with:
           node-version: 24
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
@@ -351,27 +341,6 @@ jobs:
             test-report/e2e
           retention-days: 7
           if-no-files-found: warn
-      - name: Publish Playwright visual report
-        id: publish
-        if: ${{ !cancelled() && inputs.publish_report }}
-        env:
-          AWS_ACCESS_KEY_ID: ${{ secrets.S3_ACCESS_KEY_ID }}
-          AWS_SECRET_ACCESS_KEY: ${{ secrets.S3_SECRET_ACCESS_KEY }}
-          AWS_DEFAULT_REGION: ${{ vars.S3_REGION }}
-          AWS_EC2_METADATA_DISABLED: "true"
-          S3_BUCKET: ${{ vars.S3_BUCKET }}
-          S3_ENDPOINT: ${{ vars.S3_ENDPOINT }}
-          PLAYWRIGHT_PUBLIC_BASE_URL: ${{ vars.PLAYWRIGHT_PUBLIC_BASE_URL }}
-          PLAYWRIGHT_RESULT: ${{ env.SUITES_PASSED == 'true' && job.status == 'success' && 'success' || 'failure' }}
-          PLAYWRIGHT_RUN_ATTEMPT: ${{ github.run_attempt }}
-          PLAYWRIGHT_RUN_ID: ${{ github.run_id }}
-          PLAYWRIGHT_RUN_NUMBER: ${{ github.run_number }}
-          PLAYWRIGHT_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-          PLAYWRIGHT_SHA: ${{ github.sha }}
-          PLAYWRIGHT_EVENT: ${{ github.event_name }}
-          PLAYWRIGHT_BRANCH: ${{ github.ref_name }}
-          PLAYWRIGHT_UPDATE_HISTORY: "false"
-        run: bash scripts/publish-playwright-report.sh
       - name: Fail when a shard, heavy spec, or homepage capture failed
         if: env.SUITES_PASSED != 'true'
         env:
@@ -383,13 +352,3 @@ jobs:
           echo "Heavy page-browser/pages finished with: $HEAVY_RESULT" >&2
           echo "Marketing homepage screenshots finished with: $WWW_RESULT" >&2
           exit 1
-
-  history:
-    needs: playwright
-    if: ${{ !cancelled() && inputs.publish_report && needs.playwright.outputs.history_entry != '' }}
-    uses: ./.github/workflows/publish-playwright-history.yml
-    with:
-      entry: ${{ needs.playwright.outputs.history_entry }}
-    secrets:
-      S3_ACCESS_KEY_ID: ${{ secrets.S3_ACCESS_KEY_ID }}
-      S3_SECRET_ACCESS_KEY: ${{ secrets.S3_SECRET_ACCESS_KEY }}
