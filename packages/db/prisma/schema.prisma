@@ -2436,6 +2436,7 @@ model MemoryHistoryWrite {
   secretKind   String
   secretVersion String
   writeState   String   @default("unconfirmed")
+  pendingReceipt String?
   cleanupState String   @default("live")
   createdAt    DateTime @default(now())
 

@@ -55,9 +55,12 @@ export async function removeRetiredMemoryHistory(
         if (locked?.cleanupState === "removed") return "removed";
         if (locked?.cleanupState !== "pending") return "blocked";
         async function set(cleanupState: string) {
-          await tx.memoryHistoryWrite.update({ where: { id: item.id }, data: { cleanupState } });
+          await tx.memoryHistoryWrite.update({
+            where: { id: item.id },
+            data: { cleanupState, ...(cleanupState === "removed" ? { pendingReceipt: null } : {}) },
+          });
         }
-        if (item.writeState !== "accepted") {
+        if (item.writeState !== "accepted" && !item.pendingReceipt) {
           await set("ambiguous");
           return "blocked";
         }
@@ -82,9 +85,22 @@ export async function removeRetiredMemoryHistory(
           return "blocked";
         }
         const signal = deadlineSignal(30_000, context.signal);
+        const cleanupContext = { ...context, userId: item.userId, botId: item.botId, signal };
+        if (item.pendingReceipt) {
+          if (!provider.retainedConversationSettled) {
+            await set("ambiguous");
+            return "blocked";
+          }
+          const receipt = await provider.retainedConversationSettled(
+            item.pendingReceipt,
+            cleanupContext,
+            { requireTerminalReceipt: true },
+          );
+          if (!receipt.ok || !receipt.value.settled) return "retry";
+        }
         const purged = await provider.purgeHistory(
           { botId: item.botId, threadId: item.threadId, generations: [item.generation] },
-          { ...context, userId: item.userId, botId: item.botId, signal },
+          cleanupContext,
         );
         if (!purged.ok) return "retry";
         await set("removed");

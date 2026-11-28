@@ -6,6 +6,7 @@ import type {
 } from "@rakazo/adapter-kit";
 import { deadlineSignal, redactedRanges } from "@rakazo/core";
 import type { Prisma, PrismaClient } from "@rakazo/db";
+import { secretVersion } from "./memory-history-origin.js";
 
 export interface BotMemoryGeneration {
   spaceId: string;
@@ -19,8 +20,6 @@ export interface BotMemoryGeneration {
   secretId: string;
   ciphertext: string;
 }
-
-import { secretVersion } from "./memory-history-origin.js";
 
 const unavailable = { ok: false, error: "The memory connection is unavailable." } as const;
 
@@ -63,7 +62,7 @@ export function guardBotMemoryProvider(
     botId: string,
     effect: (callContext: AdapterContext) => Promise<SemanticMemoryResponse<T>>,
     history?: { threadId: string; generation: number; direct: boolean },
-    acknowledged: (value: T) => boolean = () => true,
+    pendingReceipt?: (value: T) => string | undefined,
   ): Promise<SemanticMemoryResponse<T>> {
     if (context.spaceId !== bound.spaceId || context.botId !== bound.botId || botId !== bound.botId)
       return unavailable;
@@ -163,10 +162,15 @@ export function guardBotMemoryProvider(
       }
       return await run(async (tx) => {
         const result = await effect({ ...context, signal });
-        if (id && result.ok && acknowledged(result.value)) {
-          await tx.memoryHistoryWrite.update({ where: { id }, data: { writeState: "accepted" } });
+        if (!result.ok || containsCredential(result.value)) return unavailable;
+        if (id) {
+          const receipt = pendingReceipt?.(result.value);
+          await tx.memoryHistoryWrite.update({
+            where: { id },
+            data: receipt ? { pendingReceipt: receipt } : { writeState: "accepted" },
+          });
         }
-        return result.ok && !containsCredential(result.value) ? result : unavailable;
+        return result;
       });
     } catch {
       return unavailable;
@@ -226,7 +230,7 @@ export function guardBotMemoryProvider(
                 generation: request.generation,
                 direct: request.conversation === "direct",
               },
-              (value) => !value.pending,
+              (value) => value.pending,
             ),
         }
       : {}),
