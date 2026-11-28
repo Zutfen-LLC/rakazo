@@ -41,14 +41,15 @@ export function BotMemoryProviderSettings({ botId }: { botId: string }) {
   const [scopeDraft, setScope] = useState<Scope | null>(null);
   const scope = scopeDraft ?? config?.defaultMemoryScope ?? "isolated";
   const [editing, setEditing] = useState(false);
+  const resetDraft = () => {
+    setProvider("");
+    setScope(null);
+    setEditing(false);
+  };
   const save = useSave<SaveInput, Config>({
     save: (input, rpc) => rpc.memory.saveBotProviderConfig(input) as Promise<Config>,
     stale: [queries.memory.botProviderConfig.queryKey({ input: { botId } })],
-    onSaved: () => {
-      setProvider("");
-      setScope(null);
-      setEditing(false);
-    },
+    onSaved: resetDraft,
   });
   const id = useId();
   if (unavailable) return null;
@@ -137,7 +138,12 @@ export function BotMemoryProviderSettings({ botId }: { botId: string }) {
               onSubmit={(value) => submit(value)}
             />
           )}
-          <div className="flex gap-2">
+          <div className="flex flex-wrap gap-2">
+            {editing ? (
+              <Button variant="ghost" disabled={save.pending} onClick={resetDraft}>
+                <Trans>Cancel</Trans>
+              </Button>
+            ) : null}
             {config.mode === "CUSTOM" && !editing ? (
               <Button variant="secondary" onClick={() => setEditing(true)}>
                 <Trans>Edit</Trans>

@@ -36,6 +36,13 @@ export function BotMemoryProviderSettings({ botId }: { botId: string }) {
     ...(selected?.id === config?.provider ? config?.settings : {}),
     ...settingsDraft,
   };
+  const resetDraft = () => {
+    setMode(null);
+    setSettings({});
+    setCredentials({});
+    setScope(null);
+    setProviderId("");
+  };
   const save = useSave({
     save: async (mode: Mode, send) => {
       if (!config) throw new Error(t`Could not load memory settings`);
@@ -55,11 +62,7 @@ export function BotMemoryProviderSettings({ botId }: { botId: string }) {
     },
     onSaved: () => {
       configQuery.refetch();
-      setMode(null);
-      setSettings({});
-      setCredentials({});
-      setScope(null);
-      setProviderId("");
+      resetDraft();
     },
   });
   const failure = configQuery.error ?? providersQuery.error ?? save.error;
@@ -75,6 +78,13 @@ export function BotMemoryProviderSettings({ botId }: { botId: string }) {
     return null;
   }
   const activeMode = modeDraft ?? config.mode;
+  const dirty =
+    activeMode !== config.mode ||
+    providerId !== "" ||
+    scopeDraft !== null ||
+    Object.keys(settingsDraft).length > 0 ||
+    Object.keys(credentials).length > 0;
+  const cannotSave = !dirty || save.pending || (activeMode === "CUSTOM" && !selected);
   return (
     <SettingsGroup label={t`Memory provider`}>
       <MenuPicker
@@ -163,10 +173,19 @@ export function BotMemoryProviderSettings({ botId }: { botId: string }) {
           {errorText(failure, t`Could not save memory settings`)}
         </Text>
       ) : null}
+      {dirty ? (
+        <SettingsRow
+          accessibilityRole="button"
+          title={t`Cancel`}
+          disabled={save.pending}
+          onPress={resetDraft}
+        />
+      ) : null}
       <SettingsRow
         accessibilityRole="button"
         title={save.pending ? t`Saving…` : t`Save memory settings`}
-        dimmed={save.pending || (activeMode === "CUSTOM" && !selected)}
+        disabled={cannotSave}
+        dimmed={cannotSave}
         onPress={() => save.run(activeMode)}
       />
     </SettingsGroup>
