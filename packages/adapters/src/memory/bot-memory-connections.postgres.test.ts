@@ -14,39 +14,67 @@ const describePostgres =
 
 async function withProviderFixture(
   exercise: (fixture: {
-    ids: { space: string; otherSpace: string; user: string; a: string; b: string; secretA: string };
+    ids: {
+      space: string;
+      otherSpace: string;
+      user: string;
+      a: string;
+      b: string;
+      secretA: string;
+      secretC: string;
+    };
     db: ReturnType<typeof createDb>;
     prisma: ReturnType<typeof createDb>["prisma"];
-    received: Array<{ auth: string; path: string; method: string }>;
+    received: Array<{ auth: string; path: string; method: string; endpoint: string }>;
     context: (botId: string) => AdapterContext;
     resolveConnection: SpaceMemoryProviderResolver["resolve"];
     recall: (botId: string) => Promise<void>;
-    save: (botId: string, history?: { threadId: string; generation: number }) => Promise<void>;
+    save: (
+      botId: string,
+      history?: { threadId: string; generation: number },
+      expected?: boolean,
+    ) => Promise<void>;
     restartResolver: () => void;
     setEchoCredential: (value: boolean) => void;
     resolver: SpaceMemoryProviderResolver;
+    replacementEndpoint: string;
+    failNextWrite: () => void;
   }) => Promise<void>,
 ) {
   const keys = new Map([
     ["Bearer synthetic-memory-alpha", "A"],
     ["Bearer synthetic-memory-beta", "B"],
+    ["Bearer synthetic-memory-charlie", "C"],
     ["Bearer synthetic-memory-space", "Space"],
   ]);
-  const received: Array<{ auth: string; path: string; method: string }> = [];
+  const received: Array<{ auth: string; path: string; method: string; endpoint: string }> = [];
   let echoCredential = false;
-  const server = createServer((req, res) => {
-    req.resume();
-    const auth = keys.get(req.headers.authorization ?? "");
-    received.push({ auth: auth ?? "unrecognized", path: req.url ?? "", method: req.method ?? "" });
-    res.writeHead(auth ? 200 : 401, { "Content-Type": "application/json" });
-    res.end(
-      JSON.stringify({ results: echoCredential ? [{ memory: req.headers.authorization }] : [] }),
-    );
-  });
-  await new Promise<void>((resolve, reject) => {
-    server.once("error", reject);
-    server.listen(0, "127.0.0.1", resolve);
-  });
+  let failWrite = false;
+  async function startEndpoint(endpoint: string) {
+    const server = createServer((req, res) => {
+      req.resume();
+      const auth = keys.get(req.headers.authorization ?? "");
+      received.push({
+        auth: auth ?? "unrecognized",
+        path: req.url ?? "",
+        method: req.method ?? "",
+        endpoint,
+      });
+      const failed = failWrite && req.method === "POST" && !(req.url ?? "").endsWith("/search");
+      if (failed) failWrite = false;
+      res.writeHead(!auth ? 401 : failed ? 503 : 200, { "Content-Type": "application/json" });
+      res.end(
+        JSON.stringify({ results: echoCredential ? [{ memory: req.headers.authorization }] : [] }),
+      );
+    });
+    await new Promise<void>((resolve, reject) => {
+      server.once("error", reject);
+      server.listen(0, "127.0.0.1", resolve);
+    });
+    return { server, url: `http://127.0.0.1:${(server.address() as AddressInfo).port}` };
+  }
+  const initial = await startEndpoint("initial");
+  const replacement = await startEndpoint("replacement");
   vi.stubEnv("MCP_ALLOW_PRIVATE_ENDPOINT", "true");
   const db = createDb(databaseUrl!, { encryptContent: false });
   const owner = createDb(ownerUrl!, { encryptContent: false });
@@ -60,11 +88,13 @@ async function withProviderFixture(
     b: randomUUID(),
     secretA: randomUUID(),
     secretB: randomUUID(),
+    secretC: randomUUID(),
     spaceSecret: randomUUID(),
   };
   const credentials = {
     [ids.secretA]: "synthetic-memory-alpha",
     [ids.secretB]: "synthetic-memory-beta",
+    [ids.secretC]: "synthetic-memory-charlie",
     [ids.spaceSecret]: "synthetic-memory-space",
   };
   const secrets = {
@@ -76,7 +106,7 @@ async function withProviderFixture(
   } as unknown as SecretStore;
   const settings = {
     mode: "local",
-    baseUrl: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
+    baseUrl: initial.url,
   };
   function context(botId: string): AdapterContext {
     return {
@@ -108,6 +138,7 @@ async function withProviderFixture(
     for (const [id, kind] of [
       [ids.secretA, "bot-memory-provider"],
       [ids.secretB, "bot-memory-provider"],
+      [ids.secretC, "bot-memory-provider"],
       [ids.spaceSecret, "memory-provider"],
     ] as const) {
       await prisma.secret.create({
@@ -162,7 +193,11 @@ async function withProviderFixture(
       );
       expect(output).toEqual({ ok: true, value: [] });
     }
-    async function save(botId: string, history?: { threadId: string; generation: number }) {
+    async function save(
+      botId: string,
+      history?: { threadId: string; generation: number },
+      expected = true,
+    ) {
       const resolved = await resolveConnection(ids.space, botId);
       expect(resolved).not.toBeNull();
       const output = await runAsTenant({ spaceId: ids.space, userId: ids.user }, () =>
@@ -178,7 +213,7 @@ async function withProviderFixture(
           { ...context(botId), ...(history ? { threadId: history.threadId } : {}) },
         ),
       );
-      expect(output.ok).toBe(true);
+      expect(output.ok).toBe(expected);
     }
     await exercise({
       ids,
@@ -190,6 +225,10 @@ async function withProviderFixture(
       recall,
       save,
       resolver,
+      replacementEndpoint: replacement.url,
+      failNextWrite: () => {
+        failWrite = true;
+      },
       restartResolver: () => {
         resolver = new SpaceMemoryProviderResolver(db.prisma, secrets);
       },
@@ -206,7 +245,8 @@ async function withProviderFixture(
       await Promise.all([
         db.pool.end(),
         owner.pool.end(),
-        new Promise<void>((resolve) => server.close(() => resolve())),
+        new Promise<void>((resolve) => initial.server.close(() => resolve())),
+        new Promise<void>((resolve) => replacement.server.close(() => resolve())),
       ]);
     }
   }
@@ -336,4 +376,80 @@ describePostgres("per-bot memory resolution against PostgreSQL and HTTP", () => 
       ).resolves.toBe("removed");
       expect(received.slice(originalWrite)).toHaveLength(1);
     }));
+
+  it.each([
+    { scenario: "when the original credential remains authorized", revoked: false },
+    { scenario: "after explicit revocation of the original credential", revoked: true },
+  ])("routes each historical generation only to its own origin $scenario", ({ revoked }) =>
+    withProviderFixture(
+      async ({ ids, prisma, received, context, save, resolver, replacementEndpoint }) => {
+        const actor = context(ids.a);
+        const thread = await prisma.thread.create({
+          data: { spaceId: ids.space, userId: ids.user, botId: ids.a },
+        });
+        await save(ids.a, { threadId: thread.id, generation: 0 });
+        await prisma.thread.update({
+          where: { id: thread.id },
+          data: { historyCompactionGeneration: 1 },
+        });
+        await prisma.botMemoryConnection.update({
+          where: { botId_spaceId: { botId: ids.a, spaceId: ids.space } },
+          data: {
+            revision: randomUUID(),
+            secretId: ids.secretC,
+            settings: { mode: "local", baseUrl: replacementEndpoint },
+          },
+        });
+        await save(ids.a, { threadId: thread.id, generation: 1 });
+        await prisma.thread.delete({ where: { id: thread.id } });
+        const [older, newer] = await prisma.memoryHistoryWrite.findMany({
+          where: { threadId: thread.id },
+          orderBy: { generation: "asc" },
+        });
+        expect(older?.generation).toBe(0);
+        expect(newer?.generation).toBe(1);
+        if (revoked) await prisma.secret.delete({ where: { id: ids.secretA } });
+        const attempt = (originId: string) =>
+          runAsTenant(actor, () =>
+            resolver.removeRetiredHistory(actor, { kind: "origin", originId }),
+          );
+        await expect(attempt(older!.id)).resolves.toBe(revoked ? "blocked" : "removed");
+        await expect(attempt(newer!.id)).resolves.toBe("removed");
+        expect(received.map(({ auth, method, endpoint }) => [auth, method, endpoint])).toEqual([
+          ["A", "POST", "initial"],
+          ["C", "POST", "replacement"],
+          ...(revoked ? [] : [["A", "DELETE", "initial"]]),
+          ["C", "DELETE", "replacement"],
+        ]);
+        expect(
+          await prisma.memoryHistoryWrite.findUnique({ where: { id: older!.id } }),
+        ).toMatchObject({ cleanupState: revoked ? "credential_unavailable" : "removed" });
+      },
+    ),
+  );
+
+  it("preserves an ambiguous write and does not treat an unconfirmed provider result as removed", () =>
+    withProviderFixture(
+      async ({ ids, prisma, received, context, save, resolver, failNextWrite }) => {
+        const actor = context(ids.a);
+        const thread = await prisma.thread.create({
+          data: { spaceId: ids.space, userId: ids.user, botId: ids.a },
+        });
+        failNextWrite();
+        await save(ids.a, { threadId: thread.id, generation: 0 }, false);
+        await prisma.thread.delete({ where: { id: thread.id } });
+        const origin = await prisma.memoryHistoryWrite.findFirstOrThrow({
+          where: { threadId: thread.id },
+        });
+        await expect(
+          runAsTenant(actor, () =>
+            resolver.removeRetiredHistory(actor, { kind: "origin", originId: origin.id }),
+          ),
+        ).resolves.toBe("blocked");
+        expect(received.map(({ auth, method }) => [auth, method])).toEqual([["A", "POST"]]);
+        expect(
+          await prisma.memoryHistoryWrite.findUnique({ where: { id: origin.id } }),
+        ).toMatchObject({ cleanupState: "ambiguous" });
+      },
+    ));
 });
