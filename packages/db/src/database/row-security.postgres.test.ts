@@ -241,11 +241,35 @@ describePostgres("row-level security (PostgreSQL)", () => {
       for (const [table, data] of rowsFor(t, "fixture")) {
         await Reflect.get(o, table).create({ data });
       }
+      await owner.pool.query(
+        `INSERT INTO bot_memory_connections ("botId", "spaceId", mode, revision, "updatedAt")
+         VALUES ($1, $2, 'INHERIT', 'rls-fixture', now())`,
+        [t.botId, t.spaceId],
+      );
+      await owner.pool.query(
+        `INSERT INTO memory_history_writes
+          (id, "spaceId", "userId", "botId", "threadId", generation, provider, settings,
+           "secretId", "secretKind", "secretVersion")
+         VALUES ($1, $2, $3, $4, $5, 0, 'fixture', '{}'::jsonb, 'fixture-secret',
+           'memory-provider', 'fixture-v1')`,
+        [`rls-memory-history-${t.botId}`, t.spaceId, t.userId, t.botId, t.threadId],
+      );
+      await owner.pool.query(
+        `INSERT INTO legacy_memory_history_cleanup ("spaceId", "botId", "threadId", generation)
+         VALUES ($1, $2, $3, 0)`,
+        [t.spaceId, t.botId, t.threadId],
+      );
     }
   });
 
   afterAll(async () => {
     if (!owner) return;
+    await owner.pool.query("DELETE FROM memory_history_writes WHERE id = ANY($1)", [
+      tenants.map((t) => `rls-memory-history-${t.botId}`),
+    ]);
+    await owner.pool.query(`DELETE FROM legacy_memory_history_cleanup WHERE "botId" = ANY($1)`, [
+      tenants.map((t) => t.botId),
+    ]);
     await owner.prisma.organization.deleteMany({ where: { id: organizationId } });
     await owner.prisma.user.deleteMany({ where: { id: { in: tenants.map((t) => t.userId) } } });
     for (const handle of [owner, app]) {
@@ -637,6 +661,43 @@ describePostgres("row-level security (PostgreSQL)", () => {
     } finally {
       client.release(true);
     }
+  });
+
+  it("keeps memory history tenant-scoped and available to system jobs", async () => {
+    await runAsTenant(a, async () => {
+      expect(
+        await db.botMemoryConnection.count({
+          where: { botId: { in: tenants.map((t) => t.botId) } },
+        }),
+      ).toBe(1);
+      expect(
+        await db.memoryHistoryWrite.count({
+          where: { id: { in: tenants.map((t) => `rls-memory-history-${t.botId}`) } },
+        }),
+      ).toBe(1);
+      expect(
+        await db.legacyMemoryHistoryCleanup.count({
+          where: { botId: { in: tenants.map((t) => t.botId) } },
+        }),
+      ).toBe(1);
+    });
+    await runAsSystem("row-level security test", async () => {
+      expect(
+        await db.botMemoryConnection.count({
+          where: { botId: { in: tenants.map((t) => t.botId) } },
+        }),
+      ).toBe(2);
+      expect(
+        await db.memoryHistoryWrite.count({
+          where: { id: { in: tenants.map((t) => `rls-memory-history-${t.botId}`) } },
+        }),
+      ).toBe(2);
+      expect(
+        await db.legacyMemoryHistoryCleanup.count({
+          where: { botId: { in: tenants.map((t) => t.botId) } },
+        }),
+      ).toBe(2);
+    });
   });
 
   it("limits vault guard helpers to runtime callers without exposing another tenant's restrictions", async () => {
