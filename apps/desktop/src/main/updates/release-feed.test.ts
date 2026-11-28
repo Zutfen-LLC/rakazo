@@ -10,7 +10,10 @@ const script = path.resolve(import.meta.dirname, "../../../scripts/release-feed.
 it("requires every selected platform and rejects feeds naming absent assets", () => {
   const workflow = parse(
     readFileSync(
-      path.resolve(import.meta.dirname, "../../../../../.github/workflows/release-desktop.yml"),
+      path.resolve(
+        import.meta.dirname,
+        "../../../../../.github/upstream-workflows/release-desktop.yml",
+      ),
       "utf8",
     ),
   );
@@ -56,7 +59,10 @@ it("requires every selected platform and rejects feeds naming absent assets", ()
 it.each([undefined, "false", "true", "invalid"])("selects release platforms for %j", (setting) => {
   const workflow = parse(
     readFileSync(
-      path.resolve(import.meta.dirname, "../../../../../.github/workflows/release-desktop.yml"),
+      path.resolve(
+        import.meta.dirname,
+        "../../../../../.github/upstream-workflows/release-desktop.yml",
+      ),
       "utf8",
     ),
   );

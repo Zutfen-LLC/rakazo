@@ -9,6 +9,9 @@ on:
       runner:
         type: string
         required: true
+      postgres_on_pr:
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -40,6 +43,17 @@ jobs:
           fetch-depth: 2
           filter: blob:none
           sparse-checkout: .github
+      - name: Verify tested integration tree
+        if: inputs.postgres_on_pr && github.event_name == 'pull_request'
+        env:
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse HEAD^1)" = "$PR_BASE"
+          test "$(git rev-parse HEAD^2)" = "$PR_HEAD"
+          printf 'PR head: %s\nBase: %s\nIntegration commit: %s\nIntegration tree: %s\n' \
+            "$PR_HEAD" "$PR_BASE" "$GITHUB_SHA" "$(git rev-parse HEAD^{tree})" | tee -a "$GITHUB_STEP_SUMMARY"
       - id: areas
         run: bash .github/scripts/changed-areas.sh >> "$GITHUB_OUTPUT"
 
@@ -48,8 +62,9 @@ jobs:
     name: Production builds
     needs: changes
     if: >-
-      !cancelled() && github.event_name == 'pull_request' &&
-      (needs.changes.outputs.web != 'false' || needs.changes.outputs.www != 'false')
+      !cancelled() && (github.event_name == 'workflow_dispatch' || github.event_name == 'push' ||
+      (github.event_name == 'pull_request' &&
+        (needs.changes.outputs.web != 'false' || needs.changes.outputs.www != 'false')))
     runs-on: ${{ inputs.runner }}
     timeout-minutes: 10
     env:
@@ -118,7 +133,6 @@ jobs:
         with:
           turbo: ${{ github.event_name == 'pull_request' && 'check' || 'none' }}
       - name: Lint
-        if: github.event_name == 'pull_request'
         run: pnpm lint
       - run: pnpm db:generate
         env:
@@ -167,6 +181,10 @@ jobs:
       - name: App Store review submission tests
         if: steps.areas.outputs.all_packages != 'false'
         run: node --test .github/scripts/app-store-review.test.mjs
+      - name: Record exact static-check checkout
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          git log -1 --format='Tested commit: %H; tree: %T' | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Script tests
         run: node --test scripts/lazy-vendors.test.mjs scripts/checks/*.test.mjs scripts/release/*.test.mjs scripts/exploratory-qa/*.test.mjs
 
@@ -309,12 +327,12 @@ jobs:
           test "${{ needs.unit-tests-shard.result }}" = success &&
           test "${{ needs.unit-tests-processes.result }}" = success
 
-  # Main only: pull requests skip these, and every push to main runs them before the deploy, which
-  # needs this job. It needs nothing itself, so on main it reaches its lock in push order and an
+  # The organization fork also runs these on PRs; every push to main runs them before the deploy.
+  # This job has no dependencies, so on main it reaches its lock in push order and an
   # older revision cannot replace a newer waiting one.
   test-integration-shard:
     name: Postgres journeys (${{ matrix.shard }}/4)
-    if: github.event_name != 'pull_request'
+    if: github.event_name != 'pull_request' || inputs.postgres_on_pr
     runs-on: ${{ inputs.runner }}
     strategy:
       fail-fast: false
@@ -332,7 +350,21 @@ jobs:
       - uses: ./.github/actions/setup-workspace
       - name: Wait for Postgres
         run: bash .github/actions/start-postgres/wait.sh
-      - run: pnpm test:integration --shard=${{ matrix.shard }}/4
+      - name: Run canonical integration shard
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: |
+          status=0
+          pnpm test:integration --shard="$SHARD/4" || status=$?
+          printf 'Canonical pnpm exit: %s\n' "$status" | tee -a "$GITHUB_STEP_SUMMARY"
+          exit "$status"
+      - name: Retain integration summary
+        if: always() && inputs.postgres_on_pr
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: postgres-summary-${{ matrix.shard }}-attempt-${{ github.run_attempt }}
+          path: test-report/integration/summary.json
+          if-no-files-found: warn
 
   # The required check and the deploy gate, under one stable name.
   test-integration:
@@ -343,7 +375,8 @@ jobs:
     steps:
       - run: >-
           test "${{ needs.test-integration-shard.result }}" = success ||
-          test "${{ github.event_name }}/${{ needs.test-integration-shard.result }}" = pull_request/skipped
+          (test "${{ !inputs.postgres_on_pr }}" = true &&
+          test "${{ github.event_name }}/${{ needs.test-integration-shard.result }}" = pull_request/skipped)
 
   test-postgres-upgrade:
     name: Postgres upgrade

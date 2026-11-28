@@ -1,7 +1,21 @@
-name: mobile Android screenshots
+name: Android emulator validation
 
 on:
   workflow_dispatch:
+    inputs:
+      expected_sha:
+        description: Exact SHA of the branch selected for dispatch
+        required: true
+        type: string
+  pull_request:
+    paths:
+      - .github/workflows/mobile-android-screenshots.yml
+      - .github/scripts/**android*.sh
+      - apps/mobile/**
+      - packages/testkit/src/screenshots/**
+      - packages/chat-ui/**
+      - packages/contracts/**
+      - pnpm-lock.yaml
 
 permissions:
   contents: read
@@ -12,8 +26,9 @@ concurrency:
 
 jobs:
   screenshots:
+    if: github.repository == 'Zutfen-LLC/rakazo' && github.server_url == 'https://github.com'
     name: Capture Android UI
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 60
     services:
       postgres:
@@ -31,6 +46,8 @@ jobs:
           --health-retries 20
     env:
       CI: "1"
+      MAESTRO_CLI_NO_ANALYTICS: "1"
+      EXPO_NO_TELEMETRY: "1"
       DATABASE_URL: postgres://rakazo:rakazo@127.0.0.1:5433/rakazo
       EXPO_PUBLIC_API_URL: http://10.0.2.2:3110
 
@@ -38,40 +55,44 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
-
-      - name: Restore screenshot APK
-        id: screenshot-apk
-        uses: actions/cache/restore@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
-        with:
-          path: apps/mobile/android/app/build/outputs/apk/release/app-release.apk
-          key: mobile-android-apk-v2-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'package.json', 'pnpm-workspace.yaml', 'turbo.json', 'tsconfig*.json', '.github/workflows/mobile-android-screenshots.yml', 'apps/mobile/package.json', 'apps/mobile/app.json', 'apps/mobile/app.config.ts', 'apps/mobile/metro.config.js', 'apps/mobile/metro-resolver.js', 'apps/mobile/assets/**', 'apps/mobile/app/**', 'apps/mobile/components/**', 'apps/mobile/lib/**', 'apps/mobile/modules/**', 'apps/mobile/plugins/**', 'packages/chat-ui/**', 'packages/contracts/**', 'packages/core/**', 'packages/logging/**', 'packages/ui-tokens/**', 'packages/ui-web/**') }}
+          fetch-depth: 2
+      - name: Bind execution to the selected revision
+        env:
+          EXPECTED_SHA: ${{ inputs.expected_sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          actual=$(git rev-parse HEAD)
+          test "$actual" = "$GITHUB_SHA"
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            [[ "$GITHUB_REF" == refs/heads/* && "$EXPECTED_SHA" =~ ^[a-f0-9]{40}$ ]]
+            test "$actual" = "$EXPECTED_SHA"
+          else
+            test "$(git rev-parse HEAD^1)" = "$PR_BASE"
+            test "$(git rev-parse HEAD^2)" = "$PR_HEAD"
+          fi
+          mkdir -p test-report/mobile-android-ci
+          printf 'Tested commit: %s\nTree: %s\nPR head: %s\n' \
+            "$actual" "$(git rev-parse HEAD^{tree})" "$PR_HEAD" | tee -a test-report/mobile-android-ci/identity.txt "$GITHUB_STEP_SUMMARY"
 
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: 24
-          cache: pnpm
+          package-manager-cache: false
       - uses: actions/setup-java@c5195efecf7bdfc987ee8bae7a71cb8b11521c00 # v4.7.1
         with:
           distribution: temurin
           java-version: 17
       - uses: gradle/actions/setup-gradle@48b5f213c81028ace310571dc5ec0fbbca0b2947 # v4.4.3
-        if: steps.screenshot-apk.outputs.cache-hit != 'true'
         with:
-          cache-read-only: false
+          cache-read-only: true
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Restore Maestro CLI
-        id: maestro-cache
-        uses: actions/cache@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
-        with:
-          path: ~/.maestro
-          key: maestro-${{ runner.os }}-2.6.1-3440825f
-
       - name: Install pinned Maestro CLI
-        if: steps.maestro-cache.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
           maestro_tmp=$(mktemp -d)
@@ -97,28 +118,23 @@ jobs:
           echo "$HOME/.maestro/bin" >> "$GITHUB_PATH"
 
       - name: Generate Android project
-        if: steps.screenshot-apk.outputs.cache-hit != 'true'
         run: |
           pnpm --filter @rakazo/mobile exec expo prebuild --platform android --no-install
           sed -i 's/MaxMetaspaceSize=512m/MaxMetaspaceSize=1g/' \
             apps/mobile/android/gradle.properties
 
+          # Expo prebuild's installable release fixture uses its disposable debug key.
+          grep -Eq '^[[:space:]]*signingConfig signingConfigs.debug[[:space:]]*$' apps/mobile/android/app/build.gradle
+          if grep -E '^[[:space:]]*signingConfig[[:space:]]' apps/mobile/android/app/build.gradle |
+            grep -Ev '^[[:space:]]*signingConfig signingConfigs.debug[[:space:]]*$'; then exit 1; fi
+
       - name: Run notification native unit tests
-        if: steps.screenshot-apk.outputs.cache-hit != 'true'
         working-directory: apps/mobile/android
-        run: ./gradlew :rakazo-notifications:testDebugUnitTest --no-daemon
+        run: ./gradlew :rakazo-notifications:testDebugUnitTest -Pandroid.builder.sdkDownload=false --no-daemon </dev/null
 
-      - name: Build screenshot APK
-        if: steps.screenshot-apk.outputs.cache-hit != 'true'
+      - name: Build debug-signed fixture APK
         working-directory: apps/mobile/android
-        run: ./gradlew app:packageRelease -PreactNativeArchitectures=x86_64 --no-daemon
-
-      - name: Save screenshot APK
-        if: steps.screenshot-apk.outputs.cache-hit != 'true'
-        uses: actions/cache/save@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
-        with:
-          path: apps/mobile/android/app/build/outputs/apk/release/app-release.apk
-          key: ${{ steps.screenshot-apk.outputs.cache-primary-key }}
+        run: ./gradlew app:packageRelease -PreactNativeArchitectures=x86_64 -Pandroid.builder.sdkDownload=false --no-daemon </dev/null
 
       - name: Enable KVM
         run: |
@@ -126,40 +142,17 @@ jobs:
             sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
+          sudo udevadm settle
+          test -c /dev/kvm
 
-      - name: Capture screenshots
-        uses: reactivecircus/android-emulator-runner@c9c93e6ba9c4194322e114c40970d5983d9a07cc # v2.38.0
-        with:
-          api-level: 34
-          target: google_apis
-          arch: x86_64
-          profile: pixel_6
-          cores: 2
-          ram-size: 4096M
-          disable-animations: true
-          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
-          script: bash .github/scripts/capture-mobile-android-screenshots.sh
-
-      - name: Publish screenshot gallery
-        env:
-          AWS_ACCESS_KEY_ID: ${{ secrets.S3_ACCESS_KEY_ID }}
-          AWS_SECRET_ACCESS_KEY: ${{ secrets.S3_SECRET_ACCESS_KEY }}
-          AWS_DEFAULT_REGION: ${{ vars.S3_REGION }}
-          AWS_EC2_METADATA_DISABLED: "true"
-          S3_BUCKET: ${{ vars.S3_BUCKET }}
-          S3_ENDPOINT: ${{ vars.S3_ENDPOINT }}
-          PLAYWRIGHT_PUBLIC_BASE_URL: ${{ vars.PLAYWRIGHT_PUBLIC_BASE_URL }}
-          MOBILE_RUN_ATTEMPT: ${{ github.run_attempt }}
-          MOBILE_RUN_ID: ${{ github.run_id }}
-          MOBILE_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-          MOBILE_SHA: ${{ github.sha }}
-        run: bash scripts/publish-mobile-screenshot-gallery.sh
+      - name: Run native emulator suite
+        run: bash .github/scripts/run-ci-android-emulator.sh
 
       - name: Upload screenshots and diagnostics
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: mobile-android-screenshots-${{ github.run_id }}-${{ github.run_attempt }}
-          path: test-report/mobile-screenshots
+          path: test-report/mobile-android-ci
           if-no-files-found: error
           retention-days: 7

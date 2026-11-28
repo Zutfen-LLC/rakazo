@@ -17,6 +17,7 @@ concurrency:
 jobs:
   tests:
     name: Tests
+    if: github.repository == 'elie222/rakazo' && github.server_url == 'https://github.com'
     uses: ./.depot/workflows/test-suites.yml
     with:
       # Eight CPUs for every job in the file. The unit shards finish about four times faster than on
