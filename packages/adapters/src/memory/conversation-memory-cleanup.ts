@@ -22,6 +22,12 @@ export async function purgeClearedConversationMemory(
     | { kind: "group"; memberBotIds: string[]; threadId: string },
   historyCompactionGeneration: number,
 ): Promise<void> {
+  if (deps.memoryProviders.removeRetiredHistory) {
+    const outcome = await deps.memoryProviders.removeRetiredHistory(context, target);
+    if (outcome !== "removed")
+      getLogger().warn("Retired semantic history was not confirmed removed", { outcome });
+    return;
+  }
   // A removed bot's resolver can no longer prove a connection after the bot row is deleted.
   // Callers must capture durable identity before deletion; this helper deliberately fails closed.
   // Group chats only feed memory through learned turns, which are keyed by thread. Each bot may
@@ -97,6 +103,11 @@ export async function retryConversationMemoryPurge(
   deps: { memoryProviders: MemoryProviderResolver },
   payload: BackgroundJobPayloads["memory.purge-history"],
 ): Promise<void> {
+  if (deps.memoryProviders.removeRetiredHistory) {
+    // Old payloads named a mutable connection hash, not a recorded origin. They cannot authorize cleanup.
+    getLogger().warn("Legacy semantic memory cleanup lacks durable origin provenance");
+    return;
+  }
   const configured = await deps.memoryProviders.resolve(payload.spaceId, payload.botId);
   if (!configured || configured.provider.connectionIdentity !== payload.connectionIdentity) return;
   const operationId = `memory.purge-history:${payload.threadId}:${payload.botId}`;

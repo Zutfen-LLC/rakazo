@@ -22,6 +22,8 @@ export interface AdapterContext {
   userId: string;
   botId?: string;
   runId?: string;
+  /** Server-owned thread for a history summary write. */
+  threadId?: string;
   /** Opaque fence for releasing a graphical screen without tearing down its replacement. */
   screenLeaseId?: string;
   /** Retain a completed run's screen for reuse by this bot. */
@@ -508,6 +510,8 @@ export interface SemanticMemoryCapabilities {
   recallOnRequestOnly?: true;
   /** purgeHistory removes what was learned in a chat by thread, so clearing any chat calls it. */
   purgesByThread?: true;
+  /** Saves compaction summaries to an exact bot/generation namespace. */
+  storesHistorySummaries?: true;
 }
 
 export interface SemanticMemoryResult {
@@ -1081,6 +1085,7 @@ export interface BackgroundJobPayloads {
   "call.expire": { threadId: string; callId: string };
   "history.compact": { threadId: string; userId?: string; connectionIdentity?: string };
   /** Retry a failed post-clear purge without relying on deleted thread/run rows. */
+  "memory.remove-retired-history": { originId: string };
   "memory.purge-history": {
     spaceId: string;
     userId: string;

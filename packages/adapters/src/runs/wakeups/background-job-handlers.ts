@@ -378,6 +378,29 @@ export function createBackgroundJobHandlers(deps: {
         payload.connectionIdentity,
       );
     }),
+    "memory.remove-retired-history": asOwner(
+      async (payload: BackgroundJobPayloads["memory.remove-retired-history"]) =>
+        deps.prisma.memoryHistoryWrite.findUnique({
+          where: { id: payload.originId },
+          select: OWNER,
+        }),
+      async ({ originId }, _execution, tenant) => {
+        const operationId = "memory.remove-retired-history";
+        const outcome = await deps.memoryProviders.removeRetiredHistory?.(
+          {
+            ...tenant,
+            operationId,
+            traceId: operationId,
+            signal: new AbortController().signal,
+          },
+          { kind: "origin", originId },
+        );
+        if (!outcome || outcome === "retry")
+          throw new Error("Semantic history removal remains pending");
+        if (outcome !== "removed")
+          getLogger().warn("Retired semantic history was not confirmed removed", { outcome });
+      },
+    ),
     "memory.purge-history": asOwner(
       async (payload: BackgroundJobPayloads["memory.purge-history"]) => payload,
       async (payload) => retryConversationMemoryPurge(deps, payload),

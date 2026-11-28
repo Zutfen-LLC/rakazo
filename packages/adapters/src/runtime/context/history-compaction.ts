@@ -524,6 +524,7 @@ export async function compactHistory(
   }
   let externalSaveAttempted = false;
   const memoryContext = {
+    threadId,
     operationId: `history-compact:${threadId}`,
     traceId: `history-compact:${threadId}`,
     spaceId: thread.spaceId,

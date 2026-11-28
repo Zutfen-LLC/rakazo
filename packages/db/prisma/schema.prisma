@@ -2422,6 +2422,27 @@ model BotMemoryConnection {
   @@map("bot_memory_connections")
 }
 
+/// Historical external write intent, not related to mutable source rows or secrets.
+model MemoryHistoryWrite {
+  id           String   @id
+  spaceId      String
+  userId       String
+  botId        String
+  threadId     String
+  generation   Int
+  provider     String
+  settings     Json
+  secretId     String
+  secretKind   String
+  secretVersion String
+  writeState   String   @default("unconfirmed")
+  cleanupState String   @default("live")
+  createdAt    DateTime @default(now())
+
+  @@index([spaceId, threadId, botId, generation], map: "memory_history_writes_target")
+  @@map("memory_history_writes")
+}
+
 model Secret {
   id                String             @id @default(cuid())
   /// Null only for an organization's secret.

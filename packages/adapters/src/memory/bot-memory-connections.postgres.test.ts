@@ -302,6 +302,21 @@ describePostgres("per-bot memory resolution against PostgreSQL and HTTP", () => 
       await prisma.bot.delete({ where: { id: ids.a } });
       expect(await prisma.thread.findUnique({ where: { id: thread.id } })).toBeNull();
       expect(await prisma.secret.findUnique({ where: { id: ids.secretA } })).not.toBeNull();
+      const rows = await prisma.memoryHistoryWrite.findMany({ where: { threadId: thread.id } });
+      expect(rows).toHaveLength(1);
+      const origin = rows[0]!;
+      expect(origin).toMatchObject({
+        cleanupState: "pending",
+        writeState: "accepted",
+        generation: 3,
+      });
+      const foreignContext = { ...context(ids.a), spaceId: ids.otherSpace };
+      await expect(
+        runAsTenant(foreignContext, () =>
+          resolver.removeRetiredHistory(foreignContext, { kind: "origin", originId: origin.id }),
+        ),
+      ).resolves.toBe("unknown");
+      expect(received.map(({ auth, method }) => [auth, method])).toEqual([["A", "POST"]]);
       const originalWrite = received.length;
       await runAsTenant({ spaceId: ids.space, userId: ids.user }, () =>
         purgeClearedConversationMemory(
@@ -314,5 +329,11 @@ describePostgres("per-bot memory resolution against PostgreSQL and HTTP", () => 
       expect(received.slice(originalWrite).map(({ auth, method }) => [auth, method])).toEqual([
         ["A", "DELETE"],
       ]);
+      await expect(
+        runAsTenant(context(ids.a), () =>
+          resolver.removeRetiredHistory(context(ids.a), { kind: "origin", originId: origin.id }),
+        ),
+      ).resolves.toBe("removed");
+      expect(received.slice(originalWrite)).toHaveLength(1);
     }));
 });

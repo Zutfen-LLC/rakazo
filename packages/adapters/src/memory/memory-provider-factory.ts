@@ -1,9 +1,16 @@
-import type { DurableMemoryScope, SecretStore, SemanticMemoryProvider } from "@rakazo/adapter-kit";
+import type {
+  AdapterContext,
+  DurableMemoryScope,
+  SecretStore,
+  SemanticMemoryProvider,
+} from "@rakazo/adapter-kit";
 import type { MemoryProviderDescriptor } from "@rakazo/contracts";
 import { settingsFieldProblem, visibleSettingsFields } from "@rakazo/core";
 import type { PrismaClient } from "@rakazo/db";
 import { getLogger } from "@rakazo/logging";
 import { guardBotMemoryProvider } from "./bot-memory-generation.js";
+import type { HistoryCleanupResult, HistoryCleanupTarget } from "./memory-history-origin.js";
+import { removeRetiredMemoryHistory } from "./memory-history-origin.js";
 import type { MemoryProviderDefinition } from "./memory-provider-descriptor.js";
 import { memoryConnectionIdentity } from "./memory-provider-descriptor.js";
 import { knownMemoryProvider, memoryProviders } from "./memory-providers.js";
@@ -31,6 +38,10 @@ export interface ConfiguredMemoryProvider {
 
 export interface MemoryProviderResolver {
   resolve(spaceId: string, botId?: string): Promise<ConfiguredMemoryProvider | null>;
+  removeRetiredHistory?(
+    context: AdapterContext,
+    target: HistoryCleanupTarget,
+  ): Promise<HistoryCleanupResult>;
 }
 
 function memoryProviderAdapter(provider: string): MemoryProviderDefinition {
@@ -178,6 +189,34 @@ export class SpaceMemoryProviderResolver implements MemoryProviderResolver {
       Partial<Pick<PrismaClient, "bot" | "botMemoryConnection" | "secret">>,
     private readonly secrets: SecretStore,
   ) {}
+
+  removeRetiredHistory(
+    context: AdapterContext,
+    target: HistoryCleanupTarget,
+  ): Promise<HistoryCleanupResult> {
+    return removeRetiredMemoryHistory(
+      this.prisma,
+      context,
+      target,
+      async ({ provider, settings, secret }) => {
+        const adapter = knownMemoryProvider(provider);
+        if (!adapter) return null;
+        const values = toStringRecord(settings);
+        if (
+          adapter.requiresPrivateEndpoint(values) &&
+          process.env.MCP_ALLOW_PRIVATE_ENDPOINT !== "true"
+        )
+          return null;
+        try {
+          await adapter.revalidate?.(values);
+          const credentials = await loadMemoryProviderCredentials(this.secrets, provider, secret);
+          return createMemoryProvider(provider, values, credentials);
+        } catch {
+          return null;
+        }
+      },
+    );
+  }
 
   async resolve(spaceId: string, botId?: string): Promise<ConfiguredMemoryProvider | null> {
     if (!botId) return this.resolveSpace(spaceId);

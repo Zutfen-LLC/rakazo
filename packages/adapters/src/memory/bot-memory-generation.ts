@@ -1,10 +1,11 @@
+import { randomUUID } from "node:crypto";
 import type {
   AdapterContext,
   SemanticMemoryProvider,
   SemanticMemoryResponse,
 } from "@rakazo/adapter-kit";
 import { deadlineSignal, redactedRanges } from "@rakazo/core";
-import type { PrismaClient } from "@rakazo/db";
+import type { Prisma, PrismaClient } from "@rakazo/db";
 
 export interface BotMemoryGeneration {
   spaceId: string;
@@ -18,6 +19,8 @@ export interface BotMemoryGeneration {
   secretId: string;
   ciphertext: string;
 }
+
+import { secretVersion } from "./memory-history-origin.js";
 
 const unavailable = { ok: false, error: "The memory connection is unavailable." } as const;
 
@@ -59,70 +62,112 @@ export function guardBotMemoryProvider(
     context: AdapterContext,
     botId: string,
     effect: (callContext: AdapterContext) => Promise<SemanticMemoryResponse<T>>,
+    history?: { threadId: string; generation: number; direct: boolean },
+    acknowledged: (value: T) => boolean = () => true,
   ): Promise<SemanticMemoryResponse<T>> {
     if (context.spaceId !== bound.spaceId || context.botId !== bound.botId || botId !== bound.botId)
       return unavailable;
     const signal = deadlineSignal(30_000, context.signal);
     try {
-      return await prisma.$transaction(
-        async (tx) => {
-          const [bot] = await tx.$queryRaw<Array<{ id: string }>>`
+      async function run<V>(onAuthorized: (tx: Prisma.TransactionClient) => Promise<V>) {
+        return prisma.$transaction(
+          async (tx) => {
+            const [bot] = await tx.$queryRaw<Array<{ id: string }>>`
           SELECT id FROM bots WHERE id = ${bound.botId} AND "spaceId" = ${bound.spaceId} FOR SHARE
         `;
-          if (!bot) return unavailable;
-          const [override] = await tx.$queryRaw<
-            Array<{
-              mode: string;
-              revision: string;
-              provider: string | null;
-              settings: Record<string, string> | null;
-              secretId: string | null;
-              defaultMemoryScope: string;
-            }>
-          >`
+            if (!bot) return unavailable;
+            const [override] = await tx.$queryRaw<
+              Array<{
+                mode: string;
+                revision: string;
+                provider: string | null;
+                settings: Record<string, string> | null;
+                secretId: string | null;
+                defaultMemoryScope: string;
+              }>
+            >`
           SELECT mode, revision, provider, settings, "secretId", "defaultMemoryScope"
           FROM bot_memory_connections WHERE "botId" = ${bound.botId} AND "spaceId" = ${bound.spaceId} FOR SHARE
         `;
-          if (
-            (override?.mode ?? "INHERIT") !== bound.mode ||
-            (override?.revision ?? null) !== bound.overrideRevision
-          )
-            return unavailable;
-          const [config] =
-            bound.mode === "CUSTOM"
-              ? [{ ...override, id: override?.revision }]
-              : await tx.$queryRaw<
-                  Array<{
-                    id: string;
-                    provider: string;
-                    settings: Record<string, string>;
-                    secretId: string;
-                    defaultMemoryScope: string;
-                  }>
-                >`
+            if (
+              (override?.mode ?? "INHERIT") !== bound.mode ||
+              (override?.revision ?? null) !== bound.overrideRevision
+            )
+              return unavailable;
+            const [config] =
+              bound.mode === "CUSTOM"
+                ? [{ ...override, id: override?.revision }]
+                : await tx.$queryRaw<
+                    Array<{
+                      id: string;
+                      provider: string;
+                      settings: Record<string, string>;
+                      secretId: string;
+                      defaultMemoryScope: string;
+                    }>
+                  >`
               SELECT id, provider, settings, "secretId", "defaultMemoryScope"
               FROM space_memory_configs WHERE "spaceId" = ${bound.spaceId} FOR SHARE
             `;
-          if (
-            !config ||
-            config.id !== bound.configId ||
-            config.secretId !== bound.secretId ||
-            config.provider !== bound.provider ||
-            config.defaultMemoryScope !== bound.defaultScope ||
-            !config.settings ||
-            !sameSettings(config.settings, bound.settings)
-          )
-            return unavailable;
-          const [secret] = await tx.$queryRaw<Array<{ ciphertext: string }>>`
-          SELECT ciphertext FROM secrets WHERE id = ${bound.secretId} AND "spaceId" = ${bound.spaceId} FOR SHARE
+            if (
+              !config ||
+              config.id !== bound.configId ||
+              config.secretId !== bound.secretId ||
+              config.provider !== bound.provider ||
+              config.defaultMemoryScope !== bound.defaultScope ||
+              !config.settings ||
+              !sameSettings(config.settings, bound.settings)
+            )
+              return unavailable;
+            const [secret] = await tx.$queryRaw<Array<{ ciphertext: string }>>`
+          SELECT ciphertext FROM secrets WHERE id = ${bound.secretId} AND "spaceId" = ${bound.spaceId}
+          AND kind = ${bound.mode === "CUSTOM" ? "bot-memory-provider" : "memory-provider"} FOR SHARE
         `;
-          if (!secret || secret.ciphertext !== bound.ciphertext || signal.aborted)
-            return unavailable;
-          const result = await effect({ ...context, signal });
-          return result.ok && !containsCredential(result.value) ? result : unavailable;
-        },
-        { timeout: 45_000 },
-      );
+            if (!secret || secret.ciphertext !== bound.ciphertext || signal.aborted)
+              return unavailable;
+            if (history) {
+              const [thread] = await tx.$queryRaw<Array<{ id: string }>>`
+              SELECT id FROM threads WHERE id = ${history.threadId} AND "spaceId" = ${bound.spaceId}
+                AND "historyCompactionGeneration" = ${history.generation}
+                AND (${history.direct} = false OR "botId" = ${bound.botId}) FOR SHARE
+            `;
+              if (!thread) return unavailable;
+            }
+            if (signal.aborted) return unavailable;
+            return onAuthorized(tx);
+          },
+          { timeout: 45_000 },
+        );
+      }
+      const id = history ? randomUUID() : undefined;
+      if (history && id) {
+        const recorded = await run(async (tx) => {
+          await tx.memoryHistoryWrite.create({
+            data: {
+              id,
+              spaceId: bound.spaceId,
+              userId: context.userId,
+              botId: bound.botId,
+              threadId: history.threadId,
+              generation: history.generation,
+              provider: bound.provider,
+              settings: bound.settings,
+              secretId: bound.secretId,
+              secretKind: bound.mode === "CUSTOM" ? "bot-memory-provider" : "memory-provider",
+              secretVersion: secretVersion(bound.ciphertext),
+            },
+          });
+          return { ok: true } as const;
+        });
+        if (!recorded.ok) return unavailable;
+      }
+      return await run(async (tx) => {
+        const result = await effect({ ...context, signal });
+        if (id && result.ok && acknowledged(result.value)) {
+          await tx.memoryHistoryWrite.update({ where: { id }, data: { writeState: "accepted" } });
+        }
+        return result.ok && !containsCredential(result.value) ? result : unavailable;
+      });
     } catch {
       return unavailable;
     }
@@ -136,10 +181,27 @@ export function guardBotMemoryProvider(
     describe: () => provider.describe(),
     recall: (request, context) =>
       invoke(context, request.botId, (callContext) => provider.recall(request, callContext)),
-    save: (request, context) =>
-      invoke(context, request.botId, (callContext) => provider.save(request, callContext)),
-    purgeHistory: (request, context) =>
-      invoke(context, request.botId, (callContext) => provider.purgeHistory(request, callContext)),
+    save: async (request, context) => {
+      if (
+        request.source.kind === "history" &&
+        provider.describe().capabilities.storesHistorySummaries
+      ) {
+        if (!context.threadId) return unavailable;
+        return invoke(
+          context,
+          request.botId,
+          (callContext) => provider.save(request, callContext),
+          {
+            threadId: context.threadId,
+            generation: request.source.generation,
+            direct: true,
+          },
+        );
+      }
+      return invoke(context, request.botId, (callContext) => provider.save(request, callContext));
+    },
+    // Runtime connections must never delete historical data. Only a retired origin grants that.
+    purgeHistory: async () => unavailable,
     ...(forget
       ? {
           forget: (request, context) =>
@@ -155,7 +217,17 @@ export function guardBotMemoryProvider(
     ...(retain
       ? {
           retainConversation: (request, context) =>
-            invoke(context, request.botId, (callContext) => retain(request, callContext)),
+            invoke(
+              context,
+              request.botId,
+              (callContext) => retain(request, callContext),
+              {
+                threadId: request.threadId,
+                generation: request.generation,
+                direct: request.conversation === "direct",
+              },
+              (value) => !value.pending,
+            ),
         }
       : {}),
     ...(settle

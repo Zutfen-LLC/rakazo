@@ -42,6 +42,7 @@ const payloadSchemas = {
     userId: z.string().min(1).optional(),
     connectionIdentity: z.string().min(1).optional(),
   }),
+  "memory.remove-retired-history": z.object({ originId: z.uuid() }),
   "memory.purge-history": z.object({
     spaceId: z.string().min(1),
     userId: z.string().min(1),
