@@ -158,7 +158,8 @@ jobs:
             "$sdkmanager" --install 'cmake;3.22.1' </dev/null
           fi
           test -x "$cmake"
-          "$cmake" --version | grep -Fx 'cmake version 3.22.1'
+          grep -Fx 'Pkg.Revision = 3.22.1' "$ANDROID_HOME/cmake/3.22.1/source.properties"
+          "$cmake" --version
 
       - name: Run notification native unit tests
         working-directory: apps/mobile/android
