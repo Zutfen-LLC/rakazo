@@ -301,7 +301,7 @@ function startDeviceControlServer(
       },
       (error: unknown) => {
         if (req.url?.startsWith("/r01/")) console.error("R01 fixture checkpoint failed");
-        else console.error(`Device control ${req.url} failed`, error);
+        else console.error("Device control failed", error);
         res.writeHead(500, { "content-type": "text/plain; charset=utf-8" });
         res.end("failed");
       },
