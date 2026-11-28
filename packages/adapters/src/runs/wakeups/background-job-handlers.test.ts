@@ -41,26 +41,23 @@ vi.mock("../../computers/screens/computer-control.js", async (importOriginal) =>
 const owner = { spaceId: "space-1", userId: "user-1" };
 const owned = () => ({ findUnique: vi.fn(async () => owner) });
 
-it("runs post-clear memory purge as its captured tenant after source rows are deleted", async () => {
-  const purgeHistory = vi.fn(async () => {
+it("runs an origin retry as the tenant bound to its immutable record", async () => {
+  const removeRetiredHistory = vi.fn(async () => {
     expect(currentDbContext()).toEqual({ kind: "tenant", ...owner });
-    return { ok: true };
+    return "removed";
   });
+  const findUnique = vi.fn(async () => owner);
   const handlers = createBackgroundJobHandlers({
-    memoryProviders: {
-      resolve: vi.fn(async () => ({
-        provider: { connectionIdentity: "connection-1", purgeHistory },
-      })),
-    },
+    prisma: { memoryHistoryWrite: { findUnique } },
+    memoryProviders: { removeRetiredHistory },
   } as unknown as Parameters<typeof createBackgroundJobHandlers>[0]);
-  await handlers["memory.purge-history"]({
-    ...owner,
-    botId: "bot-1",
-    threadId: "deleted-thread",
-    generations: [2, 3],
-    connectionIdentity: "connection-1",
+  const originId = "f17f4ef0-8357-4759-a165-8b3db042ce9a";
+  await handlers["memory.remove-retired-history"]({ originId });
+  expect(findUnique).toHaveBeenCalledExactlyOnceWith({
+    where: { id: originId },
+    select: { spaceId: true, userId: true },
   });
-  expect(purgeHistory).toHaveBeenCalledOnce();
+  expect(removeRetiredHistory).toHaveBeenCalledOnce();
 });
 
 describe("createBackgroundJobHandlers", () => {

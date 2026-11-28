@@ -4,7 +4,10 @@ import type { AddressInfo } from "node:net";
 import type { AdapterContext, SecretStore } from "@rakazo/adapter-kit";
 import { asSystem, createDb, runAsTenant } from "@rakazo/db";
 import { describe, expect, it, vi } from "vitest";
-import { purgeClearedConversationMemory } from "./conversation-memory-cleanup.js";
+import {
+  purgeClearedConversationMemory,
+  retryConversationMemoryPurge,
+} from "./conversation-memory-cleanup.js";
 import { SpaceMemoryProviderResolver } from "./memory-provider-factory.js";
 
 const databaseUrl = process.env.DATABASE_URL;
@@ -328,7 +331,7 @@ describePostgres("per-bot memory resolution against PostgreSQL and HTTP", () => 
     ));
 
   it("cleans conversation memory using the original credential after the bot row has gone", () =>
-    withProviderFixture(async ({ ids, db, prisma, received, context, save, resolver }) => {
+    withProviderFixture(async ({ ids, prisma, received, context, save, resolver }) => {
       const thread = await prisma.thread.create({
         data: {
           spaceId: ids.space,
@@ -359,12 +362,11 @@ describePostgres("per-bot memory resolution against PostgreSQL and HTTP", () => 
       expect(received.map(({ auth, method }) => [auth, method])).toEqual([["A", "POST"]]);
       const originalWrite = received.length;
       await runAsTenant({ spaceId: ids.space, userId: ids.user }, () =>
-        purgeClearedConversationMemory(
-          { prisma: db.prisma, memoryProviders: resolver, jobs: { enqueue: vi.fn() } },
-          context(ids.a),
-          { kind: "bot", botId: ids.a, threadId: thread.id },
-          3,
-        ),
+        purgeClearedConversationMemory({ memoryProviders: resolver }, context(ids.a), {
+          kind: "bot",
+          botId: ids.a,
+          threadId: thread.id,
+        }),
       );
       expect(received.slice(originalWrite).map(({ auth, method }) => [auth, method])).toEqual([
         ["A", "DELETE"],
@@ -452,4 +454,34 @@ describePostgres("per-bot memory resolution against PostgreSQL and HTTP", () => 
         ).toMatchObject({ cleanupState: "ambiguous" });
       },
     ));
+
+  it("quarantines duplicate legacy jobs as unknown without any provider request", () =>
+    withProviderFixture(async ({ ids, db, context, received }) => {
+      const threadId = randomUUID();
+      const legacy = {
+        threadId,
+        spaceId: ids.space,
+        userId: ids.user,
+        botId: ids.a,
+        generations: [2, 3],
+        connectionIdentity: "unverified-assertion",
+      };
+      await runAsTenant(context(ids.a), async () => {
+        await retryConversationMemoryPurge({ prisma: db.prisma }, legacy);
+        await retryConversationMemoryPurge({ prisma: db.prisma }, legacy);
+        const rows = await db.prisma.legacyMemoryHistoryCleanup.findMany({
+          where: { threadId },
+          orderBy: { generation: "asc" },
+        });
+        expect(rows.map((row) => row.generation)).toEqual([2, 3]);
+        expect(JSON.stringify(rows)).not.toContain(legacy.connectionIdentity);
+      });
+      const foreign = { ...context(ids.a), spaceId: ids.otherSpace };
+      await expect(
+        runAsTenant(foreign, () =>
+          db.prisma.legacyMemoryHistoryCleanup.findMany({ where: { threadId } }),
+        ),
+      ).resolves.toEqual([]);
+      expect(received).toEqual([]);
+    }));
 });

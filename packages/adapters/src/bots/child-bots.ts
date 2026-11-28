@@ -570,42 +570,31 @@ export async function destroyBot(
     }),
   );
   if (deps.memoryProviders) {
-    const memory = { prisma: deps.prisma, memoryProviders: deps.memoryProviders, jobs: deps.jobs };
+    const memory = { memoryProviders: deps.memoryProviders };
     await Promise.all(
       deletion.groupMemory.map((group) =>
-        purgeClearedConversationMemory(
-          memory,
-          context,
-          {
-            kind: "group",
-            threadId: group.threadId,
-            memberBotIds: group.botIds,
-          },
-          group.generation,
-        ).catch((error) => getLogger().error("dissolved group memory cleanup", error)),
+        purgeClearedConversationMemory(memory, context, {
+          kind: "group",
+          threadId: group.threadId,
+          memberBotIds: group.botIds,
+        }).catch((error) => getLogger().error("dissolved group memory cleanup", error)),
       ),
     );
     await Promise.all(
       deletion.groupMemberMemory.map((thread) =>
-        purgeClearedConversationMemory(
-          memory,
-          context,
-          {
-            kind: "group-member",
-            botId: bot.id,
-            threadId: thread.id,
-          },
-          thread.historyCompactionGeneration,
-        ).catch((error) => getLogger().error("deleted bot group memory cleanup", error)),
+        purgeClearedConversationMemory(memory, context, {
+          kind: "group-member",
+          botId: bot.id,
+          threadId: thread.id,
+        }).catch((error) => getLogger().error("deleted bot group memory cleanup", error)),
       ),
     );
     if (deletion.directMemory) {
-      await purgeClearedConversationMemory(
-        memory,
-        context,
-        { kind: "bot", botId: bot.id, threadId: deletion.directMemory.id },
-        deletion.directMemory.historyCompactionGeneration,
-      ).catch((error) => getLogger().error("deleted bot conversation memory cleanup", error));
+      await purgeClearedConversationMemory(memory, context, {
+        kind: "bot",
+        botId: bot.id,
+        threadId: deletion.directMemory.id,
+      }).catch((error) => getLogger().error("deleted bot conversation memory cleanup", error));
     }
   }
   if (dedicated) {

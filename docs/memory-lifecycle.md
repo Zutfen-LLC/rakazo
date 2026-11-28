@@ -18,6 +18,12 @@ Replacement credentials authorize cleanup only when the provider can independent
 
 Keep operational status visible without exposing credentials. Preserve the target and reason needed for an administrator to reconcile it. An administrator may use independent account records and the originating provider's documented exact-scope deletion facility; if ownership or scope is uncertain, leave the obligation unresolved. Never reconnect to a guessed account, reuse a revoked credential, or widen deletion to a shared namespace. Installing a replacement integration is not acknowledgment or cleanup of the old origin.
 
+## Operator triage
+
+The database operator can inspect `memory_history_writes` by Space, thread, bot and generation, selecting only those identifiers, `provider`, `writeState` and `cleanupState`. `pending` means removal is not yet acknowledged. `credential_unavailable` means the original credential generation is no longer available. `ambiguous` means an earlier write might have happened and there is no reliable settlement receipt. These states are not proof of deletion. Do not select or export provider settings as part of a status report.
+
+`legacy_memory_history_cleanup` records requests received from an older worker payload. The only retained fields are target identifiers and timestamp; no historical account or provider can be inferred from these rows. Duplicate old requests do not duplicate rows. Treat these as unknown, and reconcile them out of band only with independent ownership evidence.
+
 ## Required lifecycle coverage
 
 Exercise durable intent and recovery for bot/thread deletion and cascades, thread clearing and generation changes, history compaction, rotation and revocation (including preloaded clients), explicit disablement, initial retention, wake/retry/abandon paths, delayed/ambiguous provider outcomes, group membership changes, and legacy jobs with unknown origin. Include outbound and non-outbound assertions: forbidden cases must leave the recording provider untouched and report unresolved/blocked truthfully. This contract is lifecycle and worker-routing scope; it does not qualify a provider client implementation or authorize real-provider calls.

@@ -2443,6 +2443,18 @@ model MemoryHistoryWrite {
   @@map("memory_history_writes")
 }
 
+/// A previously queued deletion whose destination could not be established.
+model LegacyMemoryHistoryCleanup {
+  spaceId    String
+  botId      String
+  threadId   String
+  generation Int
+  createdAt  DateTime @default(now())
+
+  @@id([spaceId, botId, threadId, generation])
+  @@map("legacy_memory_history_cleanup")
+}
+
 model Secret {
   id                String             @id @default(cuid())
   /// Null only for an organization's secret.
