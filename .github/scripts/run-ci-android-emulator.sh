@@ -22,8 +22,23 @@ if [[ ! -f "$sdk/system-images/android-34/google_apis/x86_64/package.xml" ]]; th
   exit 1
 fi
 
-echo no | "$avdmanager" create avd --name rakazo-ci --package "$image" --device pixel_6
-emulator -avd rakazo-ci -cores 2 -memory 4096 -no-window -gpu swiftshader_indirect \
+# Make the two SDK tools use the same isolated AVD and SDK paths. Inherited runner
+# defaults can differ between the Java tools and the native emulator launcher.
+export ANDROID_SDK_ROOT="$sdk"
+export ANDROID_AVD_HOME="$RUNNER_TEMP/rakazo-avd"
+mkdir -p "$ANDROID_AVD_HOME"
+image_dir="$sdk/system-images/android-34/google_apis/x86_64"
+echo no | "$avdmanager" create avd --name rakazo-ci --package "$image" --device pixel_6 \
+  --path "$ANDROID_AVD_HOME/rakazo-ci.avd"
+if [[ ! -s "$ANDROID_AVD_HOME/rakazo-ci.avd/config.ini" || ! -s "$image_dir/system.img" ]]; then
+  echo '::error::Expected Pixel 6 AVD config or API 34 system image is missing'
+  exit 1
+fi
+if ! emulator -list-avds | grep -Fx rakazo-ci; then
+  echo '::error::The emulator does not recognize the newly created Pixel 6 AVD'
+  exit 1
+fi
+emulator -avd rakazo-ci -sysdir "$image_dir" -cores 2 -memory 4096 -no-window -gpu swiftshader_indirect \
   -noaudio -no-boot-anim -camera-back none > "$RUNNER_TEMP/android-emulator.log" 2>&1 &
 emulator_pid=$!
 cleanup() {
