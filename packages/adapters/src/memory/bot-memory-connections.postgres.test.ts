@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import type { AdapterContext, SecretStore } from "@rakazo/adapter-kit";
+import { deferred } from "@rakazo/core/test-async";
 import { asSystem, createDb, runAsTenant } from "@rakazo/db";
 import { describe, expect, it, vi } from "vitest";
 import {
@@ -45,6 +46,7 @@ async function withProviderFixture(
     replacementEndpoint: string;
     failNextWrite: () => void;
     setOperationStatus: (status: string) => void;
+    holdNextWrite: (gate: () => Promise<void>) => void;
   }) => Promise<void>,
 ) {
   const keys = new Map([
@@ -57,8 +59,9 @@ async function withProviderFixture(
   let echoCredential = false;
   let failWrite = false;
   let operationStatus = "pending";
+  let beforeWrite: (() => Promise<void>) | undefined;
   async function startEndpoint(endpoint: string) {
-    const server = createServer((req, res) => {
+    const server = createServer(async (req, res) => {
       req.resume();
       const auth = keys.get(req.headers.authorization ?? "");
       received.push({
@@ -67,6 +70,11 @@ async function withProviderFixture(
         method: req.method ?? "",
         endpoint,
       });
+      if (req.method === "POST" && beforeWrite) {
+        const wait = beforeWrite;
+        beforeWrite = undefined;
+        await wait();
+      }
       const failed = failWrite && req.method === "POST" && !(req.url ?? "").endsWith("/search");
       if (failed) failWrite = false;
       res.writeHead(!auth ? 401 : failed ? 503 : 200, { "Content-Type": "application/json" });
@@ -240,6 +248,9 @@ async function withProviderFixture(
       save,
       resolver,
       replacementEndpoint: replacement.url,
+      holdNextWrite: (gate) => {
+        beforeWrite = gate;
+      },
       setOperationStatus: (status) => {
         operationStatus = status;
       },
@@ -675,4 +686,66 @@ describePostgres("per-bot memory resolution against PostgreSQL and HTTP", () => 
       ]);
       expect(received.map(({ method }) => method)).toEqual(["POST"]);
     }));
+
+  it("serializes a history write with credential revocation and refuses the old provider after commit", () =>
+    withProviderFixture(
+      async ({
+        ids,
+        prisma,
+        received,
+        context,
+        resolveConnection,
+        save,
+        holdNextWrite,
+        replacementEndpoint,
+      }) => {
+        const actor = context(ids.a);
+        const thread = await prisma.thread.create({
+          data: { spaceId: ids.space, userId: ids.user, botId: ids.a },
+        });
+        const original = (await resolveConnection(ids.space, ids.a))!.provider;
+        const entered = deferred<void>();
+        const release = deferred<void>();
+        holdNextWrite(async () => {
+          entered.resolve();
+          await release.promise;
+        });
+        const writing = save(ids.a, { threadId: thread.id, generation: 0 });
+        await entered.promise;
+        const label = `r01-rotate-${randomUUID()}`;
+        const rotation = prisma.$transaction(async (tx) => {
+          await tx.$queryRaw`SELECT set_config('application_name', ${label}, true)`;
+          await tx.botMemoryConnection.update({
+            where: { botId_spaceId: { botId: ids.a, spaceId: ids.space } },
+            data: {
+              revision: randomUUID(),
+              secretId: ids.secretC,
+              settings: { mode: "local", baseUrl: replacementEndpoint },
+            },
+          });
+          await tx.secret.delete({ where: { id: ids.secretA } });
+        });
+        try {
+          await vi.waitFor(async () => {
+            const [state] = await prisma.$queryRaw<Array<{ blocked: boolean }>>`
+            SELECT cardinality(pg_blocking_pids(pid)) > 0 AS blocked FROM pg_stat_activity WHERE application_name = ${label}
+          `;
+            expect(state?.blocked).toBe(true);
+          });
+        } finally {
+          release.resolve();
+          await Promise.all([writing, rotation]);
+        }
+        const after = await runAsTenant(actor, () =>
+          original.recall({ botId: ids.a, query: "fixture", scope: "isolated", limit: 1 }, actor),
+        );
+        expect(after.ok).toBe(false);
+        expect(received.map(({ method, auth }) => [method, auth])).toEqual([["POST", "A"]]);
+        await save(ids.a, { threadId: thread.id, generation: 0 });
+        expect(received.map(({ method, auth, endpoint }) => [method, auth, endpoint])).toEqual([
+          ["POST", "A", "initial"],
+          ["POST", "C", "replacement"],
+        ]);
+      },
+    ));
 });
