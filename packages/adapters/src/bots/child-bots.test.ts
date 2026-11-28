@@ -20,7 +20,6 @@ import type {
   CommandRequest,
   JobPublisher,
   SandboxProvider,
-  SemanticMemoryProvider,
 } from "@rakazo/adapter-kit";
 import { SandboxDamagedError } from "@rakazo/adapter-kit";
 import { browserProfilePathForScreen } from "@rakazo/core/node/desktop-runtime";
@@ -692,20 +691,11 @@ describe("destroyBot", () => {
         id: "direct-thread",
         historyCompactionGeneration: 7,
       }));
-      const purgeHistory = vi.fn<SemanticMemoryProvider["purgeHistory"]>(async () => ({
-        ok: deleteMemories,
-        value: undefined,
-        error: "provider unavailable",
-      }));
-      const memoryProviders = {
-        resolve: vi.fn(async () => ({
-          provider: {
-            describe: () => ({ capabilities: { purgesByThread: true } }),
-            purgeHistory,
-          } as unknown as SemanticMemoryProvider,
-          defaultScope: "isolated" as const,
-        })),
-      };
+      const removeRetiredHistory = vi.fn(async (_context: unknown, _target: unknown) =>
+        deleteMemories ? ("removed" as const) : ("retry" as const),
+      );
+      const resolve = vi.fn(async () => null);
+      const memoryProviders = { resolve, removeRetiredHistory };
       const deleteGroups = vi.fn().mockResolvedValue({ count: 1 });
       const deleteMemberships = vi.fn().mockResolvedValue({ count: 1 });
       const cancel = vi.fn().mockResolvedValue(undefined);
@@ -891,23 +881,20 @@ describe("destroyBot", () => {
         }),
       );
 
-      expect(purgeHistory.mock.calls.map(([request]) => request)).toEqual([
-        { botId: "bot-1", threadId: "thread-1", generations: [2, 3] },
-        { botId: "bot-2", threadId: "thread-1", generations: [2, 3] },
-        { botId: "former-member", threadId: "thread-1", generations: [2, 3] },
-        { botId: "bot-1", threadId: "thread-3", generations: [4, 5] },
-        { botId: "bot-2", threadId: "thread-3", generations: [4, 5] },
-        { botId: "bot-3", threadId: "thread-3", generations: [4, 5] },
+      expect(removeRetiredHistory.mock.calls.map(([, target]) => target)).toEqual([
+        { kind: "group", threadId: "thread-1", memberBotIds: ["bot-1", "bot-2", "former-member"] },
+        { kind: "group", threadId: "thread-3", memberBotIds: ["bot-1", "bot-2", "bot-3"] },
         ...(deleteMemories
           ? [
-              { botId: "bot-1", threadId: "thread-2", generations: [8, 9] },
-              { botId: "bot-1", threadId: "former-group-thread", generations: [10, 11] },
-              { botId: "bot-1", threadId: "direct-thread", generations: [6, 7] },
+              { kind: "group-member", botId: "bot-1", threadId: "thread-2" },
+              { kind: "group-member", botId: "bot-1", threadId: "former-group-thread" },
+              { kind: "bot", botId: "bot-1", threadId: "direct-thread" },
             ]
           : []),
       ]);
+      expect(resolve).not.toHaveBeenCalled();
       expect(directThread).toHaveBeenCalledTimes(deleteMemories ? 1 : 0);
-      expect(purgeHistory.mock.invocationCallOrder[0]!).toBeGreaterThan(
+      expect(removeRetiredHistory.mock.invocationCallOrder[0]!).toBeGreaterThan(
         deleteGroups.mock.invocationCallOrder[0]!,
       );
       // Preserving the deleted bot's personal documents remains independent of dissolved chats.
