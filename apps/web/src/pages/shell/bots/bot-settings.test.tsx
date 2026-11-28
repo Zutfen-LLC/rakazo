@@ -223,6 +223,27 @@ it("explicitly disables inherited external memory without sending credentials", 
   );
 });
 
+it("can cancel an external memory connection edit without submitting it", async () => {
+  memoryRpc.botProviderConfig.mockResolvedValueOnce({
+    mode: "CUSTOM",
+    revision: "current",
+    provider: "fixture",
+    settings: {},
+    defaultMemoryScope: "isolated",
+    configured: true,
+  } as never);
+  await renderSettings(vi.fn());
+  const section = container.querySelector('[data-testid="bot-memory-provider-settings"]')!;
+  const action = (name: string) =>
+    [...section.querySelectorAll("button")].find((button) => button.textContent === name);
+  await vi.waitFor(() => expect(action("Edit")).toBeTruthy());
+  await act(async () => action("Edit")?.click());
+  expect(action("Cancel")).toBeTruthy();
+  await act(async () => action("Cancel")?.click());
+  expect(action("Edit")).toBeTruthy();
+  expect(memoryRpc.saveBotProviderConfig).not.toHaveBeenCalled();
+});
+
 describe("BotSettings rarely changed settings", () => {
   const rows = ["-auto-speak", "-daily-check-ins", "-cross-space", "-fleet-management"];
 
