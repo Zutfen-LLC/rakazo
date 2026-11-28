@@ -2468,6 +2468,8 @@ model Secret {
   space             Space?             @relation(fields: [spaceId], references: [id], onDelete: Cascade)
   kind              String
   ciphertext        String
+  /// A deleted bot's credential can authorize only exact historical cleanup until this time.
+  memoryCleanupUntil DateTime?
   createdAt         DateTime           @default(now())
   mcpServers        McpServer[]
   spaceMemoryConfig SpaceMemoryConfig?

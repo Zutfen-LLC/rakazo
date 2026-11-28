@@ -9,6 +9,7 @@ import {
   retryConversationMemoryPurge,
 } from "./conversation-memory-cleanup.js";
 import { SpaceMemoryProviderResolver } from "./memory-provider-factory.js";
+import { expireRetiredBotMemoryCredentials } from "./retired-memory-credentials.js";
 
 const databaseUrl = process.env.DATABASE_URL;
 const ownerUrl = process.env.DATABASE_MIGRATION_URL;
@@ -603,7 +604,7 @@ describePostgres("per-bot memory resolution against PostgreSQL and HTTP", () => 
   );
 
   it("never sends with a deleted bot’s credential past the cleanup grace period", () =>
-    withProviderFixture(async ({ ids, prisma, received, context, save, resolver }) => {
+    withProviderFixture(async ({ ids, db, prisma, received, context, save, resolver }) => {
       const actor = context(ids.a);
       const thread = await prisma.thread.create({
         data: { spaceId: ids.space, userId: ids.user, botId: ids.a },
@@ -634,5 +635,12 @@ describePostgres("per-bot memory resolution against PostgreSQL and HTTP", () => 
       expect(
         await prisma.memoryHistoryWrite.findUnique({ where: { id: origin.id } }),
       ).toMatchObject({ cleanupState: "credential_unavailable" });
+      await expireRetiredBotMemoryCredentials(db.prisma);
+      expect(await prisma.secret.findUnique({ where: { id: ids.secretA } })).toBeNull();
+      expect(
+        await prisma.botMemoryConnection.count({
+          where: { botId: ids.b, secretId: { not: null } },
+        }),
+      ).toBe(1);
     }));
 });

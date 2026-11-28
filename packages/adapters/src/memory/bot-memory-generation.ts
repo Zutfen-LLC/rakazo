@@ -120,7 +120,8 @@ export function guardBotMemoryProvider(
               return unavailable;
             const [secret] = await tx.$queryRaw<Array<{ ciphertext: string }>>`
           SELECT ciphertext FROM secrets WHERE id = ${bound.secretId} AND "spaceId" = ${bound.spaceId}
-          AND kind = ${bound.mode === "CUSTOM" ? "bot-memory-provider" : "memory-provider"} FOR SHARE
+          AND kind = ${bound.mode === "CUSTOM" ? "bot-memory-provider" : "memory-provider"}
+          AND "memoryCleanupUntil" IS NULL FOR SHARE
         `;
             if (!secret || secret.ciphertext !== bound.ciphertext || signal.aborted)
               return unavailable;

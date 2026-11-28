@@ -64,16 +64,25 @@ export async function removeRetiredMemoryHistory(
           await set("ambiguous");
           return "blocked";
         }
-        const [secret] = await tx.$queryRaw<Array<{ id: string; ciphertext: string }>>`
-        SELECT id, ciphertext FROM secrets WHERE id = ${item.secretId} AND "spaceId" = ${item.spaceId}
+        const [secret] = await tx.$queryRaw<
+          Array<{ id: string; ciphertext: string; remainingMs: number }>
+        >`
+        SELECT id, ciphertext,
+          GREATEST(0, LEAST(30000, COALESCE(FLOOR(EXTRACT(EPOCH FROM ("memoryCleanupUntil" - clock_timestamp())) * 1000), 30000)))::integer AS "remainingMs"
+        FROM secrets WHERE id = ${item.secretId} AND "spaceId" = ${item.spaceId}
           AND kind = ${item.secretKind} FOR SHARE
       `;
-        if (!secret || secretVersion(secret.ciphertext) !== item.secretVersion) {
+        if (
+          !secret ||
+          secret.remainingMs <= 0 ||
+          secretVersion(secret.ciphertext) !== item.secretVersion
+        ) {
           await set("credential_unavailable");
           return "blocked";
         }
+        const signal = deadlineSignal(secret.remainingMs, context.signal);
         const provider = await open({ provider: item.provider, settings: item.settings, secret });
-        if (!provider) return "retry";
+        if (!provider || signal.aborted) return "retry";
         const capabilities = provider.describe().capabilities;
         if (
           !capabilities.purgesByThread &&
@@ -84,7 +93,6 @@ export async function removeRetiredMemoryHistory(
         ) {
           return "blocked";
         }
-        const signal = deadlineSignal(30_000, context.signal);
         const cleanupContext = { ...context, userId: item.userId, botId: item.botId, signal };
         if (item.pendingReceipt) {
           if (!provider.retainedConversationSettled) {
