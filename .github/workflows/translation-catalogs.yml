@@ -29,7 +29,7 @@ jobs:
   extract:
     name: Extract catalogs
     # A manual run from another branch would base the sync PR on unmerged work.
-    if: github.ref == 'refs/heads/main'
+    if: github.repository == 'elie222/rakazo' && github.server_url == 'https://github.com' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -62,6 +62,7 @@ jobs:
   publish:
     name: Update catalog PR
     needs: extract
+    if: github.repository == 'elie222/rakazo' && github.server_url == 'https://github.com'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:

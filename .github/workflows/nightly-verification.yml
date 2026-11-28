@@ -17,11 +17,8 @@ jobs:
     name: Daily web screenshots
     uses: ./.github/workflows/playwright.yml
     with:
-      publish_report: true
+      upload_artifacts: true
       nightly: true
-    secrets:
-      S3_ACCESS_KEY_ID: ${{ secrets.S3_ACCESS_KEY_ID }}
-      S3_SECRET_ACCESS_KEY: ${{ secrets.S3_SECRET_ACCESS_KEY }}
 
   # User-felt web numbers (startup, opening and switching chats, typing, resize, idle) held to
   # fixed lines on one runner type. Results land in the job summary; a number past its line fails
@@ -32,6 +29,8 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
       - name: Start Postgres
         uses: ./.github/actions/start-postgres
       - uses: ./.github/actions/setup-workspace
