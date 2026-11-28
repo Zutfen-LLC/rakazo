@@ -32,6 +32,7 @@ vi.mock("../../../lib/query/rpc", () => {
     },
     memory: {
       botProviderConfig: vi.fn().mockRejectedValue(new ORPCError("NOT_FOUND")),
+      providerConfig: vi.fn(async () => null),
       providers: vi.fn().mockResolvedValue([]),
       saveBotProviderConfig: vi.fn(),
     },
