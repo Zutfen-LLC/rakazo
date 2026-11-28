@@ -46,6 +46,102 @@ afterEach(() => {
 });
 
 describe("SpaceMemoryProviderResolver", () => {
+  it("does not load the Space secret for a disabled bot", async () => {
+    const { resolver, prisma, secrets } = resolverFor(JSON.stringify({ apiKey: "space-only" }));
+    Object.assign(prisma, {
+      bot: { findFirst: vi.fn(async () => ({ id: "bot-1", spaceId: "space-1" })) },
+      botMemoryConnection: {
+        findUnique: vi.fn(async () => ({ mode: "DISABLED", revision: "revision-1" })),
+      },
+    });
+    // Reflect.apply drives the existing resolver with the proposed bot selector at baseline too.
+    await expect(
+      Reflect.apply(resolver.resolve, resolver, ["space-1", "bot-1"]),
+    ).resolves.toBeNull();
+    expect(secrets.load).not.toHaveBeenCalled();
+  });
+
+  it("refuses a mismatched Space before reading any provider configuration", async () => {
+    const { resolver, prisma, secrets } = resolverFor(JSON.stringify({ apiKey: "space-only" }));
+    const findConnection = vi.fn();
+    const findBot = vi.fn(async () => null);
+    Object.assign(prisma, {
+      bot: { findFirst: findBot },
+      botMemoryConnection: { findUnique: findConnection },
+    });
+    await expect(resolver.resolve("other-space", "bot-1")).resolves.toBeNull();
+    expect(findBot).toHaveBeenCalledWith({
+      where: { id: "bot-1", spaceId: "other-space" },
+      select: { id: true },
+    });
+    expect(findConnection).not.toHaveBeenCalled();
+    expect(prisma.spaceMemoryConfig.findUnique).not.toHaveBeenCalled();
+    expect(secrets.load).not.toHaveBeenCalled();
+  });
+
+  it("does not inherit after a custom credential has been deleted", async () => {
+    const { resolver, prisma, secrets } = resolverFor(JSON.stringify({ apiKey: "space-only" }));
+    Object.assign(prisma, {
+      bot: { findFirst: vi.fn(async () => ({ id: "bot-1" })) },
+      botMemoryConnection: {
+        findUnique: vi.fn(async () => ({
+          mode: "CUSTOM",
+          revision: "revision-1",
+          provider: "supermemory",
+          settings: { mode: "cloud" },
+          secretId: null,
+        })),
+      },
+    });
+    await expect(resolver.resolve("space-1", "bot-1")).resolves.toBeNull();
+    expect(prisma.spaceMemoryConfig.findUnique).not.toHaveBeenCalled();
+    expect(secrets.load).not.toHaveBeenCalled();
+  });
+
+  it("combines each bot's custom generation with its verified endpoint and credential", async () => {
+    const { resolver, prisma, secrets } = resolverFor(JSON.stringify({ apiKey: "space-only" }));
+    Object.assign(prisma, {
+      bot: { findFirst: vi.fn(async () => ({ id: "verified" })) },
+      botMemoryConnection: {
+        findUnique: vi.fn(
+          async ({
+            where: {
+              botId_spaceId: { botId },
+            },
+          }) => ({
+            mode: "CUSTOM",
+            revision: `revision-${botId}`,
+            defaultMemoryScope: "shared",
+            provider: "supermemory",
+            settings: { mode: "cloud", baseUrl: "https://api.supermemory.ai" },
+            secretId: `secret-${botId}`,
+          }),
+        ),
+      },
+      secret: {
+        findUnique: vi.fn(async ({ where: { id } }) => ({
+          id,
+          spaceId: "space-1",
+          kind: "bot-memory-provider",
+          ciphertext: `ciphertext-${id}`,
+        })),
+      },
+    });
+    const [a, b, again] = await Promise.all([
+      resolver.resolve("space-1", "a"),
+      resolver.resolve("space-1", "b"),
+      resolver.resolve("space-1", "a"),
+    ]);
+    expect(a?.defaultScope).toBe("shared");
+    expect(b?.provider.connectionIdentity).toBeTruthy();
+    expect(a?.provider.connectionIdentity).not.toBe(b?.provider.connectionIdentity);
+    expect(a?.provider.connectionIdentity).toBe(again?.provider.connectionIdentity);
+    expect(secrets.load).toHaveBeenCalledTimes(3);
+    expect(secrets.load).toHaveBeenCalledWith("ciphertext-secret-a", "secret-a");
+    expect(secrets.load).toHaveBeenCalledWith("ciphertext-secret-b", "secret-b");
+    expect(prisma.spaceMemoryConfig.findUnique).not.toHaveBeenCalled();
+  });
+
   it("versions cleanup by stored records, without invalidating it for learning options", async () => {
     const { resolver, prisma } = resolverFor(JSON.stringify({ apiKey: "fake-key" }), {
       provider: "hindsight",

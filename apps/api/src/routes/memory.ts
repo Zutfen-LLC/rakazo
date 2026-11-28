@@ -13,6 +13,10 @@ import { isDeletableMemoryDocument } from "@rakazo/contracts";
 import { ClientError } from "@rakazo/core";
 import { findSpaceMemoryConfig, IsolationError } from "@rakazo/db";
 import {
+  readBotMemoryProviderConfig,
+  saveBotMemoryProviderConfig,
+} from "../integrations/bot-memory-provider-config.js";
+import {
   disconnectMemoryProvider,
   persistMemoryProviderConfig,
   serializeSpaceMemoryConfig,
@@ -145,6 +149,12 @@ export function memoryRoutes(ctx: RouterContext) {
         const config = await findSpaceMemoryConfig(deps.prisma, context.actor.spaceId);
         return config ? serializeSpaceMemoryConfig(config) : null;
       }),
+      botProviderConfig: authed.memory.botProviderConfig.handler(({ context, input }) =>
+        readBotMemoryProviderConfig(deps.prisma, context.actor, input.botId),
+      ),
+      saveBotProviderConfig: authed.memory.saveBotProviderConfig.handler(({ context, input }) =>
+        saveBotMemoryProviderConfig(deps, context.actor, input),
+      ),
       providers: authed.memory.providers.handler(() => memoryProviderDescriptors()),
       connectProvider: authed.memory.connectProvider.handler(async ({ context, input }) =>
         persistMemoryProviderConfig(deps, context.actor, input),

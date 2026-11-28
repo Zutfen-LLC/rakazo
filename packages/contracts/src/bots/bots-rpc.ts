@@ -53,6 +53,15 @@ import {
   ScratchpadItemTitle,
 } from "./scratchpad.js";
 
+const BotMemoryProviderConfigSchema = z.object({
+  mode: z.enum(["INHERIT", "CUSTOM", "DISABLED"]),
+  revision: z.string().nullable(),
+  provider: z.string().nullable(),
+  settings: z.record(z.string(), z.string()),
+  defaultMemoryScope: MemoryScopeSchema,
+  configured: z.boolean(),
+});
+
 export const botsRpc = {
   bots: {
     list: oc.output(z.array(ListedBotSchema)),
@@ -148,6 +157,27 @@ export const botsRpc = {
     remove: oc.input(z.object({ documentId: Id })).output(z.object({ ok: z.literal(true) })),
     exportMarkdown: oc.input(z.object({ botId: Id.optional() })).output(z.string()),
     providerConfig: oc.output(SpaceMemoryConfigSchema.nullable()),
+    botProviderConfig: oc.input(z.object({ botId: Id })).output(BotMemoryProviderConfigSchema),
+    saveBotProviderConfig: oc
+      .input(
+        z.discriminatedUnion("mode", [
+          z.object({
+            botId: Id,
+            revision: z.string().nullable(),
+            mode: z.enum(["INHERIT", "DISABLED"]),
+          }),
+          z.object({
+            botId: Id,
+            revision: z.string().nullable(),
+            mode: z.literal("CUSTOM"),
+            provider: z.string().min(1),
+            settings: z.record(z.string(), z.string()),
+            credentials: z.record(z.string(), z.string()),
+            defaultMemoryScope: MemoryScopeSchema,
+          }),
+        ]),
+      )
+      .output(BotMemoryProviderConfigSchema),
     /** The providers a Space can connect, with the settings form each one asks for. */
     providers: oc.output(z.array(MemoryProviderDescriptorSchema)),
     connectProvider: oc

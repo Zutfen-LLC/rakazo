@@ -28,7 +28,7 @@ export interface ConfiguredMemoryProvider {
 }
 
 export interface MemoryProviderResolver {
-  resolve(spaceId: string): Promise<ConfiguredMemoryProvider | null>;
+  resolve(spaceId: string, botId?: string): Promise<ConfiguredMemoryProvider | null>;
 }
 
 function memoryProviderAdapter(provider: string): MemoryProviderDefinition {
@@ -172,21 +172,73 @@ export async function loadMemoryProviderCredentials(
 
 export class SpaceMemoryProviderResolver implements MemoryProviderResolver {
   constructor(
-    private readonly prisma: Pick<PrismaClient, "spaceMemoryConfig">,
+    private readonly prisma: Pick<PrismaClient, "spaceMemoryConfig"> &
+      Partial<Pick<PrismaClient, "bot" | "botMemoryConnection" | "secret">>,
     private readonly secrets: SecretStore,
   ) {}
 
-  async resolve(spaceId: string): Promise<ConfiguredMemoryProvider | null> {
+  async resolve(spaceId: string, botId?: string): Promise<ConfiguredMemoryProvider | null> {
+    if (!botId) return this.resolveSpace(spaceId);
+    if (!this.prisma.bot || !this.prisma.botMemoryConnection) return null;
+    const bot = await this.prisma.bot.findFirst({
+      where: { id: botId, spaceId },
+      select: { id: true },
+    });
+    if (!bot) return null;
+    const selection = await this.prisma.botMemoryConnection.findUnique({
+      where: { botId_spaceId: { botId, spaceId } },
+    });
+    if (selection?.mode === "DISABLED") return null;
+    if (selection && selection.mode !== "INHERIT" && selection.mode !== "CUSTOM") return null;
+    if (selection?.mode === "CUSTOM") {
+      if (!selection.provider || !selection.settings || !selection.secretId) return null;
+      const secret = await this.prisma.secret?.findUnique({ where: { id: selection.secretId } });
+      if (!secret || secret.spaceId !== spaceId || secret.kind !== "bot-memory-provider")
+        return null;
+      return this.resolveConfig(spaceId, botId, {
+        id: selection.revision,
+        secretId: selection.secretId,
+        provider: selection.provider,
+        settings: selection.settings,
+        defaultMemoryScope: selection.defaultMemoryScope,
+        secret,
+      });
+    }
+    return this.resolveSpace(spaceId, botId, selection?.revision);
+  }
+
+  private async resolveSpace(
+    spaceId: string,
+    botId?: string,
+    overrideRevision?: string,
+  ): Promise<ConfiguredMemoryProvider | null> {
     const config = await this.prisma.spaceMemoryConfig.findUnique({
       where: { spaceId },
       include: { secret: true },
     });
     if (!config) return null;
+    return this.resolveConfig(spaceId, botId, config, overrideRevision);
+  }
+
+  private async resolveConfig(
+    spaceId: string,
+    botId: string | undefined,
+    config: {
+      id: string;
+      secretId: string;
+      provider: string;
+      settings: unknown;
+      defaultMemoryScope: string;
+      secret: { id: string; ciphertext: string };
+    },
+    overrideRevision?: string,
+  ): Promise<ConfiguredMemoryProvider | null> {
     const settings = toStringRecord(config.settings);
-    if (memoryProviderRequiresPrivateEndpoint(config.provider, settings)) {
-      // Saved configurations cannot bypass an operator's current network policy.
-      if (process.env.MCP_ALLOW_PRIVATE_ENDPOINT !== "true") return null;
-    }
+    if (
+      memoryProviderRequiresPrivateEndpoint(config.provider, settings) &&
+      process.env.MCP_ALLOW_PRIVATE_ENDPOINT !== "true"
+    )
+      return null;
     const adapter = memoryProviderAdapter(config.provider);
     try {
       await adapter.revalidate?.(settings);
@@ -204,8 +256,19 @@ export class SpaceMemoryProviderResolver implements MemoryProviderResolver {
         config.provider,
         settings,
         credentials,
-        // Memory connection saves create a new secret ID when credentials change.
-        JSON.stringify([config.id, config.secretId, config.provider]),
+        JSON.stringify(
+          botId
+            ? [
+                spaceId,
+                botId,
+                overrideRevision ?? null,
+                config.id,
+                config.secretId,
+                config.provider,
+                memoryProviderCredentialTarget(config.provider, settings),
+              ]
+            : [config.id, config.secretId, config.provider],
+        ),
       ),
       defaultScope: config.defaultMemoryScope === "shared" ? "shared" : "isolated",
     };

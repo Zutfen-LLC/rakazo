@@ -107,7 +107,11 @@ export async function enqueueConversationRetention(
 ) {
   if (!messageIds) return;
   await ctx.deps.jobs
-    .enqueue(memoryRetainTurnJob(ctx.runId, messageIds))
+    .enqueue(
+      memoryRetainTurnJob(ctx.runId, messageIds, {
+        connectionIdentity: ctx.memory.semantic?.connectionIdentity,
+      }),
+    )
     .catch((error) => getLogger().error("memory.retain-turn enqueue failed", error));
 }
 

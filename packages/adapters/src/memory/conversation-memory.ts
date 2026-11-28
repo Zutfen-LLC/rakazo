@@ -186,9 +186,14 @@ export type RetainTurnResult = { pending?: PendingTurn };
 export async function retainRunConversation(
   deps: RetainDeps & { jobs: JobPublisher },
   runId: string,
-  answeredMessageIds: readonly string[] = [],
+  answeredMessageIds: readonly string[],
+  originatingIdentity: string | undefined,
 ): Promise<RetainTurnResult> {
   const done: RetainTurnResult = {};
+  if (!originatingIdentity?.trim()) {
+    getLogger().warn("memory.retain-turn skipped without originating connection identity");
+    return done;
+  }
   const run = await deps.prisma.run.findUnique({
     where: { id: runId },
     select: {
@@ -208,12 +213,16 @@ export async function retainRunConversation(
   if (!thread || thread.spaceId !== run.spaceId || (thread.botId !== run.botId && !thread.groupId))
     return done;
   const inGroup = Boolean(thread.groupId);
-  const configured = await deps.memoryProviders.resolve(run.spaceId);
+  const configured = await deps.memoryProviders.resolve(run.spaceId, run.botId);
   const provider = configured?.provider;
   if (!configured || !provider?.retainConversation) return done;
   const connectionIdentity = provider.connectionIdentity;
   if (!connectionIdentity?.trim()) {
     throw new Error("Conversation retention requires a stable connection identity.");
+  }
+  if (connectionIdentity !== originatingIdentity) {
+    getLogger().warn("memory.retain-turn stopped after its memory connection changed");
+    return done;
   }
   const [source, steered, replies, bot] = await Promise.all([
     deps.prisma.message.findFirst({
@@ -431,7 +440,7 @@ async function retainedRunProvider(
   pending: PendingTurn,
 ): Promise<{ run: RetainRun; provider: SemanticMemoryProvider } | undefined> {
   const run = { id: runId, ...pending.source };
-  const provider = (await deps.memoryProviders.resolve(run.spaceId))?.provider;
+  const provider = (await deps.memoryProviders.resolve(run.spaceId, run.botId))?.provider;
   if (!provider || provider.connectionIdentity !== pending.connectionIdentity) {
     getLogger().warn("memory.retain-turn stopped after its memory connection changed");
     return undefined;

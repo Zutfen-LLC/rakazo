@@ -52,6 +52,7 @@ const payloadSchemas = {
   "memory.retain-turn": z.object({
     runId: z.string().min(1),
     messageIds: z.array(z.string().min(1)).optional(),
+    connectionIdentity: z.string().min(1).optional(),
     pending: z
       .object({
         token: z.string().min(1).optional(),
@@ -550,6 +551,7 @@ export function memoryRetainTurnJob(
   messageIds: string[] = [],
   options: {
     pending?: BackgroundJobPayloads["memory.retain-turn"]["pending"];
+    connectionIdentity?: string;
     availableAt?: Date;
   } = {},
 ): BackgroundJob {
@@ -558,6 +560,7 @@ export function memoryRetainTurnJob(
     payload: {
       runId,
       ...(messageIds.length ? { messageIds } : {}),
+      ...(options.connectionIdentity ? { connectionIdentity: options.connectionIdentity } : {}),
       ...(options.pending ? { pending: options.pending } : {}),
     },
     // A slow recovery check must not overwrite a subsequently confirmed operation token.

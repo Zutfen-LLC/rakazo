@@ -1143,6 +1143,9 @@ model Bot {
   emailAddress      BotEmailAddress?
   emailMessages     BotEmailMessage[]
 
+  memoryConnection  BotMemoryConnection?
+
+  @@unique([id, spaceId])
   @@unique([spaceId, spawnKey])
   @@index([spaceId, userId, archivedAt, pinned, updatedAt])
   @@index([sectionId])
@@ -2401,6 +2404,24 @@ model SpaceMemoryConfig {
   @@map("space_memory_configs")
 }
 
+model BotMemoryConnection {
+  botId              String
+  spaceId            String
+  bot                Bot      @relation(fields: [botId, spaceId], references: [id, spaceId], onDelete: Cascade)
+  mode               String   @default("INHERIT")
+  revision           String
+  defaultMemoryScope String   @default("isolated")
+  provider           String?
+  settings           Json?
+  secretId           String?  @unique
+  secret             Secret?  @relation(fields: [secretId], references: [id], onDelete: SetNull)
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @updatedAt
+
+  @@id([botId, spaceId])
+  @@map("bot_memory_connections")
+}
+
 model Secret {
   id                String             @id @default(cuid())
   /// Null only for an organization's secret.
@@ -2416,6 +2437,7 @@ model Secret {
   createdAt         DateTime           @default(now())
   mcpServers        McpServer[]
   spaceMemoryConfig SpaceMemoryConfig?
+  botMemoryConnection BotMemoryConnection?
   agentSecret       AgentSecret?
   pageShare         Page?
 

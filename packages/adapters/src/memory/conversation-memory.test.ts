@@ -322,6 +322,16 @@ const fromBea = () =>
   });
 
 describe("retainRunConversation", () => {
+  it.each([undefined, "previous-connection"])(
+    "never submits a delayed job without the current identity (%s)",
+    async (origin) => {
+      const { deps, provider } = harness();
+      await expect(retainRunConversation(deps, "run-1", [], origin)).resolves.toEqual({});
+      expect(provider.retainConversation).not.toHaveBeenCalled();
+      expect(deps.jobs.enqueue).not.toHaveBeenCalled();
+    },
+  );
+
   it.each([
     ["large messages", 40, '"\\😀'.repeat(4_000)],
     ["many messages", 400, "A short message."],
@@ -345,6 +355,7 @@ describe("retainRunConversation", () => {
         deps,
         "run-1",
         people.map((person) => person.id),
+        "connection-1",
       );
       const [request] = provider.retainConversation.mock.calls[0] as unknown as [
         { turns: Array<{ role: string; content: string }> },
@@ -368,7 +379,7 @@ describe("retainRunConversation", () => {
     async (identity) => {
       const { deps, provider } = harness();
       Object.assign(provider, { connectionIdentity: identity });
-      await expect(retainRunConversation(deps, "run-1")).rejects.toThrow(
+      await expect(retainRunConversation(deps, "run-1", [], "connection-1")).rejects.toThrow(
         "Conversation retention requires a stable connection identity.",
       );
       expect(provider.retainConversation).not.toHaveBeenCalled();
@@ -379,7 +390,9 @@ describe("retainRunConversation", () => {
   it("does not submit any data when durable cleanup cannot be scheduled", async () => {
     const { deps, provider } = harness();
     deps.jobs.enqueue.mockRejectedValueOnce(new Error("queue unavailable"));
-    await expect(retainRunConversation(deps, "run-1")).rejects.toThrow("queue unavailable");
+    await expect(retainRunConversation(deps, "run-1", [], "connection-1")).rejects.toThrow(
+      "queue unavailable",
+    );
     expect(provider.retainConversation).not.toHaveBeenCalled();
   });
 
@@ -391,7 +404,9 @@ describe("retainRunConversation", () => {
       // The remote service accepts the write, then the worker loses its response.
       throw new Error("worker stopped before receiving the operation token");
     });
-    await expect(retainRunConversation(deps, "run-1")).rejects.toThrow("worker stopped");
+    await expect(retainRunConversation(deps, "run-1", [], "connection-1")).rejects.toThrow(
+      "worker stopped",
+    );
     const guard = deps.jobs.enqueue.mock.calls[0]![0];
     if (guard.name !== "memory.retain-turn") throw new Error("Wrong cleanup job");
     const recovery = guard.payload.pending!;
@@ -432,7 +447,7 @@ describe("retainRunConversation", () => {
       durable.set(job.replaceKey!, job);
     });
     provider.retainConversation.mockResolvedValueOnce({ ok: true, value: { pending: "op-1" } });
-    const retained = await retainRunConversation(deps, "run-1");
+    const retained = await retainRunConversation(deps, "run-1", [], "connection-1");
     const key = "memory.retain-turn:run-1:recover";
     const guard = durable.get(key)!;
     expect(guard.replaceKey).not.toBe(memoryRetainTurnJob("run-1").replaceKey);
@@ -445,7 +460,7 @@ describe("retainRunConversation", () => {
       ),
     ).rejects.toThrow("queue unavailable after submit");
     prisma.message.findFirst.mockResolvedValue(null);
-    await expect(retainRunConversation(deps, "run-1")).resolves.toEqual({});
+    await expect(retainRunConversation(deps, "run-1", [], "connection-1")).resolves.toEqual({});
     expect(durable.get(key)).toBe(guard);
     expect(provider.retainConversation).toHaveBeenCalledOnce();
     prisma.thread.findUnique.mockResolvedValue(null as never);
@@ -462,7 +477,9 @@ describe("retainRunConversation", () => {
   it("does not clean up an unconfirmed submission through a replacement connection", async () => {
     const { deps, provider, prisma } = harness();
     provider.retainConversation.mockRejectedValueOnce(new Error("lost response"));
-    await expect(retainRunConversation(deps, "run-1")).rejects.toThrow("lost response");
+    await expect(retainRunConversation(deps, "run-1", [], "connection-1")).rejects.toThrow(
+      "lost response",
+    );
     const guard = deps.jobs.enqueue.mock.calls[0]![0];
     if (guard.name !== "memory.retain-turn") throw new Error("Wrong cleanup job");
     Object.assign(provider, { connectionIdentity: "replacement-connection" });
@@ -476,7 +493,9 @@ describe("retainRunConversation", () => {
   it("checks only local thread state for unconfirmed writes until cleanup is needed", async () => {
     const { deps, provider, prisma } = harness();
     provider.retainConversation.mockRejectedValueOnce(new Error("lost response"));
-    await expect(retainRunConversation(deps, "run-1")).rejects.toThrow("lost response");
+    await expect(retainRunConversation(deps, "run-1", [], "connection-1")).rejects.toThrow(
+      "lost response",
+    );
     const guard = deps.jobs.enqueue.mock.calls[0]![0];
     if (guard.name !== "memory.retain-turn") throw new Error("Wrong cleanup job");
     vi.mocked(deps.memoryProviders.resolve).mockClear();
@@ -499,7 +518,7 @@ describe("retainRunConversation", () => {
 
   it("sends the person's words and the replies with names, scope and generation", async () => {
     const { deps, provider } = harness();
-    await retainRunConversation(deps, "run-1");
+    await retainRunConversation(deps, "run-1", [], "connection-1");
     expect(provider.retainConversation).toHaveBeenCalledWith(
       {
         botId: "bot-1",
@@ -522,7 +541,12 @@ describe("retainRunConversation", () => {
 
   it("includes what the person added while the run worked, in order", async () => {
     const { deps, provider } = harness();
-    await retainRunConversation(deps, "run-1", ["message-1", "steer-1", "elsewhere"]);
+    await retainRunConversation(
+      deps,
+      "run-1",
+      ["message-1", "steer-1", "elsewhere"],
+      "connection-1",
+    );
     expect(provider.retainConversation).toHaveBeenCalledWith(
       expect.objectContaining({
         turns: [
@@ -538,7 +562,7 @@ describe("retainRunConversation", () => {
 
   it("learns completed replies as data rather than discarding outside-derived knowledge", async () => {
     const { deps, provider } = harness();
-    await retainRunConversation(deps, "run-1", ["steer-1"]);
+    await retainRunConversation(deps, "run-1", ["steer-1"], "connection-1");
     expect(provider.retainConversation).toHaveBeenCalledWith(
       expect.objectContaining({
         turns: [
@@ -556,7 +580,7 @@ describe("retainRunConversation", () => {
     const { deps, provider } = harness({
       messages: directMessages.filter((said) => said.role === "user"),
     });
-    await retainRunConversation(deps, "run-1");
+    await retainRunConversation(deps, "run-1", [], "connection-1");
     expect(provider.retainConversation).not.toHaveBeenCalled();
   });
 
@@ -565,7 +589,7 @@ describe("retainRunConversation", () => {
     ["the Space default", { defaultScope: "shared" as const }],
   ])("passes a shared scope from %s", async (_case, change) => {
     const { deps, provider } = harness(change);
-    await retainRunConversation(deps, "run-1");
+    await retainRunConversation(deps, "run-1", [], "connection-1");
     expect(provider.retainConversation).toHaveBeenCalledWith(
       expect.objectContaining({ scope: "shared" }),
       expect.any(Object),
@@ -574,7 +598,7 @@ describe("retainRunConversation", () => {
 
   it("sends a message from another of the owner's bots under that bot's name", async () => {
     const { deps, provider } = fromBea();
-    await retainRunConversation(deps, "run-1");
+    await retainRunConversation(deps, "run-1", [], "connection-1");
     expect(provider.retainConversation).toHaveBeenCalledWith(
       expect.objectContaining({
         turns: [
@@ -601,7 +625,7 @@ describe("retainRunConversation", () => {
         ),
       ],
     });
-    await retainRunConversation(deps, "run-1");
+    await retainRunConversation(deps, "run-1", [], "connection-1");
     expect(provider.retainConversation).toHaveBeenCalledWith(
       expect.objectContaining({
         turns: [
@@ -622,7 +646,7 @@ describe("retainRunConversation", () => {
       spaceId: "space-2",
       historyCompactionGeneration: 3,
     } as never);
-    await retainRunConversation(deps, "run-1");
+    await retainRunConversation(deps, "run-1", [], "connection-1");
     expect(provider.retainConversation).not.toHaveBeenCalled();
   });
 
@@ -638,7 +662,7 @@ describe("retainRunConversation", () => {
         { id: "user-3", name: "Riley" },
       ].filter((user) => where.id.in.includes(user.id)),
     );
-    await retainRunConversation(deps, "run-1", ["steer-1"]);
+    await retainRunConversation(deps, "run-1", ["steer-1"], "connection-1");
     const [request] = provider.retainConversation.mock.calls[0] as unknown as [
       { turns: { content: string; speaker?: string }[] },
     ];
@@ -679,7 +703,7 @@ describe("retainRunConversation", () => {
         message({ id: "late", seq: 14, role: "user" }, "Thanks!"),
       ],
     });
-    await retainRunConversation(deps, "run-1");
+    await retainRunConversation(deps, "run-1", [], "connection-1");
     expect(provider.retainConversation).toHaveBeenCalledWith(
       expect.objectContaining({
         userName: "Sam",
@@ -717,7 +741,7 @@ describe("retainRunConversation", () => {
         message({ id: "final", seq: 222, ...own }, "The launch is in April."),
       ],
     });
-    await retainRunConversation(deps, "run-1");
+    await retainRunConversation(deps, "run-1", [], "connection-1");
     expect(provider.retainConversation).toHaveBeenCalledWith(
       expect.objectContaining({
         turns: [
@@ -735,7 +759,7 @@ describe("retainRunConversation", () => {
       sourceMessageId: "gone",
       messages: [message({ id: "r-1", seq: 1, role: "bot", botId: "bot-1", runId: "run-1" }, "Hi")],
     });
-    await retainRunConversation(deps, "run-1");
+    await retainRunConversation(deps, "run-1", [], "connection-1");
     expect(provider.retainConversation).not.toHaveBeenCalled();
   });
 
@@ -754,7 +778,7 @@ describe("retainRunConversation", () => {
         message({ id: "r-6", seq: 6, role: "bot", botId: "bot-1", runId: "run-1" }, "Done."),
       ],
     });
-    await retainRunConversation(deps, "run-1");
+    await retainRunConversation(deps, "run-1", [], "connection-1");
     expect(provider.retainConversation).toHaveBeenCalledWith(
       expect.objectContaining({
         turns: [
@@ -784,7 +808,7 @@ describe("retainRunConversation", () => {
     prisma.bot.findMany.mockResolvedValue([
       { id: "bot-2", name: "Sam", spaceId: "space-1", userId: "user-1" },
     ]);
-    await retainRunConversation(deps, "run-1");
+    await retainRunConversation(deps, "run-1", [], "connection-1");
     expect(provider.retainConversation).toHaveBeenCalledWith(
       expect.objectContaining({
         turns: [
@@ -813,7 +837,7 @@ describe("retainRunConversation", () => {
         ),
       ],
     });
-    await retainRunConversation(deps, "run-1");
+    await retainRunConversation(deps, "run-1", [], "connection-1");
     expect(provider.retainConversation).toHaveBeenCalledWith(
       expect.objectContaining({
         turns: [
@@ -834,7 +858,7 @@ describe("retainRunConversation", () => {
         message({ id: "r-2", seq: 2, role: "bot", botId: "bot-1", runId: "run-1" }, "Ok."),
       ],
     });
-    await retainRunConversation(deps, "run-1");
+    await retainRunConversation(deps, "run-1", [], "connection-1");
     expect(provider.retainConversation).toHaveBeenCalledWith(
       expect.objectContaining({
         turns: [turn("user", `${"x".repeat(7_999)} […]`, 1), turn("assistant", "Ok.", 2)],
@@ -845,7 +869,7 @@ describe("retainRunConversation", () => {
 
   it("purges the turn again when the thread was cleared during the retain", async () => {
     const { deps, provider } = harness({ generations: [3, 4] });
-    await retainRunConversation(deps, "run-1");
+    await retainRunConversation(deps, "run-1", [], "connection-1");
     expect(provider.purgeHistory).toHaveBeenCalledWith(
       { botId: "bot-1", threadId: "thread-1", generations: [3] },
       expect.any(Object),
@@ -855,7 +879,7 @@ describe("retainRunConversation", () => {
   it("hands back the stored generation when the purge after a clear fails, so it runs again", async () => {
     const { deps, provider } = harness({ generations: [3, 4] });
     provider.purgeHistory.mockResolvedValueOnce({ ok: false, error: "memory request failed: 503" });
-    await expect(retainRunConversation(deps, "run-1")).resolves.toEqual({
+    await expect(retainRunConversation(deps, "run-1", [], "connection-1")).resolves.toEqual({
       pending: {
         connectionIdentity: "connection-1",
         generation: 3,
@@ -867,7 +891,7 @@ describe("retainRunConversation", () => {
   it("hands back a turn still being stored without purging yet", async () => {
     const { deps, provider } = harness({ generations: [3, 4] });
     provider.retainConversation.mockResolvedValueOnce({ ok: true, value: { pending: "op-1" } });
-    await expect(retainRunConversation(deps, "run-1")).resolves.toEqual({
+    await expect(retainRunConversation(deps, "run-1", [], "connection-1")).resolves.toEqual({
       pending: {
         connectionIdentity: "connection-1",
         token: "op-1",
@@ -884,7 +908,7 @@ describe("retainRunConversation", () => {
       ok: false,
       error: "memory request failed: 503",
     });
-    await expect(retainRunConversation(deps, "run-1")).rejects.toThrow(
+    await expect(retainRunConversation(deps, "run-1", [], "connection-1")).rejects.toThrow(
       "memory request failed: 503",
     );
     // A refused shared submission can still have written to its own bank.
@@ -902,7 +926,7 @@ describe("settleRetainedConversation", () => {
     async (unconfirmed) => {
       const { deps, provider, prisma } = harness({ groupId: "group-1" });
       provider.retainConversation.mockResolvedValueOnce({ ok: true, value: { pending: "op-1" } });
-      const retained = await retainRunConversation(deps, "run-1");
+      const retained = await retainRunConversation(deps, "run-1", [], "connection-1");
       prisma.bot.findUnique.mockResolvedValue(null);
       const pending = unconfirmed
         ? { ...retained.pending!, token: undefined, unconfirmed: true as const }
@@ -941,7 +965,7 @@ describe("settleRetainedConversation", () => {
     const { deps, prisma, provider } = harness();
     Object.assign(provider, { connectionIdentity: "accepting-connection" });
     provider.retainConversation.mockResolvedValueOnce({ ok: true, value: { pending: "op-1" } });
-    const retained = await retainRunConversation(deps, "run-1");
+    const retained = await retainRunConversation(deps, "run-1", [], "accepting-connection");
     expect(retained.pending?.connectionIdentity).toBe("accepting-connection");
     prisma.run.findUnique.mockResolvedValueOnce(null as never);
     prisma.thread.findUnique.mockResolvedValueOnce(null as never);
@@ -958,7 +982,7 @@ describe("settleRetainedConversation", () => {
       const { deps, provider } = harness();
       Object.assign(provider, { connectionIdentity: "accepting-connection" });
       provider.retainConversation.mockResolvedValueOnce({ ok: true, value: { pending: "op-1" } });
-      const retained = await retainRunConversation(deps, "run-1");
+      const retained = await retainRunConversation(deps, "run-1", [], "accepting-connection");
       deps.memoryProviders.resolve.mockResolvedValueOnce(
         change === "disconnected"
           ? (null as never)

@@ -716,12 +716,23 @@ describe("updateMemoryProviderConfig", () => {
     // The stored key is only compared, never sent to the moved target.
   });
 
+  it("redacts credential-bearing provider probe errors", async () => {
+    const { deps, prepareConnection, transaction } = updateDeps();
+    prepareConnection.mockRejectedValue(
+      new Error("request failed with apiKey=sm_sensitive_probe_key"),
+    );
+    await expect(
+      updateMemoryProviderConfig(deps, actor, { settings, credentials: {} }),
+    ).rejects.toMatchObject({ code: "BAD_REQUEST", message: "Memory provider connection failed" });
+    expect(transaction).not.toHaveBeenCalled();
+  });
+
   it("surfaces a failed probe exactly as connect does, without saving", async () => {
     const { deps, prepareConnection, transaction } = updateDeps();
     prepareConnection.mockRejectedValue(new Error("Supermemory rejected the key"));
     await expect(
       updateMemoryProviderConfig(deps, actor, { settings, credentials: {} }),
-    ).rejects.toMatchObject({ code: "BAD_REQUEST", message: "Supermemory rejected the key" });
+    ).rejects.toMatchObject({ code: "BAD_REQUEST", message: "Memory provider connection failed" });
     await expect(
       persistMemoryProviderConfig(deps, actor, {
         provider: "supermemory",
@@ -729,7 +740,7 @@ describe("updateMemoryProviderConfig", () => {
         credentials: { apiKey: "sm_test_key_12345" },
         defaultMemoryScope: "isolated",
       }),
-    ).rejects.toMatchObject({ code: "BAD_REQUEST", message: "Supermemory rejected the key" });
+    ).rejects.toMatchObject({ code: "BAD_REQUEST", message: "Memory provider connection failed" });
     expect(deps.secrets.put).not.toHaveBeenCalled();
     expect(transaction).not.toHaveBeenCalled();
   });

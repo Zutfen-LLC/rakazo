@@ -1099,6 +1099,7 @@ export interface BackgroundJobPayloads {
    */
   "memory.retain-turn": {
     runId: string;
+    connectionIdentity?: string;
     messageIds?: string[];
     pending?: {
       token?: string;

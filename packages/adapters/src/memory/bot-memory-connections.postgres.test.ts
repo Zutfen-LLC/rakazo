@@ -1,0 +1,204 @@
+import { randomUUID } from "node:crypto";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
+import type { AdapterContext, SecretStore } from "@rakazo/adapter-kit";
+import { asSystem, createDb, runAsTenant } from "@rakazo/db";
+import { describe, expect, it, vi } from "vitest";
+import { SpaceMemoryProviderResolver } from "./memory-provider-factory.js";
+
+const databaseUrl = process.env.DATABASE_URL;
+const ownerUrl = process.env.DATABASE_MIGRATION_URL;
+const describePostgres =
+  process.env.VERIFY_DATABASE && databaseUrl && ownerUrl ? describe : describe.skip;
+
+describePostgres("per-bot memory resolution against PostgreSQL and HTTP", () => {
+  it("keeps actual save and recall authentication separate, including restart and secret removal", async () => {
+    const keys = new Map([
+      ["Bearer synthetic-memory-alpha", "A"],
+      ["Bearer synthetic-memory-beta", "B"],
+      ["Bearer synthetic-memory-space", "Space"],
+    ]);
+    const received: Array<{ auth: string; path: string }> = [];
+    const server = createServer((req, res) => {
+      req.resume();
+      const auth = keys.get(req.headers.authorization ?? "");
+      received.push({ auth: auth ?? "unrecognized", path: req.url ?? "" });
+      res.writeHead(auth ? 200 : 401, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ results: [] }));
+    });
+    await new Promise<void>((resolve, reject) => {
+      server.once("error", reject);
+      server.listen(0, "127.0.0.1", resolve);
+    });
+    vi.stubEnv("MCP_ALLOW_PRIVATE_ENDPOINT", "true");
+    const db = createDb(databaseUrl!, { encryptContent: false });
+    const owner = createDb(ownerUrl!, { encryptContent: false });
+    const prisma = asSystem(owner.prisma);
+    const ids = {
+      user: randomUUID(),
+      org: randomUUID(),
+      space: randomUUID(),
+      otherSpace: randomUUID(),
+      a: randomUUID(),
+      b: randomUUID(),
+      secretA: randomUUID(),
+      secretB: randomUUID(),
+      spaceSecret: randomUUID(),
+    };
+    const credentials = {
+      [ids.secretA]: "synthetic-memory-alpha",
+      [ids.secretB]: "synthetic-memory-beta",
+      [ids.spaceSecret]: "synthetic-memory-space",
+    };
+    const secrets = {
+      load: vi.fn(async (_ciphertext: string, id: string) => {
+        const apiKey = credentials[id];
+        if (!apiKey) throw new Error("Unexpected synthetic credential selection");
+        return JSON.stringify({ apiKey });
+      }),
+    } as unknown as SecretStore;
+    const settings = {
+      mode: "local",
+      baseUrl: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
+    };
+    function context(botId: string): AdapterContext {
+      return {
+        botId,
+        operationId: "r01-synthetic",
+        traceId: "r01-synthetic",
+        spaceId: ids.space,
+        userId: ids.user,
+        signal: new AbortController().signal,
+      };
+    }
+    try {
+      await prisma.user.create({
+        data: { id: ids.user, name: "Test user", email: `${ids.user}@rakazo.test` },
+      });
+      await prisma.organization.create({
+        data: { id: ids.org, name: "Test organization", slug: ids.org, createdAt: new Date() },
+      });
+      for (const id of [ids.space, ids.otherSpace]) {
+        await prisma.space.create({
+          data: { id, organizationId: ids.org, name: id, createdByUserId: ids.user },
+        });
+      }
+      for (const id of [ids.a, ids.b]) {
+        await prisma.bot.create({
+          data: { id, name: "Test bot", spaceId: ids.space, userId: ids.user, color: "blue" },
+        });
+      }
+      for (const [id, kind] of [
+        [ids.secretA, "bot-memory-provider"],
+        [ids.secretB, "bot-memory-provider"],
+        [ids.spaceSecret, "memory-provider"],
+      ] as const) {
+        await prisma.secret.create({
+          data: {
+            id,
+            kind,
+            spaceId: ids.space,
+            userId: ids.user,
+            ciphertext: "fixture-ciphertext",
+          },
+        });
+      }
+      await prisma.spaceMemoryConfig.create({
+        data: {
+          spaceId: ids.space,
+          userId: ids.user,
+          provider: "supermemory",
+          settings,
+          secretId: ids.spaceSecret,
+        },
+      });
+      for (const [botId, secretId] of [
+        [ids.a, ids.secretA],
+        [ids.b, ids.secretB],
+      ] as const) {
+        await prisma.botMemoryConnection.create({
+          data: {
+            botId,
+            spaceId: ids.space,
+            revision: randomUUID(),
+            mode: "CUSTOM",
+            provider: "supermemory",
+            settings,
+            secretId,
+          },
+        });
+      }
+      let resolver = new SpaceMemoryProviderResolver(db.prisma, secrets);
+      function resolveConnection(spaceId: string, botId: string) {
+        return runAsTenant({ spaceId: ids.space, userId: ids.user }, () =>
+          resolver.resolve(spaceId, botId),
+        );
+      }
+      async function recall(botId: string) {
+        const resolved = await resolveConnection(ids.space, botId);
+        expect(resolved).not.toBeNull();
+        const output = await resolved!.provider.recall(
+          { query: "fixture", limit: 1, botId, scope: "isolated" },
+          context(botId),
+        );
+        expect(output).toEqual({ ok: true, value: [] });
+      }
+      async function save(botId: string) {
+        const resolved = await resolveConnection(ids.space, botId);
+        expect(resolved).not.toBeNull();
+        const output = await resolved!.provider.save(
+          { content: "synthetic fact", source: { kind: "durable" }, botId, scope: "isolated" },
+          context(botId),
+        );
+        expect(output.ok).toBe(true);
+      }
+      await save(ids.a);
+      await recall(ids.b);
+      await recall(ids.a);
+      expect(received.map(({ auth, path }) => [auth, path.endsWith("/search")])).toEqual([
+        ["A", false],
+        ["B", true],
+        ["A", true],
+      ]);
+      const before = received.length;
+      await Promise.all([save(ids.b), recall(ids.a)]);
+      expect(
+        received
+          .slice(before)
+          .map(({ auth }) => auth)
+          .sort(),
+      ).toEqual(["A", "B"]);
+      resolver = new SpaceMemoryProviderResolver(db.prisma, secrets);
+      await recall(ids.b);
+      expect(received.at(-1)?.auth).toBe("B");
+      const beforeRefusals = received.length;
+      const foreignRead = await runAsTenant({ spaceId: ids.otherSpace, userId: ids.user }, () =>
+        db.prisma.botMemoryConnection.findMany({ where: { spaceId: ids.space } }),
+      );
+      expect(foreignRead).toEqual([]);
+      await expect(resolveConnection(ids.otherSpace, ids.a)).resolves.toBeNull();
+      await prisma.secret.delete({ where: { id: ids.secretA } });
+      const where = { botId_spaceId: { botId: ids.a, spaceId: ids.space } };
+      expect(await prisma.botMemoryConnection.findUnique({ where })).toMatchObject({
+        mode: "CUSTOM",
+        secretId: null,
+      });
+      await expect(resolveConnection(ids.space, ids.a)).resolves.toBeNull();
+      await prisma.botMemoryConnection.update({ where, data: { mode: "DISABLED" } });
+      await expect(resolveConnection(ids.space, ids.a)).resolves.toBeNull();
+      expect(received).toHaveLength(beforeRefusals);
+    } finally {
+      try {
+        await prisma.organization.deleteMany({ where: { id: ids.org } });
+        await prisma.user.deleteMany({ where: { id: ids.user } });
+      } finally {
+        vi.unstubAllEnvs();
+        await Promise.all([
+          db.pool.end(),
+          owner.pool.end(),
+          new Promise<void>((resolve) => server.close(() => resolve())),
+        ]);
+      }
+    }
+  });
+});

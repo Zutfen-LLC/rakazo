@@ -396,7 +396,8 @@ export function createBackgroundJobHandlers(deps: {
           const { pending } = await retainRunConversation(
             memory,
             payload.runId,
-            payload.messageIds,
+            payload.messageIds ?? [],
+            payload.connectionIdentity,
           );
           if (!pending) return;
           next = { ...pending, checks: 0 };

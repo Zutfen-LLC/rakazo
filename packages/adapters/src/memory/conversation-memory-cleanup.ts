@@ -22,21 +22,10 @@ export async function purgeClearedConversationMemory(
     | { kind: "group"; memberBotIds: string[]; threadId: string },
   historyCompactionGeneration: number,
 ): Promise<void> {
-  const configuredMemory = await deps.memoryProviders.resolve(context.spaceId).catch((error) => {
-    getLogger().error("semantic memory resolution after thread clear failed", error);
-    return null;
-  });
-  if (!configuredMemory) return;
-  // Group chats only feed memory through learned turns, which are keyed by thread. Providers that
-  // purge by thread are purged even with learning off now, since earlier turns may be stored;
-  // others key history by bot and generation alone, so purging a group's generations there would
-  // delete the member bots' direct-chat summaries. A bot removed from the group still learned
-  // from it, and its runs outlive the clear.
-  if (
-    target.kind !== "bot" &&
-    configuredMemory.provider.describe().capabilities.purgesByThread !== true
-  )
-    return;
+  // A removed bot's resolver can no longer prove a connection after the bot row is deleted.
+  // Callers must capture durable identity before deletion; this helper deliberately fails closed.
+  // Group chats only feed memory through learned turns, which are keyed by thread. Each bot may
+  // have a different connection, so resolve and apply capability checks independently.
   let botIds: string[];
   if (target.kind === "group") {
     const ranHere = await deps.prisma.run
@@ -57,6 +46,19 @@ export async function purgeClearedConversationMemory(
   }
   await Promise.all(
     botIds.map(async (botId) => {
+      const configuredMemory = await deps.memoryProviders
+        .resolve(context.spaceId, botId)
+        .catch(() => {
+          getLogger().error("semantic memory resolution after thread clear failed");
+          return null;
+        });
+      if (!configuredMemory) return;
+      if (
+        target.kind !== "bot" &&
+        configuredMemory.provider.describe().capabilities.purgesByThread !== true
+      )
+        return;
+      const connectionIdentity = configuredMemory.provider.connectionIdentity;
       const request = {
         botId,
         threadId: target.threadId,
@@ -68,11 +70,10 @@ export async function purgeClearedConversationMemory(
           botId,
           operationId: `thread-clear:${target.threadId}`,
         });
-        if (!purged.ok) throw new Error(purged.error);
-      } catch (error) {
-        getLogger().error("semantic memory purge after thread clear failed", error);
+        if (!purged.ok) throw new Error("Semantic memory purge failed");
+      } catch {
+        getLogger().error("semantic memory purge after thread clear failed");
         // Providers without a stable connection identity cannot safely retry after replacement.
-        const connectionIdentity = configuredMemory.provider.connectionIdentity;
         if (!connectionIdentity) return;
         await deps.jobs
           .enqueue(
@@ -96,19 +97,23 @@ export async function retryConversationMemoryPurge(
   deps: { memoryProviders: MemoryProviderResolver },
   payload: BackgroundJobPayloads["memory.purge-history"],
 ): Promise<void> {
-  const configured = await deps.memoryProviders.resolve(payload.spaceId);
+  const configured = await deps.memoryProviders.resolve(payload.spaceId, payload.botId);
   if (!configured || configured.provider.connectionIdentity !== payload.connectionIdentity) return;
   const operationId = `memory.purge-history:${payload.threadId}:${payload.botId}`;
-  const purged = await configured.provider.purgeHistory(
-    { botId: payload.botId, threadId: payload.threadId, generations: payload.generations },
-    {
-      spaceId: payload.spaceId,
-      userId: payload.userId,
-      botId: payload.botId,
-      operationId,
-      traceId: operationId,
-      signal: new AbortController().signal,
-    },
-  );
-  if (!purged.ok) throw new Error(purged.error);
+  try {
+    const purged = await configured.provider.purgeHistory(
+      { botId: payload.botId, threadId: payload.threadId, generations: payload.generations },
+      {
+        spaceId: payload.spaceId,
+        userId: payload.userId,
+        botId: payload.botId,
+        operationId,
+        traceId: operationId,
+        signal: new AbortController().signal,
+      },
+    );
+    if (!purged.ok) throw new Error("Semantic memory purge failed");
+  } catch {
+    throw new Error("Semantic memory purge failed");
+  }
 }

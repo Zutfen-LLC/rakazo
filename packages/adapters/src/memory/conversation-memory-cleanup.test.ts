@@ -1,7 +1,10 @@
 import { createHash } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
 import { createHindsightProvider } from "../providers/memory/hindsight/hindsight-memory-provider.js";
-import { retryConversationMemoryPurge } from "./conversation-memory-cleanup.js";
+import {
+  purgeClearedConversationMemory,
+  retryConversationMemoryPurge,
+} from "./conversation-memory-cleanup.js";
 import type { MemoryProviderResolver } from "./memory-provider-factory.js";
 
 const payload = {
@@ -23,11 +26,45 @@ function fixture(connectionIdentity = payload.connectionIdentity) {
   return { deps, purgeHistory, resolve };
 }
 
+describe("purgeClearedConversationMemory", () => {
+  it("purges each group's learner only with its own connection, including a past participant", async () => {
+    const { purgeHistory: activePurge } = fixture("active-connection");
+    const { purgeHistory: pastPurge } = fixture("past-connection");
+    const resolve = vi.fn(async (_spaceId: string, botId?: string) => ({
+      provider: {
+        connectionIdentity: botId === "past" ? "past-connection" : "active-connection",
+        describe: () => ({ capabilities: { purgesByThread: true } }),
+        purgeHistory: botId === "past" ? pastPurge : activePurge,
+      },
+    }));
+    const enqueue = vi.fn();
+    const prisma = { run: { findMany: vi.fn(async () => [{ botId: "past" }]) } };
+    await purgeClearedConversationMemory(
+      { prisma: prisma as never, memoryProviders: { resolve } as never, jobs: { enqueue } },
+      { ...payload, operationId: "clear", traceId: "clear", signal: new AbortController().signal },
+      { kind: "group", memberBotIds: ["active"], threadId: "group" },
+      3,
+    );
+    expect(resolve.mock.calls).toEqual([
+      ["space-1", "active"],
+      ["space-1", "past"],
+    ]);
+    expect(activePurge).toHaveBeenCalledExactlyOnceWith(
+      { botId: "active", threadId: "group", generations: [2, 3] },
+      expect.objectContaining({ spaceId: "space-1", botId: "active" }),
+    );
+    expect(pastPurge).toHaveBeenCalledExactlyOnceWith(
+      { botId: "past", threadId: "group", generations: [2, 3] },
+      expect.objectContaining({ spaceId: "space-1", botId: "past" }),
+    );
+  });
+});
+
 describe("retryConversationMemoryPurge", () => {
   it("purges captured generations after deletion without looking up the old thread or run", async () => {
     const { deps, purgeHistory, resolve } = fixture();
     await retryConversationMemoryPurge(deps, payload);
-    expect(resolve).toHaveBeenCalledWith(payload.spaceId);
+    expect(resolve).toHaveBeenCalledWith(payload.spaceId, payload.botId);
     expect(purgeHistory).toHaveBeenCalledWith(
       { botId: payload.botId, threadId: payload.threadId, generations: [2, 3] },
       expect.objectContaining({
@@ -59,7 +96,7 @@ describe("retryConversationMemoryPurge", () => {
     const { deps, purgeHistory } = fixture();
     purgeHistory.mockResolvedValueOnce({ ok: false, error: "provider unavailable" });
     await expect(retryConversationMemoryPurge(deps, payload)).rejects.toThrow(
-      "provider unavailable",
+      "Semantic memory purge failed",
     );
     await expect(retryConversationMemoryPurge(deps, payload)).resolves.toBeUndefined();
     expect(purgeHistory).toHaveBeenCalledTimes(2);
