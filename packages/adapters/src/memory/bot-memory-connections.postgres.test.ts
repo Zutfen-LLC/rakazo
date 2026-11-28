@@ -42,6 +42,7 @@ async function withProviderFixture(
     resolver: SpaceMemoryProviderResolver;
     replacementEndpoint: string;
     failNextWrite: () => void;
+    setOperationStatus: (status: string) => void;
   }) => Promise<void>,
 ) {
   const keys = new Map([
@@ -53,6 +54,7 @@ async function withProviderFixture(
   const received: Array<{ auth: string; path: string; method: string; endpoint: string }> = [];
   let echoCredential = false;
   let failWrite = false;
+  let operationStatus = "pending";
   async function startEndpoint(endpoint: string) {
     const server = createServer((req, res) => {
       req.resume();
@@ -67,7 +69,14 @@ async function withProviderFixture(
       if (failed) failWrite = false;
       res.writeHead(!auth ? 401 : failed ? 503 : 200, { "Content-Type": "application/json" });
       res.end(
-        JSON.stringify({ results: echoCredential ? [{ memory: req.headers.authorization }] : [] }),
+        JSON.stringify(
+          req.url?.includes("/operations/")
+            ? { status: operationStatus }
+            : {
+                items: [],
+                results: echoCredential ? [{ memory: req.headers.authorization }] : [],
+              },
+        ),
       );
     });
     await new Promise<void>((resolve, reject) => {
@@ -229,6 +238,9 @@ async function withProviderFixture(
       save,
       resolver,
       replacementEndpoint: replacement.url,
+      setOperationStatus: (status) => {
+        operationStatus = status;
+      },
       failNextWrite: () => {
         failWrite = true;
       },
@@ -484,4 +496,76 @@ describePostgres("per-bot memory resolution against PostgreSQL and HTTP", () => 
       ).resolves.toEqual([]);
       expect(received).toEqual([]);
     }));
+
+  it("checks the original pending receipt after group deletion before purging exact history", () =>
+    withProviderFixture(
+      async ({
+        ids,
+        prisma,
+        received,
+        context,
+        resolveConnection,
+        resolver,
+        setOperationStatus,
+      }) => {
+        const actor = context(ids.a);
+        const group = await prisma.chatGroup.create({
+          data: { spaceId: ids.space, userId: ids.user, name: "Test group" },
+        });
+        await prisma.chatGroupMember.create({ data: { groupId: group.id, botId: ids.a } });
+        const thread = await prisma.thread.create({
+          data: { spaceId: ids.space, userId: ids.user, groupId: group.id },
+        });
+        const where = { botId_spaceId: { botId: ids.a, spaceId: ids.space } };
+        const current = await prisma.botMemoryConnection.findUniqueOrThrow({ where });
+        await prisma.botMemoryConnection.update({
+          where,
+          data: { provider: "hindsight", revision: randomUUID() },
+        });
+        const original = (await resolveConnection(ids.space, ids.a))!.provider;
+        const submitted = await runAsTenant(actor, () =>
+          original.retainConversation!(
+            {
+              botId: ids.a,
+              botName: "Test bot",
+              userName: "Test user",
+              conversation: "group",
+              scope: "isolated",
+              threadId: thread.id,
+              generation: 0,
+              runId: randomUUID(),
+              turns: [
+                { role: "user", content: "Test question", timestamp: new Date().toISOString() },
+              ],
+            },
+            actor,
+          ),
+        );
+        expect(submitted).toMatchObject({ ok: true, value: { pending: expect.any(String) } });
+        await prisma.botMemoryConnection.update({
+          where,
+          data: { provider: current.provider, revision: randomUUID() },
+        });
+        await prisma.chatGroup.delete({ where: { id: group.id } });
+        expect(await prisma.thread.findUnique({ where: { id: thread.id } })).toBeNull();
+        const origin = await prisma.memoryHistoryWrite.findFirstOrThrow({
+          where: { threadId: thread.id },
+        });
+        const attempt = () =>
+          runAsTenant(actor, () =>
+            resolver.removeRetiredHistory(actor, { kind: "origin", originId: origin.id }),
+          );
+        await expect(attempt()).resolves.toBe("retry");
+        expect(received.map(({ method }) => method)).toEqual(["POST", "GET"]);
+        setOperationStatus("not_found");
+        await expect(attempt()).resolves.toBe("retry");
+        expect(received.map(({ method }) => method)).toEqual(["POST", "GET", "GET"]);
+        setOperationStatus("completed");
+        await expect(attempt()).resolves.toBe("removed");
+        expect(received.filter(({ method }) => method === "DELETE")).toHaveLength(2);
+        expect(
+          received.every(({ auth, path }) => auth === "A" && path.startsWith("/v1/default/banks/")),
+        ).toBe(true);
+      },
+    ));
 });
