@@ -78,13 +78,18 @@ function asOwner<Key, P extends Key>(
     payload: P,
     execution: BackgroundJobExecution | undefined,
     tenant: Tenant,
+    attempt?: BackgroundJobAttempt,
   ) => Promise<void>,
-): (payload: P, execution?: BackgroundJobExecution) => Promise<void> {
-  return async (payload, execution) => {
+): (
+  payload: P,
+  execution?: BackgroundJobExecution,
+  attempt?: BackgroundJobAttempt,
+) => Promise<void> {
+  return async (payload, execution, attempt) => {
     const tenant = await runAsSystem("find the tenant a background job acts for", () =>
       owner(payload),
     );
-    if (tenant) await runAsTenant(tenant, () => handler(payload, execution, tenant));
+    if (tenant) await runAsTenant(tenant, () => handler(payload, execution, tenant, attempt));
   };
 }
 
@@ -384,7 +389,7 @@ export function createBackgroundJobHandlers(deps: {
           where: { id: payload.originId },
           select: OWNER,
         }),
-      async ({ originId }, _execution, tenant) => {
+      async ({ originId }, _execution, tenant, attempt) => {
         const operationId = "memory.remove-retired-history";
         const outcome = await deps.memoryProviders.removeRetiredHistory?.(
           {
@@ -395,8 +400,15 @@ export function createBackgroundJobHandlers(deps: {
           },
           { kind: "origin", originId },
         );
-        if (!outcome || outcome === "retry")
-          throw new Error("Semantic history removal remains pending");
+        if (!outcome || outcome === "retry") {
+          if (attempt && attempt.number >= attempt.max) {
+            await deps.prisma.memoryHistoryWrite.updateMany({
+              where: { id: originId, spaceId: tenant.spaceId, cleanupState: "pending" },
+              data: { cleanupState: "retry_exhausted" },
+            });
+          }
+          throw new Error("Semantic history removal was not confirmed");
+        }
         if (outcome !== "removed")
           getLogger().warn("Retired semantic history was not confirmed removed", { outcome });
       },

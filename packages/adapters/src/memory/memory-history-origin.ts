@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import type { AdapterContext, SemanticMemoryProvider } from "@rakazo/adapter-kit";
 import { deadlineSignal } from "@rakazo/core";
 import type { PrismaClient } from "@rakazo/db";
+import { runAsSystem } from "@rakazo/db";
 
 export function secretVersion(ciphertext: string): string {
   return createHash("sha256").update(ciphertext).digest("hex");
@@ -120,4 +121,27 @@ export async function removeRetiredMemoryHistory(
     retry ||= status === "retry";
   }
   return retry ? "retry" : blocked ? "blocked" : "removed";
+}
+
+/** Rebuild a missing backup only. A present job keeps its original attempts, delay and lock. */
+export async function recoverRetiredHistoryJobs(
+  prisma: Pick<PrismaClient, "$queryRaw">,
+): Promise<void> {
+  await runAsSystem(
+    "recover missing external memory cleanup jobs",
+    () => prisma.$queryRaw`
+    WITH due AS MATERIALIZED (
+      SELECT origin.id FROM memory_history_writes origin
+      WHERE origin."cleanupState" = 'pending'
+        AND NOT EXISTS (
+          SELECT 1 FROM graphile_worker.jobs j WHERE j.key = 'memory.remove-retired-history:' || origin.id
+        )
+      ORDER BY origin.id LIMIT 100 FOR UPDATE OF origin SKIP LOCKED
+    )
+    SELECT count(graphile_worker.add_job(
+      'memory.remove-retired-history', json_build_object('originId', id),
+      job_key => 'memory.remove-retired-history:' || id, job_key_mode => 'unsafe_dedupe', max_attempts => 12
+    )) FROM due
+  `,
+  );
 }
