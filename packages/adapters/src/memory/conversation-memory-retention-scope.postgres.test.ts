@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import type { BackgroundJob, JobPublisher, SecretStore } from "@rakazo/adapter-kit";
+import { deferred } from "@rakazo/core/test-async";
 import { asSystem, createDb, effectiveMemoryScope, runAsTenant } from "@rakazo/db";
 import { describe, expect, it, vi } from "vitest";
 import { resetHindsightBankState } from "../providers/memory/hindsight/hindsight-memory-provider.js";
@@ -85,24 +86,15 @@ async function withRetentionFixture(
    * Holds the response of the next outbound memory POST open so the guarded admission it
    * belongs to keeps its row locks while a concurrent restriction races against the dispatch.
    */
-  let dispatchHold: { onArrived: () => void; setRelease: (release: () => void) => void } | null =
-    null;
+  let dispatchHold: { onArrived: () => void; awaitRelease: () => Promise<void> } | null = null;
   const holdNextMemoryPost = () => {
-    let onArrived!: () => void;
-    let release!: () => void;
-    const gate = {
-      arrived: new Promise<void>((resolveArrived) => {
-        onArrived = resolveArrived;
-      }),
-      release: () => release(),
-    };
+    const arrival = deferred<void>();
+    const release = deferred<void>();
     dispatchHold = {
-      onArrived,
-      setRelease: (next) => {
-        release = next;
-      },
+      onArrived: () => arrival.resolve(),
+      awaitRelease: () => release.promise,
     };
-    return gate;
+    return { arrived: arrival.promise, release: () => release.resolve() };
   };
   const server = createServer((req, res) => {
     let body = "";
@@ -117,7 +109,7 @@ async function withRetentionFixture(
         if (hold) {
           dispatchHold = null;
           hold.onArrived();
-          await new Promise<void>((resolve) => hold.setRelease(resolve));
+          await hold.awaitRelease();
         }
         res.writeHead(200, { "Content-Type": "application/json" });
         res.end(JSON.stringify(req.url?.includes("/operations/") ? { status: "completed" } : {}));
@@ -262,24 +254,23 @@ async function withRetentionFixture(
    * commits, so a restriction UPDATE racing that dispatch blocks on those locks. Observing the
    * blocked statement in pg_stat_activity proves the dispatch really was already admitted.
    */
-  const awaitBlockedUpdate = async (table: string) => {
-    const deadline = Date.now() + 5_000;
-    for (;;) {
-      const blocked = await prisma.$queryRaw<Array<{ pid: number }>>`
-        SELECT pid FROM pg_stat_activity
-        WHERE pid <> pg_backend_pid()
-          AND state = 'active'
-          AND wait_event_type = 'Lock'
-          AND query ILIKE '%update%'
-          AND query ILIKE ${`%${table}%`}
-      `;
-      if (blocked.length > 0) return;
-      if (Date.now() >= deadline) {
-        throw new Error(`No blocked UPDATE touching ${table} was observed within 5s`);
-      }
-      await new Promise((resolve) => setTimeout(resolve, 25));
-    }
-  };
+  const awaitBlockedUpdate = (table: string) =>
+    vi.waitFor(
+      async () => {
+        const blocked = await prisma.$queryRaw<Array<{ pid: number }>>`
+          SELECT pid FROM pg_stat_activity
+          WHERE pid <> pg_backend_pid()
+            AND state = 'active'
+            AND wait_event_type = 'Lock'
+            AND query ILIKE '%update%'
+            AND query ILIKE ${`%${table}%`}
+        `;
+        expect(blocked.length, `No blocked UPDATE touching ${table} was observed`).toBeGreaterThan(
+          0,
+        );
+      },
+      { timeout: 5_000, interval: 25 },
+    );
   try {
     await prisma.user.create({
       data: { id: ids.user, name: "Sam", email: `${ids.user}@rakazo.test` },
