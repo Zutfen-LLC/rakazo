@@ -497,75 +497,108 @@ describePostgres("per-bot memory resolution against PostgreSQL and HTTP", () => 
       expect(received).toEqual([]);
     }));
 
-  it("checks the original pending receipt after group deletion before purging exact history", () =>
-    withProviderFixture(
-      async ({
-        ids,
-        prisma,
-        received,
-        context,
-        resolveConnection,
-        resolver,
-        setOperationStatus,
-      }) => {
-        const actor = context(ids.a);
-        const group = await prisma.chatGroup.create({
-          data: { spaceId: ids.space, userId: ids.user, name: "Test group" },
-        });
-        await prisma.chatGroupMember.create({ data: { groupId: group.id, botId: ids.a } });
-        const thread = await prisma.thread.create({
-          data: { spaceId: ids.space, userId: ids.user, groupId: group.id },
-        });
-        const where = { botId_spaceId: { botId: ids.a, spaceId: ids.space } };
-        const current = await prisma.botMemoryConnection.findUniqueOrThrow({ where });
-        await prisma.botMemoryConnection.update({
-          where,
-          data: { provider: "hindsight", revision: randomUUID() },
-        });
-        const original = (await resolveConnection(ids.space, ids.a))!.provider;
-        const submitted = await runAsTenant(actor, () =>
-          original.retainConversation!(
-            {
-              botId: ids.a,
-              botName: "Test bot",
-              userName: "Test user",
-              conversation: "group",
-              scope: "isolated",
-              threadId: thread.id,
-              generation: 0,
-              runId: randomUUID(),
-              turns: [
-                { role: "user", content: "Test question", timestamp: new Date().toISOString() },
-              ],
-            },
-            actor,
-          ),
-        );
-        expect(submitted).toMatchObject({ ok: true, value: { pending: expect.any(String) } });
-        await prisma.botMemoryConnection.update({
-          where,
-          data: { provider: current.provider, revision: randomUUID() },
-        });
-        await prisma.chatGroup.delete({ where: { id: group.id } });
-        expect(await prisma.thread.findUnique({ where: { id: thread.id } })).toBeNull();
-        const origin = await prisma.memoryHistoryWrite.findFirstOrThrow({
-          where: { threadId: thread.id },
-        });
-        const attempt = () =>
-          runAsTenant(actor, () =>
-            resolver.removeRetiredHistory(actor, { kind: "origin", originId: origin.id }),
+  it.each(["group deletion", "bot deletion from a surviving group"] as const)(
+    "checks the original pending receipt after %s before purging exact history",
+    (deletion) =>
+      withProviderFixture(
+        async ({
+          ids,
+          prisma,
+          received,
+          context,
+          resolveConnection,
+          resolver,
+          setOperationStatus,
+        }) => {
+          const actor = context(ids.a);
+          const group = await prisma.chatGroup.create({
+            data: { spaceId: ids.space, userId: ids.user, name: "Test group" },
+          });
+          await prisma.chatGroupMember.createMany({
+            data: [
+              { groupId: group.id, botId: ids.a },
+              { groupId: group.id, botId: ids.b },
+            ],
+          });
+          const thread = await prisma.thread.create({
+            data: { spaceId: ids.space, userId: ids.user, groupId: group.id },
+          });
+          const where = { botId_spaceId: { botId: ids.a, spaceId: ids.space } };
+          const current = await prisma.botMemoryConnection.findUniqueOrThrow({ where });
+          await prisma.botMemoryConnection.update({
+            where,
+            data: { provider: "hindsight", revision: randomUUID() },
+          });
+          const original = (await resolveConnection(ids.space, ids.a))!.provider;
+          const submitted = await runAsTenant(actor, () =>
+            original.retainConversation!(
+              {
+                botId: ids.a,
+                botName: "Test bot",
+                userName: "Test user",
+                conversation: "group",
+                scope: "isolated",
+                threadId: thread.id,
+                generation: 0,
+                runId: randomUUID(),
+                turns: [
+                  { role: "user", content: "Test question", timestamp: new Date().toISOString() },
+                ],
+              },
+              actor,
+            ),
           );
-        await expect(attempt()).resolves.toBe("retry");
-        expect(received.map(({ method }) => method)).toEqual(["POST", "GET"]);
-        setOperationStatus("not_found");
-        await expect(attempt()).resolves.toBe("retry");
-        expect(received.map(({ method }) => method)).toEqual(["POST", "GET", "GET"]);
-        setOperationStatus("completed");
-        await expect(attempt()).resolves.toBe("removed");
-        expect(received.filter(({ method }) => method === "DELETE")).toHaveLength(2);
-        expect(
-          received.every(({ auth, path }) => auth === "A" && path.startsWith("/v1/default/banks/")),
-        ).toBe(true);
-      },
-    ));
+          expect(submitted).toMatchObject({ ok: true, value: { pending: expect.any(String) } });
+          await prisma.botMemoryConnection.update({
+            where,
+            data: { provider: current.provider, revision: randomUUID() },
+          });
+          if (deletion === "group deletion") {
+            await prisma.chatGroup.delete({ where: { id: group.id } });
+            expect(await prisma.thread.findUnique({ where: { id: thread.id } })).toBeNull();
+          } else {
+            await prisma.$transaction(async (tx) => {
+              await tx.chatGroupMember.deleteMany({ where: { groupId: group.id, botId: ids.a } });
+              await tx.botDeletion.create({
+                data: {
+                  id: ids.a,
+                  spaceId: ids.space,
+                  name: "Test bot",
+                  deletedByUserId: ids.user,
+                  memoriesPreserved: false,
+                },
+              });
+              await tx.bot.delete({ where: { id: ids.a } });
+            });
+            expect(await prisma.thread.findUnique({ where: { id: thread.id } })).not.toBeNull();
+            expect(
+              await prisma.chatGroupMember.findMany({
+                where: { groupId: group.id },
+                select: { botId: true },
+              }),
+            ).toEqual([{ botId: ids.b }]);
+          }
+          const origin = await prisma.memoryHistoryWrite.findFirstOrThrow({
+            where: { threadId: thread.id },
+          });
+          const attempt = () =>
+            runAsTenant(actor, () =>
+              resolver.removeRetiredHistory(actor, { kind: "origin", originId: origin.id }),
+            );
+          await expect(attempt()).resolves.toBe("retry");
+          expect(received.map(({ method }) => method)).toEqual(["POST", "GET"]);
+          setOperationStatus("not_found");
+          await expect(attempt()).resolves.toBe("retry");
+          expect(received.map(({ method }) => method)).toEqual(["POST", "GET", "GET"]);
+          setOperationStatus("completed");
+          await expect(attempt()).resolves.toBe("removed");
+          expect(received.filter(({ method }) => method === "DELETE")).toHaveLength(2);
+          expect(
+            received.every(
+              ({ auth, path }) => auth === "A" && path.startsWith("/v1/default/banks/"),
+            ),
+          ).toBe(true);
+        },
+      ),
+  );
 });
