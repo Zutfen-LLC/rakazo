@@ -57,6 +57,70 @@ describe("readBotMemoryProviderConfig", () => {
     expect(secrets.put).not.toHaveBeenCalled();
   });
 
+  it("does not probe a saved credential revoked before the setup transaction starts", async () => {
+    const { prisma } = fixture("owner", { id: "bot-a" });
+    const existing = {
+      mode: "CUSTOM",
+      revision: "revision-before",
+      provider: "supermemory",
+      secretId: "secret-a",
+      settings: { mode: "cloud" },
+      secret: {
+        id: "secret-a",
+        kind: "bot-memory-provider",
+        spaceId: actor.spaceId,
+        ciphertext: "sealed-fixture",
+      },
+    };
+    prisma.botMemoryConnection.findUnique.mockResolvedValueOnce(existing as never);
+    const tx = {
+      ...prisma,
+      $queryRaw: vi.fn(async () => [{ id: "bot-a" }]),
+      botMemoryConnection: {
+        findUnique: vi.fn(async () => ({
+          mode: "DISABLED",
+          revision: "revision-after",
+          secretId: null,
+          secret: null,
+        })),
+      },
+    };
+    Object.assign(prisma, { $transaction: (work: (tx: unknown) => Promise<unknown>) => work(tx) });
+    const secrets = {
+      load: vi.fn(async () => JSON.stringify({ apiKey: "synthetic-fixture-key" })),
+      put: vi.fn(async () => ({ id: "unused-fixture", ciphertext: "sealed-fixture" })),
+      delete: vi.fn(),
+    };
+    const prepareConnection = vi.fn(async () => ({
+      provider: "supermemory",
+      settings: { mode: "cloud" },
+      credentials: { apiKey: "synthetic-fixture-key" },
+    }));
+    await expect(
+      saveBotMemoryProviderConfig(
+        {
+          prisma: prisma as never,
+          secrets,
+          prepareConnection,
+          botMemoryActivationReady: async () => true,
+        },
+        actor,
+        {
+          botId: "bot-a",
+          revision: "revision-before",
+          mode: "CUSTOM",
+          provider: "supermemory",
+          settings: { mode: "cloud" },
+          credentials: {},
+          defaultMemoryScope: "shared",
+        },
+      ),
+    ).rejects.toThrow("The memory connection changed");
+    expect(secrets.load).not.toHaveBeenCalled();
+    expect(prepareConnection).not.toHaveBeenCalled();
+    expect(secrets.put).not.toHaveBeenCalled();
+  });
+
   it("shows a legacy bot's unconfigured provider override as INHERIT", async () => {
     const { prisma, read } = fixture("owner", { id: "bot-a" });
     await expect(read(prisma, actor, "bot-a")).resolves.toMatchObject({
