@@ -139,6 +139,20 @@ jobs:
           if grep -E '^[[:space:]]*signingConfig[[:space:]]' apps/mobile/android/app/build.gradle |
             grep -Ev '^[[:space:]]*signingConfig signingConfigs.debug[[:space:]]*$'; then exit 1; fi
 
+      - name: Provision pinned NDKs without accepting licenses
+        run: |
+          set -euo pipefail
+          sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          # Expo config and React Native/AGP request different side-by-side versions.
+          for version in 27.1.12297006 28.2.13676358; do
+            ndk="$ANDROID_HOME/ndk/$version/source.properties"
+            if [[ ! -s "$ndk" ]]; then
+              "$sdkmanager" --install "ndk;$version" </dev/null
+            fi
+            test -s "$ndk"
+            grep -F "Pkg.Revision = $version" "$ndk"
+          done
+
       - name: Run notification native unit tests
         working-directory: apps/mobile/android
         run: ./gradlew :rakazo-notifications:testDebugUnitTest -Pandroid.builder.sdkDownload=false --no-daemon </dev/null
