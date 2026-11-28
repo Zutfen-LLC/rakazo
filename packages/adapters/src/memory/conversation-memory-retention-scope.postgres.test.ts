@@ -43,7 +43,9 @@ function bankMemoryPath(bank: string): string {
  * connection, the run's completion enqueues the retention job with what that run saw, and
  * the background job handler later resolves the provider again and submits the turn. A
  * Space that widens its default scope, or a bot that widens its own, between the run and
- * the delayed execution must not widen the authority the queued retention already had.
+ * the delayed execution must not widen the authority the queued retention already had; a
+ * narrowing in the same window must equally revoke the shared authority the turn captured,
+ * so the effective outbound scope never exceeds either the captured or the current one.
  */
 async function withRetentionFixture(
   exercise: (fixture: {
@@ -56,12 +58,52 @@ async function withRetentionFixture(
     schedule: (captured: CapturedConnection) => Promise<BackgroundJob>;
     execute: (job: BackgroundJob) => Promise<void>;
     bankPosts: () => Array<{ bank: "own" | "team" | "other"; body: string }>;
+    /** Every request the recording endpoint received, including operation status checks. */
+    requests: () => Array<{ method: string; path: string; body: string }>;
+    /** The pending job the handler re-enqueued after the last execution, if any. */
+    pendingJob: () => BackgroundJob | undefined;
+    /**
+     * Deterministic interleave points inside the delayed execution. `afterResolve` runs between
+     * the handler's provider resolution and the rest of the execution; `atWatchdog` runs when
+     * the pre-submission watchdog is enqueued, between the scope decision and the dispatch.
+     */
+    interleave: {
+      afterResolve: (fn: (() => Promise<void>) | null) => void;
+      atWatchdog: (fn: (() => Promise<void>) | null) => void;
+    };
+    /** Holds the next outbound memory POST so a concurrent restriction can race the dispatch. */
+    holdNextMemoryPost: () => { arrived: Promise<void>; release: () => void };
+    /** Waits until an UPDATE touching the named table is observed blocked on a row lock. */
+    awaitBlockedUpdate: (table: string) => Promise<void>;
     setSpaceDefaultScope: (scope: "isolated" | "shared") => Promise<void>;
     setBotMemoryScope: (scope: string | null) => Promise<void>;
   }) => Promise<void>,
   options: { spaceDefaultScope?: "isolated" | "shared"; botMemoryScope?: string | null } = {},
 ) {
   const received: Array<{ method: string; path: string; body: string }> = [];
+  /**
+   * Holds the response of the next outbound memory POST open so the guarded admission it
+   * belongs to keeps its row locks while a concurrent restriction races against the dispatch.
+   */
+  let dispatchHold: { onArrived: () => void; setRelease: (release: () => void) => void } | null =
+    null;
+  const holdNextMemoryPost = () => {
+    let onArrived!: () => void;
+    let release!: () => void;
+    const gate = {
+      arrived: new Promise<void>((resolveArrived) => {
+        onArrived = resolveArrived;
+      }),
+      release: () => release(),
+    };
+    dispatchHold = {
+      onArrived,
+      setRelease: (next) => {
+        release = next;
+      },
+    };
+    return gate;
+  };
   const server = createServer((req, res) => {
     let body = "";
     req.on("data", (chunk: Buffer) => {
@@ -69,8 +111,17 @@ async function withRetentionFixture(
     });
     req.on("end", () => {
       received.push({ method: req.method ?? "", path: req.url ?? "", body });
-      res.writeHead(200, { "Content-Type": "application/json" });
-      res.end(JSON.stringify(req.url?.includes("/operations/") ? { status: "completed" } : {}));
+      void (async () => {
+        const hold =
+          req.method === "POST" && (req.url ?? "").endsWith("/memories") ? dispatchHold : null;
+        if (hold) {
+          dispatchHold = null;
+          hold.onArrived();
+          await new Promise<void>((resolve) => hold.setRelease(resolve));
+        }
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify(req.url?.includes("/operations/") ? { status: "completed" } : {}));
+      })();
     });
   });
   await new Promise<void>((resolve, reject) => {
@@ -111,10 +162,53 @@ async function withRetentionFixture(
     pendingUntil: vi.fn(async () => ({ until: null })),
     releaseFollowersIn: vi.fn(async () => undefined),
   } as unknown as JobPublisher & { enqueue: (job: BackgroundJob) => Promise<void> };
+  const executionHooks: {
+    afterResolve: (() => Promise<void>) | null;
+    atWatchdog: (() => Promise<void>) | null;
+  } = { afterResolve: null, atWatchdog: null };
+  const interleave = {
+    /** Runs after the handler resolved its provider, before the rest of the execution. */
+    afterResolve: (fn: (() => Promise<void>) | null) => {
+      executionHooks.afterResolve = fn;
+    },
+    /**
+     * Runs when the pre-submission watchdog is enqueued: after the scope decision, before the
+     * outbound dispatch. Landing a restriction here is the tightest admission-boundary race.
+     */
+    atWatchdog: (fn: (() => Promise<void>) | null) => {
+      executionHooks.atWatchdog = fn;
+    },
+  };
+  const hookedResolver = {
+    resolve: async (spaceId: string, botId: string) => {
+      const configured = await resolver.resolve(spaceId, botId);
+      if (executionHooks.afterResolve) await executionHooks.afterResolve();
+      return configured;
+    },
+  } as unknown as SpaceMemoryProviderResolver;
+  const hookedJobs = {
+    enqueue: async (job: BackgroundJob) => {
+      if (
+        executionHooks.atWatchdog &&
+        job.name === "memory.retain-turn" &&
+        (job.payload as { pending?: { unconfirmed?: boolean } })?.pending?.unconfirmed === true
+      ) {
+        await executionHooks.atWatchdog();
+      }
+      await jobs.enqueue(job);
+    },
+    cancel: async () => undefined,
+    enqueueIn: async () => undefined,
+    enqueueManyIn: async () => undefined,
+    cancelIn: async () => undefined,
+    close: async () => undefined,
+    pendingUntil: async () => ({ until: null }),
+    releaseFollowersIn: async () => undefined,
+  } as unknown as JobPublisher;
   const handlers = createBackgroundJobHandlers({
     prisma: db.prisma,
-    memoryProviders: resolver,
-    jobs,
+    memoryProviders: hookedResolver,
+    jobs: hookedJobs,
     workerId: "retention-scope-test",
   } as unknown as Parameters<typeof createBackgroundJobHandlers>[0]);
   const tenant = { spaceId: ids.space, userId: ids.user };
@@ -154,6 +248,38 @@ async function withRetentionFixture(
             : "other") as "own" | "team" | "other",
         body: request.body,
       }));
+  const requests = () => received.map((request) => ({ ...request }));
+  const pendingJob = () =>
+    [...enqueued]
+      .reverse()
+      .find(
+        (job) =>
+          job.name === "memory.retain-turn" &&
+          Boolean((job.payload as { pending?: unknown }).pending),
+      );
+  /**
+   * The guarded admission holds FOR SHARE row locks from before its outbound dispatch until it
+   * commits, so a restriction UPDATE racing that dispatch blocks on those locks. Observing the
+   * blocked statement in pg_stat_activity proves the dispatch really was already admitted.
+   */
+  const awaitBlockedUpdate = async (table: string) => {
+    const deadline = Date.now() + 5_000;
+    for (;;) {
+      const blocked = await prisma.$queryRaw<Array<{ pid: number }>>`
+        SELECT pid FROM pg_stat_activity
+        WHERE pid <> pg_backend_pid()
+          AND state = 'active'
+          AND wait_event_type = 'Lock'
+          AND query ILIKE '%update%'
+          AND query ILIKE ${`%${table}%`}
+      `;
+      if (blocked.length > 0) return;
+      if (Date.now() >= deadline) {
+        throw new Error(`No blocked UPDATE touching ${table} was observed within 5s`);
+      }
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+  };
   try {
     await prisma.user.create({
       data: { id: ids.user, name: "Sam", email: `${ids.user}@rakazo.test` },
@@ -257,6 +383,11 @@ async function withRetentionFixture(
       schedule,
       execute,
       bankPosts,
+      requests,
+      pendingJob,
+      interleave,
+      holdNextMemoryPost,
+      awaitBlockedUpdate,
       setSpaceDefaultScope: (scope) =>
         prisma.spaceMemoryConfig
           .update({ where: { spaceId: ids.space }, data: { defaultMemoryScope: scope } })
@@ -346,6 +477,324 @@ describePostgres("delayed conversation retention authority", () => {
         } as never);
         expect(bankPosts()).toEqual([
           { bank: "own", body: expect.stringContaining("I'm moving to Lisbon.") },
+        ]);
+      },
+      { spaceDefaultScope: "shared" },
+    ));
+});
+
+/**
+ * The inverse transition: a turn the run scheduled under shared authority must not keep writing
+ * to the shared bank after the Space default or the bot's own scope narrows. The captured scope
+ * is a ceiling on the delayed write, not a grant that survives revocation, and the effective
+ * outbound scope is re-resolved from the current rows at the admission boundary.
+ */
+describePostgres("delayed retention scope revocation", () => {
+  it("keeps a turn under an unchanged isolated configuration in the bot's own bank", () =>
+    withRetentionFixture(async ({ capture, schedule, execute, bankPosts }) => {
+      resetHindsightBankState();
+      const scheduled = await capture();
+      expect(scheduled.scope).toBe("isolated");
+      const job = await schedule(scheduled);
+      await execute(job);
+      expect(bankPosts()).toEqual([
+        { bank: "own", body: expect.stringContaining("I'm moving to Lisbon.") },
+      ]);
+    }));
+
+  it("keeps a turn queued under a shared Space default out of the shared bank after the Space default narrows", () =>
+    withRetentionFixture(
+      async ({ capture, schedule, execute, bankPosts, setSpaceDefaultScope }) => {
+        resetHindsightBankState();
+        const scheduled = await capture();
+        expect(scheduled.scope).toBe("shared");
+        await setSpaceDefaultScope("isolated");
+        const job = await schedule(scheduled);
+        await execute(job);
+        expect(bankPosts()).toEqual([
+          { bank: "own", body: expect.stringContaining("I'm moving to Lisbon.") },
+        ]);
+      },
+      { spaceDefaultScope: "shared" },
+    ));
+
+  it("keeps a turn out of the shared bank when the Space default narrows after the job is enqueued", () =>
+    withRetentionFixture(
+      async ({ capture, schedule, execute, bankPosts, setSpaceDefaultScope }) => {
+        resetHindsightBankState();
+        const scheduled = await capture();
+        const job = await schedule(scheduled);
+        await setSpaceDefaultScope("isolated");
+        await execute(job);
+        expect(bankPosts()).toEqual([
+          { bank: "own", body: expect.stringContaining("I'm moving to Lisbon.") },
+        ]);
+      },
+      { spaceDefaultScope: "shared" },
+    ));
+
+  it("keeps a turn queued under an explicit shared bot scope out of the shared bank after the bot scope narrows", () =>
+    withRetentionFixture(
+      async ({ capture, schedule, execute, bankPosts, setBotMemoryScope }) => {
+        resetHindsightBankState();
+        const scheduled = await capture();
+        expect(scheduled.scope).toBe("shared");
+        await setBotMemoryScope("isolated");
+        const job = await schedule(scheduled);
+        await execute(job);
+        expect(bankPosts()).toEqual([
+          { bank: "own", body: expect.stringContaining("I'm moving to Lisbon.") },
+        ]);
+      },
+      { spaceDefaultScope: "isolated", botMemoryScope: "shared" },
+    ));
+
+  it("keeps a turn out of the shared bank when the bot scope narrows after the job is enqueued", () =>
+    withRetentionFixture(
+      async ({ capture, schedule, execute, bankPosts, setBotMemoryScope }) => {
+        resetHindsightBankState();
+        const scheduled = await capture();
+        const job = await schedule(scheduled);
+        await setBotMemoryScope("isolated");
+        await execute(job);
+        expect(bankPosts()).toEqual([
+          { bank: "own", body: expect.stringContaining("I'm moving to Lisbon.") },
+        ]);
+      },
+      { spaceDefaultScope: "isolated", botMemoryScope: "shared" },
+    ));
+
+  it("refuses a Space default restriction that lands after the provider resolution and retries narrowed", () =>
+    withRetentionFixture(
+      async ({ capture, schedule, execute, bankPosts, interleave, setSpaceDefaultScope }) => {
+        resetHindsightBankState();
+        const scheduled = await capture();
+        expect(scheduled.scope).toBe("shared");
+        const job = await schedule(scheduled);
+        interleave.afterResolve(() => setSpaceDefaultScope("isolated"));
+        // The admission fence refuses the drifted authority instead of submitting under it.
+        await expect(execute(job)).rejects.toThrow();
+        // A retried submission re-resolves the connection under the narrowed authority.
+        await execute(job);
+        expect(bankPosts()).toEqual([
+          { bank: "own", body: expect.stringContaining("I'm moving to Lisbon.") },
+        ]);
+      },
+      { spaceDefaultScope: "shared" },
+    ));
+
+  it("refuses a bot scope restriction that lands after the provider resolution and retries narrowed", () =>
+    withRetentionFixture(
+      async ({ capture, schedule, execute, bankPosts, interleave, setBotMemoryScope }) => {
+        resetHindsightBankState();
+        const scheduled = await capture();
+        expect(scheduled.scope).toBe("shared");
+        const job = await schedule(scheduled);
+        interleave.afterResolve(() => setBotMemoryScope("isolated"));
+        await expect(execute(job)).rejects.toThrow();
+        await execute(job);
+        expect(bankPosts()).toEqual([
+          { bank: "own", body: expect.stringContaining("I'm moving to Lisbon.") },
+        ]);
+      },
+      { spaceDefaultScope: "isolated", botMemoryScope: "shared" },
+    ));
+
+  it("narrows a submission whose Space default restricts between the scope decision and the dispatch", () =>
+    withRetentionFixture(
+      async ({ capture, schedule, execute, bankPosts, interleave, setSpaceDefaultScope }) => {
+        resetHindsightBankState();
+        const scheduled = await capture();
+        const job = await schedule(scheduled);
+        interleave.atWatchdog(() => setSpaceDefaultScope("isolated"));
+        await expect(execute(job)).rejects.toThrow();
+        await execute(job);
+        expect(bankPosts()).toEqual([
+          { bank: "own", body: expect.stringContaining("I'm moving to Lisbon.") },
+        ]);
+      },
+      { spaceDefaultScope: "shared" },
+    ));
+
+  it("narrows a submission whose bot scope restricts between the scope decision and the dispatch", () =>
+    withRetentionFixture(
+      async ({ capture, schedule, execute, bankPosts, interleave, setBotMemoryScope }) => {
+        resetHindsightBankState();
+        const scheduled = await capture();
+        const job = await schedule(scheduled);
+        interleave.atWatchdog(() => setBotMemoryScope("isolated"));
+        await expect(execute(job)).rejects.toThrow();
+        await execute(job);
+        expect(bankPosts()).toEqual([
+          { bank: "own", body: expect.stringContaining("I'm moving to Lisbon.") },
+        ]);
+      },
+      { spaceDefaultScope: "isolated", botMemoryScope: "shared" },
+    ));
+
+  it("blocks a concurrent Space default restriction behind the admitted dispatch and narrows later submissions", () =>
+    withRetentionFixture(
+      async ({
+        capture,
+        schedule,
+        execute,
+        bankPosts,
+        holdNextMemoryPost,
+        awaitBlockedUpdate,
+        setSpaceDefaultScope,
+      }) => {
+        resetHindsightBankState();
+        const scheduled = await capture();
+        const job = await schedule(scheduled);
+        const gate = holdNextMemoryPost();
+        const admitted = execute(job);
+        // The guarded admission holds its row locks from before the outbound POST until commit.
+        await gate.arrived;
+        const restriction = setSpaceDefaultScope("isolated");
+        await awaitBlockedUpdate("space_memory_configs");
+        gate.release();
+        await admitted;
+        await restriction;
+        // The already-admitted write keeps its admission-time authority: both banks.
+        expect(bankPosts()).toEqual([
+          { bank: "own", body: expect.stringContaining("I'm moving to Lisbon.") },
+          { bank: "team", body: expect.stringContaining("I'm moving to Lisbon.") },
+        ]);
+        // A new submission after the restriction stays in the bot's own bank.
+        await execute(job);
+        expect(bankPosts()).toEqual([
+          { bank: "own", body: expect.stringContaining("I'm moving to Lisbon.") },
+          { bank: "team", body: expect.stringContaining("I'm moving to Lisbon.") },
+          { bank: "own", body: expect.stringContaining("I'm moving to Lisbon.") },
+        ]);
+      },
+      { spaceDefaultScope: "shared" },
+    ));
+
+  it("blocks a concurrent bot scope restriction behind the admitted dispatch and narrows later submissions", () =>
+    withRetentionFixture(
+      async ({
+        capture,
+        schedule,
+        execute,
+        bankPosts,
+        holdNextMemoryPost,
+        awaitBlockedUpdate,
+        setBotMemoryScope,
+      }) => {
+        resetHindsightBankState();
+        const scheduled = await capture();
+        const job = await schedule(scheduled);
+        const gate = holdNextMemoryPost();
+        const admitted = execute(job);
+        await gate.arrived;
+        const restriction = setBotMemoryScope("isolated");
+        await awaitBlockedUpdate('"bots"');
+        gate.release();
+        await admitted;
+        await restriction;
+        expect(bankPosts()).toEqual([
+          { bank: "own", body: expect.stringContaining("I'm moving to Lisbon.") },
+          { bank: "team", body: expect.stringContaining("I'm moving to Lisbon.") },
+        ]);
+        await execute(job);
+        expect(bankPosts()).toEqual([
+          { bank: "own", body: expect.stringContaining("I'm moving to Lisbon.") },
+          { bank: "team", body: expect.stringContaining("I'm moving to Lisbon.") },
+          { bank: "own", body: expect.stringContaining("I'm moving to Lisbon.") },
+        ]);
+      },
+      { spaceDefaultScope: "isolated", botMemoryScope: "shared" },
+    ));
+
+  it("polls a pending shared write to settlement without resubmitting content after the Space narrows", () =>
+    withRetentionFixture(
+      async ({
+        capture,
+        schedule,
+        execute,
+        bankPosts,
+        requests,
+        pendingJob,
+        setSpaceDefaultScope,
+      }) => {
+        resetHindsightBankState();
+        const scheduled = await capture();
+        const job = await schedule(scheduled);
+        await execute(job);
+        const submitted = bankPosts();
+        expect(submitted).toEqual([
+          { bank: "own", body: expect.stringContaining("I'm moving to Lisbon.") },
+          { bank: "team", body: expect.stringContaining("I'm moving to Lisbon.") },
+        ]);
+        await setSpaceDefaultScope("isolated");
+        const pending = pendingJob();
+        expect(pending).toBeDefined();
+        await execute(pending!);
+        // Settlement only polls the already-admitted operations; it never submits content again.
+        expect(bankPosts()).toEqual(submitted);
+        expect(requests().some((request) => request.path.includes("/operations/"))).toBe(true);
+      },
+      { spaceDefaultScope: "shared" },
+    ));
+
+  it("keeps a turn out of the shared bank when the Space widens after the job is enqueued", () =>
+    withRetentionFixture(
+      async ({ capture, schedule, execute, bankPosts, setSpaceDefaultScope }) => {
+        resetHindsightBankState();
+        const scheduled = await capture();
+        expect(scheduled.scope).toBe("isolated");
+        const job = await schedule(scheduled);
+        await setSpaceDefaultScope("shared");
+        await execute(job);
+        expect(bankPosts()).toEqual([
+          { bank: "own", body: expect.stringContaining("I'm moving to Lisbon.") },
+        ]);
+      },
+    ));
+
+  it("keeps a turn out of the shared bank when the bot's scope widens after the job is enqueued", () =>
+    withRetentionFixture(
+      async ({ capture, schedule, execute, bankPosts, setBotMemoryScope }) => {
+        resetHindsightBankState();
+        const scheduled = await capture();
+        expect(scheduled.scope).toBe("isolated");
+        const job = await schedule(scheduled);
+        await setBotMemoryScope("shared");
+        await execute(job);
+        expect(bankPosts()).toEqual([
+          { bank: "own", body: expect.stringContaining("I'm moving to Lisbon.") },
+        ]);
+      },
+      { spaceDefaultScope: "shared", botMemoryScope: "isolated" },
+    ));
+
+  it("fails closed to the own bank when a legacy job carries no captured scope under a narrowed Space", () =>
+    withRetentionFixture(async ({ ids, capture, execute, bankPosts }) => {
+      resetHindsightBankState();
+      const { connectionIdentity } = await capture();
+      await execute({
+        name: "memory.retain-turn",
+        payload: { runId: ids.run, connectionIdentity },
+      } as never);
+      expect(bankPosts()).toEqual([
+        { bank: "own", body: expect.stringContaining("I'm moving to Lisbon.") },
+      ]);
+    }));
+
+  it("restores shared retention when a restriction is granted back before the delayed execution", () =>
+    withRetentionFixture(
+      async ({ capture, schedule, execute, bankPosts, setSpaceDefaultScope }) => {
+        resetHindsightBankState();
+        const scheduled = await capture();
+        expect(scheduled.scope).toBe("shared");
+        await setSpaceDefaultScope("isolated");
+        await setSpaceDefaultScope("shared");
+        const job = await schedule(scheduled);
+        await execute(job);
+        expect(bankPosts()).toEqual([
+          { bank: "own", body: expect.stringContaining("I'm moving to Lisbon.") },
+          { bank: "team", body: expect.stringContaining("I'm moving to Lisbon.") },
         ]);
       },
       { spaceDefaultScope: "shared" },
