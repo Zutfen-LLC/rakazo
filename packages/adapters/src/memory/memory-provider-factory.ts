@@ -37,7 +37,7 @@ export interface ConfiguredMemoryProvider {
 }
 
 export interface MemoryProviderResolver {
-  resolve(spaceId: string, botId?: string): Promise<ConfiguredMemoryProvider | null>;
+  resolve(spaceId: string, botId: string): Promise<ConfiguredMemoryProvider | null>;
   removeRetiredHistory?(
     context: AdapterContext,
     target: HistoryCleanupTarget,
@@ -218,8 +218,8 @@ export class SpaceMemoryProviderResolver implements MemoryProviderResolver {
     );
   }
 
-  async resolve(spaceId: string, botId?: string): Promise<ConfiguredMemoryProvider | null> {
-    if (!botId) return this.resolveSpace(spaceId);
+  async resolve(spaceId: string, botId: string): Promise<ConfiguredMemoryProvider | null> {
+    if (!botId) return null;
     if (!this.prisma.bot || !this.prisma.botMemoryConnection) return null;
     const bot = await this.prisma.bot.findFirst({
       where: { id: botId, spaceId },
@@ -256,7 +256,7 @@ export class SpaceMemoryProviderResolver implements MemoryProviderResolver {
 
   private async resolveSpace(
     spaceId: string,
-    botId?: string,
+    botId: string,
     overrideRevision?: string,
   ): Promise<ConfiguredMemoryProvider | null> {
     const config = await this.prisma.spaceMemoryConfig.findUnique({
@@ -269,7 +269,7 @@ export class SpaceMemoryProviderResolver implements MemoryProviderResolver {
 
   private async resolveConfig(
     spaceId: string,
-    botId: string | undefined,
+    botId: string,
     config: {
       id: string;
       secretId: string;
@@ -281,67 +281,61 @@ export class SpaceMemoryProviderResolver implements MemoryProviderResolver {
     overrideRevision?: string,
     mode: "INHERIT" | "CUSTOM" = "INHERIT",
   ): Promise<ConfiguredMemoryProvider | null> {
-    const settings = toStringRecord(config.settings);
-    if (
-      memoryProviderRequiresPrivateEndpoint(config.provider, settings) &&
-      process.env.MCP_ALLOW_PRIVATE_ENDPOINT !== "true"
-    )
-      return null;
-    const adapter = memoryProviderAdapter(config.provider);
     try {
+      const settings = toStringRecord(config.settings);
+      const adapter = knownMemoryProvider(config.provider);
+      if (
+        !adapter ||
+        (adapter.requiresPrivateEndpoint(settings) &&
+          process.env.MCP_ALLOW_PRIVATE_ENDPOINT !== "true")
+      )
+        return null;
       await adapter.revalidate?.(settings);
-    } catch {
-      getLogger().warn("Semantic memory disabled: endpoint revalidation failed");
-      return null;
-    }
-    const credentials = await loadMemoryProviderCredentials(
-      this.secrets,
-      config.provider,
-      config.secret,
-    );
-    const version = JSON.stringify(
-      botId
-        ? [
+      const credentials = await loadMemoryProviderCredentials(
+        this.secrets,
+        config.provider,
+        config.secret,
+      );
+      const target = adapter.credentialTarget(settings);
+      const version = JSON.stringify([
+        spaceId,
+        botId,
+        overrideRevision ?? null,
+        config.id,
+        config.secretId,
+        config.provider,
+        target,
+      ]);
+      const provider = createMemoryProvider(config.provider, settings, credentials, version);
+      if (!provider.connectionIdentity) {
+        Object.defineProperty(provider, "connectionIdentity", {
+          value: memoryConnectionIdentity(version, target),
+        });
+      }
+      return {
+        provider: guardBotMemoryProvider(
+          this.prisma,
+          {
             spaceId,
             botId,
-            overrideRevision ?? null,
-            config.id,
-            config.secretId,
-            config.provider,
-            memoryProviderCredentialTarget(config.provider, settings),
-          ]
-        : [config.id, config.secretId, config.provider],
-    );
-    const provider = createMemoryProvider(config.provider, settings, credentials, version);
-    if (botId && !provider.connectionIdentity) {
-      Object.defineProperty(provider, "connectionIdentity", {
-        value: memoryConnectionIdentity(
-          version,
-          memoryProviderCredentialTarget(config.provider, settings),
+            mode,
+            overrideRevision: overrideRevision ?? null,
+            configId: config.id,
+            provider: config.provider,
+            settings,
+            defaultScope: config.defaultMemoryScope,
+            secretId: config.secretId,
+            ciphertext: config.secret.ciphertext,
+          },
+          provider,
+          credentials,
         ),
-      });
+        defaultScope: config.defaultMemoryScope === "shared" ? "shared" : "isolated",
+      };
+    } catch {
+      // An optional external store cannot block native memory or disclose a provider failure.
+      getLogger().warn("Semantic memory disabled: stored connection unavailable");
+      return null;
     }
-    return {
-      provider: botId
-        ? guardBotMemoryProvider(
-            this.prisma,
-            {
-              spaceId,
-              botId,
-              mode,
-              overrideRevision: overrideRevision ?? null,
-              configId: config.id,
-              provider: config.provider,
-              settings,
-              defaultScope: config.defaultMemoryScope,
-              secretId: config.secretId,
-              ciphertext: config.secret.ciphertext,
-            },
-            provider,
-            credentials,
-          )
-        : provider,
-      defaultScope: config.defaultMemoryScope === "shared" ? "shared" : "isolated",
-    };
   }
 }

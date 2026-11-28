@@ -16,6 +16,8 @@ function resolverFor(
 ) {
   vi.stubEnv("MCP_ALLOW_PRIVATE_ENDPOINT", options.allowPrivateEndpoint ? "true" : "false");
   const prisma = {
+    bot: { findFirst: vi.fn(async () => ({ id: "bot-1" })) },
+    botMemoryConnection: { findUnique: vi.fn(async () => null) },
     spaceMemoryConfig: {
       findUnique: vi.fn(async () => ({
         id: "config-1",
@@ -27,10 +29,29 @@ function resolverFor(
           baseUrl: options.baseUrl ?? "https://api.supermemory.ai",
         },
         defaultMemoryScope: "shared",
-        secret: { ciphertext: "encrypted" },
+        secret: { id: "secret-1", ciphertext: "encrypted" },
       })),
     },
   };
+  Object.assign(prisma, {
+    $transaction: async (
+      work: (tx: {
+        $queryRaw: (query: TemplateStringsArray) => Promise<unknown>;
+      }) => Promise<unknown>,
+    ) =>
+      work({
+        $queryRaw: async (query) => {
+          const statement = query.join("");
+          if (statement.includes("FROM bot_memory_connections")) return [];
+          if (statement.includes("FROM bots")) return [{ id: "bot-1" }];
+          if (statement.includes("FROM space_memory_configs"))
+            return [await prisma.spaceMemoryConfig.findUnique()];
+          if (statement.includes("FROM secrets"))
+            return [(await prisma.spaceMemoryConfig.findUnique()).secret];
+          throw new Error("Unexpected memory resolution query");
+        },
+      }),
+  });
   const secrets = { load: vi.fn(() => plaintext) };
   return {
     resolver: new SpaceMemoryProviderResolver(prisma as never, secrets as never),
@@ -185,21 +206,29 @@ describe("SpaceMemoryProviderResolver", () => {
       provider: "hindsight",
     });
     const config = await prisma.spaceMemoryConfig.findUnique();
-    const original = (await resolver.resolve("space-1"))!.provider.connectionIdentity;
+    const original = (await resolver.resolve("space-1", "bot-1"))!.provider.connectionIdentity;
     expect(original).toBeTruthy();
-    expect((await resolver.resolve("space-1"))!.provider.connectionIdentity).toBe(original);
+    expect((await resolver.resolve("space-1", "bot-1"))!.provider.connectionIdentity).toBe(
+      original,
+    );
     prisma.spaceMemoryConfig.findUnique.mockResolvedValue({
       ...config,
       settings: { ...config.settings, retainConversations: "false" },
     } as typeof config);
-    expect((await resolver.resolve("space-1"))!.provider.connectionIdentity).toBe(original);
+    expect((await resolver.resolve("space-1", "bot-1"))!.provider.connectionIdentity).toBe(
+      original,
+    );
     prisma.spaceMemoryConfig.findUnique.mockResolvedValue({
       ...config,
       secretId: "replacement-secret",
     });
-    expect((await resolver.resolve("space-1"))!.provider.connectionIdentity).not.toBe(original);
+    expect((await resolver.resolve("space-1", "bot-1"))!.provider.connectionIdentity).not.toBe(
+      original,
+    );
     prisma.spaceMemoryConfig.findUnique.mockResolvedValue({ ...config, id: "different-config" });
-    expect((await resolver.resolve("space-2"))!.provider.connectionIdentity).not.toBe(original);
+    expect((await resolver.resolve("space-2", "bot-1"))!.provider.connectionIdentity).not.toBe(
+      original,
+    );
   });
   it.each(["honcho", "supermemory", "hindsight"])(
     "disables %s without loading credentials when local DNS revalidation fails",
@@ -212,7 +241,7 @@ describe("SpaceMemoryProviderResolver", () => {
         allowPrivateEndpoint: true,
       });
 
-      await expect(resolver.resolve("workspace-1")).resolves.toBeNull();
+      await expect(resolver.resolve("workspace-1", "bot-1")).resolves.toBeNull();
       expect(lookup).toHaveBeenCalled();
       expect(secrets.load).not.toHaveBeenCalled();
     },
@@ -228,7 +257,7 @@ describe("SpaceMemoryProviderResolver", () => {
       baseUrl: "http://10.0.0.8:8000",
       allowPrivateEndpoint: false,
     });
-    await expect(notOwner.resolver.resolve("workspace-1")).resolves.toBeNull();
+    await expect(notOwner.resolver.resolve("workspace-1", "bot-1")).resolves.toBeNull();
     expect(notOwner.secrets.load).not.toHaveBeenCalled();
 
     const publicHost = resolverFor("honcho-admin-token", {
@@ -236,7 +265,7 @@ describe("SpaceMemoryProviderResolver", () => {
       baseUrl: "http://203.0.113.10:8000",
       allowPrivateEndpoint: true,
     });
-    await expect(publicHost.resolver.resolve("workspace-1")).resolves.toBeNull();
+    await expect(publicHost.resolver.resolve("workspace-1", "bot-1")).resolves.toBeNull();
     expect(publicHost.secrets.load).not.toHaveBeenCalled();
 
     const missingUrl = resolverFor("honcho-admin-token", {
@@ -244,7 +273,7 @@ describe("SpaceMemoryProviderResolver", () => {
       baseUrl: "",
       allowPrivateEndpoint: true,
     });
-    await expect(missingUrl.resolver.resolve("workspace-1")).resolves.toBeNull();
+    await expect(missingUrl.resolver.resolve("workspace-1", "bot-1")).resolves.toBeNull();
     expect(missingUrl.secrets.load).not.toHaveBeenCalled();
 
     const owned = resolverFor(JSON.stringify({ apiKey: "honcho-admin-token" }), {
@@ -252,7 +281,7 @@ describe("SpaceMemoryProviderResolver", () => {
       baseUrl: "http://10.0.0.8:8000",
       allowPrivateEndpoint: true,
     });
-    const configured = await owned.resolver.resolve("workspace-1");
+    const configured = await owned.resolver.resolve("workspace-1", "bot-1");
     expect(configured?.provider.describe().id).toBe("honcho");
     expect(fetchMock).not.toHaveBeenCalled();
   });
@@ -268,7 +297,7 @@ describe("SpaceMemoryProviderResolver", () => {
         allowPrivateEndpoint,
       });
 
-      await expect(resolver.resolve("workspace-1")).resolves.toBeNull();
+      await expect(resolver.resolve("workspace-1", "bot-1")).resolves.toBeNull();
       expect(secrets.load).not.toHaveBeenCalled();
       expect(fetchMock).not.toHaveBeenCalled();
     },
@@ -282,7 +311,7 @@ describe("SpaceMemoryProviderResolver", () => {
       baseUrl: "http://localhost:6767/memory/",
       allowPrivateEndpoint: true,
     });
-    const configured = await resolver.resolve("workspace-1");
+    const configured = await resolver.resolve("workspace-1", "bot-1");
     await configured!.provider.recall(
       { query: "project", scope: "isolated", botId: "bot-1", limit: 1 },
       {
@@ -290,6 +319,7 @@ describe("SpaceMemoryProviderResolver", () => {
         traceId: "trace-1",
         spaceId: "workspace-1",
         userId: "space-member",
+        botId: "bot-1",
         signal: new AbortController().signal,
       },
     );
@@ -306,14 +336,14 @@ describe("SpaceMemoryProviderResolver", () => {
       baseUrl: "http://127.0.0.1:8123/internal-action#",
       allowPrivateEndpoint: true,
     });
-    await expect(resolver.resolve("workspace-1")).resolves.toBeNull();
+    await expect(resolver.resolve("workspace-1", "bot-1")).resolves.toBeNull();
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it("loads generic JSON credential payloads", async () => {
     const { resolver } = resolverFor(JSON.stringify({ apiKey: "sm_json_key" }));
 
-    const configured = await resolver.resolve("workspace-1");
+    const configured = await resolver.resolve("workspace-1", "bot-1");
 
     expect(configured?.provider.describe().id).toBe("supermemory");
     expect(configured?.defaultScope).toBe("shared");
@@ -322,7 +352,7 @@ describe("SpaceMemoryProviderResolver", () => {
   it("keeps legacy raw Supermemory credentials usable after the schema migration", async () => {
     const { resolver } = resolverFor("sm_legacy_key");
 
-    const configured = await resolver.resolve("workspace-1");
+    const configured = await resolver.resolve("workspace-1", "bot-1");
 
     expect(configured?.provider.describe().id).toBe("supermemory");
   });
@@ -333,7 +363,7 @@ describe("SpaceMemoryProviderResolver", () => {
       baseUrl: "http://203.0.113.10:6767",
       allowPrivateEndpoint: true,
     });
-    await expect(resolver.resolve("workspace-1")).resolves.toBeNull();
+    await expect(resolver.resolve("workspace-1", "bot-1")).resolves.toBeNull();
     expect(secrets.load).not.toHaveBeenCalled();
 
     // Saved before public servers were marked: still private, so a public answer is refused.
