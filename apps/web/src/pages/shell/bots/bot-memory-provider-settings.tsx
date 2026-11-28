@@ -37,6 +37,14 @@ export function BotMemoryProviderSettings({ botId }: { botId: string }) {
   const unavailable = errorCode(configQuery.error) === "NOT_FOUND";
   const config = configQuery.data as Config | undefined;
   const providers = providersQuery.data;
+  const spaceQuery = useQuery({
+    ...queries.memory.providerConfig.queryOptions(),
+    enabled: config?.mode === "INHERIT",
+  });
+  const spaceProvider = spaceQuery.data?.provider;
+  const inheritedProvider = spaceProvider
+    ? (providers?.find((item) => item.id === spaceProvider)?.displayName ?? spaceProvider)
+    : null;
   const [provider, setProvider] = useState("");
   const [scopeDraft, setScope] = useState<Scope | null>(null);
   const scope = scopeDraft ?? config?.defaultMemoryScope ?? "isolated";
@@ -92,6 +100,21 @@ export function BotMemoryProviderSettings({ botId }: { botId: string }) {
         </Notice>
       ) : null}
       {failed ? <Notice tone="error">{failed}</Notice> : null}
+      {config?.mode === "INHERIT" && (
+        <p
+          className="text-body-sm text-muted-foreground"
+          data-testid="bot-memory-inherited-provider"
+        >
+          <Trans>Space memory provider</Trans>:{" "}
+          {spaceQuery.isError ? (
+            <Trans>Could not load Space memory settings</Trans>
+          ) : spaceQuery.isPending ? (
+            <Trans>Loading Space memory settings…</Trans>
+          ) : (
+            (inheritedProvider ?? <Trans>No provider configured</Trans>)
+          )}
+        </p>
+      )}
       {config && providers && (
         <div className="space-y-3 rounded-xl bg-muted/50 p-4">
           <Field>

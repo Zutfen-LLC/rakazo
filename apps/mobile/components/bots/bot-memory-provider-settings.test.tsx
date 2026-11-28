@@ -29,7 +29,7 @@ vi.mock("../../lib/query/screen-query", () => ({
 vi.mock("../settings/settings-group", () => ({
   SettingsGroup: ({ children }: { children: ReactNode }) => <section>{children}</section>,
   SettingsRow: ({ title, value }: { title: string; value?: string }) => (
-    <div aria-label={title}>{value}</div>
+    <fieldset aria-label={title}>{value}</fieldset>
   ),
   SettingsInputRow: () => null,
 }));

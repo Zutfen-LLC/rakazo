@@ -26,6 +26,15 @@ export function BotMemoryProviderSettings({ botId }: { botId: string }) {
   const scope = scopeDraft ?? config?.defaultMemoryScope ?? "isolated";
   type Mode = "INHERIT" | "DISABLED" | "CUSTOM";
   const [modeDraft, setMode] = useState<Mode | null>(null);
+  const inherits = config !== undefined && (modeDraft ?? config.mode) === "INHERIT";
+  const spaceQuery = useScreenQuery(rpcQuery("memory/providerConfig"), {
+    enabled: inherits,
+    onForeground: false,
+  });
+  const spaceProvider = spaceQuery.data?.provider;
+  const inheritedProvider = spaceProvider
+    ? (providers.find((item) => item.id === spaceProvider)?.displayName ?? spaceProvider)
+    : null;
   const selected = providers.find((provider) => provider.id === (providerId || config?.provider));
   const settings = {
     ...Object.fromEntries(
@@ -97,6 +106,18 @@ export function BotMemoryProviderSettings({ botId }: { botId: string }) {
         ]}
         onChange={(value) => setMode(value as Mode)}
       />
+      {inherits ? (
+        <SettingsRow
+          title={t`Space memory provider`}
+          value={
+            spaceQuery.isError
+              ? t`Could not load Space memory settings`
+              : spaceQuery.isPending
+                ? t`Loading Space memory settings…`
+                : (inheritedProvider ?? t`No provider configured`)
+          }
+        />
+      ) : null}
       {activeMode === "CUSTOM" ? (
         <>
           <MenuPicker
