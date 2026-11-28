@@ -1101,9 +1101,12 @@ export interface BackgroundJobPayloads {
    * settled, or just retry the purge when no token is needed. Purge the captured generation if
    * the chat was cleared. `checks` bounds the window. Captured source identifiers survive group
    * deletion; connectionIdentity prevents a replacement from handling the old operation.
-   * `memoryScope`: the effective scope the run itself retained under, so the delayed write
-   * cannot widen to a shared bank because the Space default or the bot's scope changed after
-   * the job was queued. A job without it never writes beyond the bot's own bank.
+   * `memoryScope`: the effective scope the run itself retained under — a ceiling on the
+   * delayed write, not a grant. The write goes to the shared bank only while both this
+   * captured scope and the currently effective scope (Space default or bot's own) are
+   * shared; a later widening of either cannot widen the turn, and a later restriction
+   * revokes the shared authority before dispatch. A job without it never writes beyond
+   * the bot's own bank.
    */
   "memory.retain-turn": {
     runId: string;

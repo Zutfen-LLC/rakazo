@@ -223,7 +223,7 @@ export class SpaceMemoryProviderResolver implements MemoryProviderResolver {
     if (!this.prisma.bot || !this.prisma.botMemoryConnection) return null;
     const bot = await this.prisma.bot.findFirst({
       where: { id: botId, spaceId },
-      select: { id: true },
+      select: { id: true, memoryScope: true },
     });
     if (!bot) return null;
     const selection = await this.prisma.botMemoryConnection.findUnique({
@@ -249,22 +249,24 @@ export class SpaceMemoryProviderResolver implements MemoryProviderResolver {
         },
         selection.revision,
         "CUSTOM",
+        bot.memoryScope,
       );
     }
-    return this.resolveSpace(spaceId, botId, selection?.revision);
+    return this.resolveSpace(spaceId, botId, selection?.revision, bot.memoryScope);
   }
 
   private async resolveSpace(
     spaceId: string,
     botId: string,
     overrideRevision?: string,
+    botMemoryScope?: string | null,
   ): Promise<ConfiguredMemoryProvider | null> {
     const config = await this.prisma.spaceMemoryConfig.findUnique({
       where: { spaceId },
       include: { secret: true },
     });
     if (!config) return null;
-    return this.resolveConfig(spaceId, botId, config, overrideRevision);
+    return this.resolveConfig(spaceId, botId, config, overrideRevision, "INHERIT", botMemoryScope);
   }
 
   private async resolveConfig(
@@ -280,6 +282,7 @@ export class SpaceMemoryProviderResolver implements MemoryProviderResolver {
     },
     overrideRevision?: string,
     mode: "INHERIT" | "CUSTOM" = "INHERIT",
+    botMemoryScope: string | null = null,
   ): Promise<ConfiguredMemoryProvider | null> {
     try {
       const settings = toStringRecord(config.settings);
@@ -324,6 +327,7 @@ export class SpaceMemoryProviderResolver implements MemoryProviderResolver {
             provider: config.provider,
             settings,
             defaultScope: config.defaultMemoryScope,
+            memoryScope: botMemoryScope,
             secretId: config.secretId,
             ciphertext: config.secret.ciphertext,
           },

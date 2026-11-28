@@ -8,6 +8,7 @@ import { memoryRetainTurnJob } from "@rakazo/adapter-kit";
 import type { MessageBlock } from "@rakazo/contracts";
 import type { PrismaClient } from "@rakazo/db";
 import {
+  effectiveMemoryScope,
   isPartialReplyClientNonce,
   loadMessageAuthor,
   loadMessageAuthors,
@@ -183,8 +184,12 @@ export type RetainTurnResult = { pending?: PendingTurn };
  * watchdog with confirmed submission status, so a clear is purged once the write settles.
  *
  * `authorizedScope` is the effective memory scope the run scheduled this turn under, captured
- * with the job. The delayed write keeps that authority even when the Space's default scope or
- * the bot's own has changed since; without it the turn never leaves the bot's own bank.
+ * with the job. That captured scope is an authority ceiling, not a grant that survives a later
+ * restriction: the delayed write never exceeds either the captured authority or the authority
+ * the Space's default scope and the bot's own grant at execution time, so a narrowed current
+ * configuration keeps the turn out of the shared bank and a widened current configuration
+ * cannot widen a turn the run scheduled under isolated. Without a captured scope the turn
+ * never leaves the bot's own bank.
  */
 export async function retainRunConversation(
   deps: RetainDeps & { jobs: JobPublisher },
@@ -343,6 +348,13 @@ export async function retainRunConversation(
   }
   const generation = thread.historyCompactionGeneration;
   const context = retainContext(run);
+  // The current effective scope from the rows this execution just read, resolved exactly the
+  // way run assembly resolves it. Computed as late as the outbound request allows; the guarded
+  // provider admission re-fences both scope inputs against a restriction landing between this
+  // decision and the dispatch, so the write fails closed and retries narrowed instead.
+  const currentScope = effectiveMemoryScope(bot.memoryScope, configured.defaultScope);
+  const retentionScope: "isolated" | "shared" =
+    authorizedScope === "shared" && currentScope === "shared" ? "shared" : "isolated";
   const pending: PendingTurn = {
     generation,
     connectionIdentity,
@@ -361,11 +373,14 @@ export async function retainRunConversation(
       botId: run.botId,
       botName: bot.name || "the assistant",
       userName: author?.name || "the user",
-      // The scope the run scheduled this retention under, not what the Space default or the
-      // bot's own scope say now: a config change between capture and this delayed execution
-      // must not widen a queued turn into the shared bank. Without a captured scope the turn
-      // stays in the bot's own bank, which can never widen anything.
-      scope: authorizedScope ?? "isolated",
+      // The effective scope at the admission boundary: the captured scope is a ceiling on this
+      // write, not a grant that survives revocation. Sharing is permitted only while both the
+      // authority the run scheduled the turn under and the authority the Space default and the
+      // bot's own scope grant right now are shared; either narrowing to isolated — or a job
+      // without a captured scope — keeps the turn in the bot's own bank, which can never widen
+      // anything. The guarded provider admission re-fences both scope inputs against changes
+      // landing between this decision and the outbound dispatch.
+      scope: retentionScope,
       threadId: run.threadId,
       conversation: thread.groupId ? "group" : "direct",
       generation,

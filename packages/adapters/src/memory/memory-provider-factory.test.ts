@@ -16,7 +16,7 @@ function resolverFor(
 ) {
   vi.stubEnv("MCP_ALLOW_PRIVATE_ENDPOINT", options.allowPrivateEndpoint ? "true" : "false");
   const prisma = {
-    bot: { findFirst: vi.fn(async () => ({ id: "bot-1" })) },
+    bot: { findFirst: vi.fn(async () => ({ id: "bot-1", memoryScope: null })) },
     botMemoryConnection: { findUnique: vi.fn(async () => null) },
     spaceMemoryConfig: {
       findUnique: vi.fn(async () => ({
@@ -43,7 +43,7 @@ function resolverFor(
         $queryRaw: async (query) => {
           const statement = query.join("");
           if (statement.includes("FROM bot_memory_connections")) return [];
-          if (statement.includes("FROM bots")) return [{ id: "bot-1" }];
+          if (statement.includes("FROM bots")) return [{ id: "bot-1", memoryScope: null }];
           if (statement.includes("FROM space_memory_configs"))
             return [await prisma.spaceMemoryConfig.findUnique()];
           if (statement.includes("FROM secrets"))
@@ -131,7 +131,7 @@ describe("SpaceMemoryProviderResolver", () => {
     await expect(resolver.resolve("other-space", "bot-1")).resolves.toBeNull();
     expect(findBot).toHaveBeenCalledWith({
       where: { id: "bot-1", spaceId: "other-space" },
-      select: { id: true },
+      select: { id: true, memoryScope: true },
     });
     expect(findConnection).not.toHaveBeenCalled();
     expect(prisma.spaceMemoryConfig.findUnique).not.toHaveBeenCalled();

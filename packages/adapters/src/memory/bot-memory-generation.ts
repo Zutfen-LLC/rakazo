@@ -17,6 +17,8 @@ export interface BotMemoryGeneration {
   provider: string;
   settings: Record<string, string>;
   defaultScope: string;
+  /** The bot's own memory scope when the connection was resolved: part of the scope authority. */
+  memoryScope: string | null;
   secretId: string;
   ciphertext: string;
 }
@@ -32,8 +34,13 @@ function sameSettings(left: Record<string, string>, right: Record<string, string
 
 /**
  * The shared row locks last through the provider operation. An admin changing the mode locks the
- * bot before writing; rotation, deletion, and settings writes also take the affected row locks.
- * If rotation wins, this actor cannot start an operation through the previously loaded connection.
+ * bot before writing; rotation, deletion, settings writes, and scope changes also take the
+ * affected row locks. If rotation or a scope restriction wins, this actor cannot start an
+ * operation through the previously loaded connection, and an already admitted operation holds
+ * its locks through the network effect so a concurrent restriction lands only after it commits.
+ * The scope authority the effective memory scope is resolved from — the Space (or custom
+ * connection) default and the bot's own scope — is fenced like every other bound input, so a
+ * restriction landing between resolution and admission fails closed and the retry re-resolves.
  */
 export function guardBotMemoryProvider(
   prisma: Pick<PrismaClient, "$transaction">,
@@ -71,10 +78,12 @@ export function guardBotMemoryProvider(
       async function run<V>(onAuthorized: (tx: Prisma.TransactionClient) => Promise<V>) {
         return prisma.$transaction(
           async (tx) => {
-            const [bot] = await tx.$queryRaw<Array<{ id: string }>>`
-          SELECT id FROM bots WHERE id = ${bound.botId} AND "spaceId" = ${bound.spaceId} FOR SHARE
+            const [bot] = await tx.$queryRaw<Array<{ id: string; memoryScope: string | null }>>`
+          SELECT id, "memoryScope" FROM bots WHERE id = ${bound.botId} AND "spaceId" = ${bound.spaceId} FOR SHARE
         `;
-            if (!bot) return unavailable;
+            // A restricted (or widened) bot scope must not admit an operation that resolved
+            // under the previous scope: refuse so the retry re-resolves the narrowed authority.
+            if (!bot || bot.memoryScope !== bound.memoryScope) return unavailable;
             const [override] = await tx.$queryRaw<
               Array<{
                 mode: string;
