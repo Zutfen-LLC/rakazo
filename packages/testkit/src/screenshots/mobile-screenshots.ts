@@ -66,6 +66,11 @@ const FLOWS: { name: string; window?: { size: string; density: string } }[] = [
 
 type App = { request: (input: string, init?: RequestInit) => Response | Promise<Response> };
 
+// Only source-defined labels are recorded; never copy raw Maestro output or input values.
+async function recordR01Progress(stage: string) {
+  await writeFile(path.join(R01_REPORT_DIR, "progress.txt"), `${stage}\n`);
+}
+
 /** Capture app screenshots and the notification demo against an isolated, disposable backend. */
 async function main() {
   process.chdir(ROOT);
@@ -80,6 +85,7 @@ async function main() {
     throw new Error("R01 qualification cannot skip the native suite");
   }
   if (r01) {
+    await recordR01Progress("database-migration");
     const admin = process.env.DATABASE_URL!;
     const runtime = r01RuntimeUrl(admin);
     process.env.DATABASE_URL = runtime;
@@ -88,7 +94,9 @@ async function main() {
     process.env.RAKAZO_LIVE_MODEL_CATALOG = "off";
     pinLocalSecretStore();
     execFileSync("pnpm", ["db:migrate"], { env: process.env, stdio: "inherit" });
+    await recordR01Progress("database-activation");
     await activateR01(admin);
+    await recordR01Progress("api-initialization");
   } else {
     execFileSync("pnpm", ["--filter", "@rakazo/db", "exec", "prisma", "migrate", "deploy"], {
       cwd: path.join(ROOT, "packages", "db"),
@@ -126,6 +134,7 @@ async function main() {
     ? createDb(process.env.DATABASE_MIGRATION_URL!, { encryptContent: true })
     : undefined;
   const seedDb = fixtureDb?.prisma ?? handles.prisma;
+  if (r01) await recordR01Progress("seed-fixture");
   const fixture = await seedFixture(handles.app, seedDb);
   const server = serve({
     fetch: handles.app.fetch,
@@ -135,11 +144,13 @@ async function main() {
   let provider: Awaited<ReturnType<typeof startR01Provider>> | undefined;
   let deviceControl: Server | undefined;
   try {
+    if (r01) await recordR01Progress("provider-and-checkpoints");
     provider = r01 ? await startR01Provider() : undefined;
     const r01Routes = provider
       ? await createR01Checkpoints(handles.app, fixture, provider.probes)
       : {};
     deviceControl = startDeviceControlServer(handles.app, seedDb, fixture, r01Routes);
+    if (r01) await recordR01Progress("api-health-and-picker");
     await waitForHealth(`${HOST_API_URL}/health`, 15_000);
     await pushPickerFiles();
     for (const { name: flow, window } of process.env.MOBILE_KEYBOARD_ONLY === "true"
@@ -151,8 +162,10 @@ async function main() {
       let flowFailed = false;
       let flowError: unknown;
       try {
+        if (r01) await recordR01Progress(`prepare:${flow}`);
         await settleApp();
         if (window) resizeEmulator(window.size, window.density);
+        if (r01) await recordR01Progress(`maestro:${flow}`);
         await runFlow(flow, fixture);
       } catch (error) {
         flowFailed = true;
@@ -169,6 +182,7 @@ async function main() {
       if (flowFailed) throw flowError;
     }
     if (r01) {
+      await recordR01Progress("verify-checkpoints");
       await access(path.join(R01_REPORT_DIR, "foreign.txt"));
       await writeFile(
         path.join(R01_REPORT_DIR, "native-suite-pass.txt"),
