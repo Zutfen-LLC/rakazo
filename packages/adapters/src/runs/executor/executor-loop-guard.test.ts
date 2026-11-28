@@ -406,7 +406,7 @@ describe("over-limit computer_act batches through the run loop", () => {
       expect(finalizeRun).toHaveBeenCalledTimes(1);
       const job = expect.objectContaining({
         name: "memory.retain-turn",
-        payload: { runId: "run-1", messageIds: ["steer-1"] },
+        payload: { runId: "run-1", messageIds: ["steer-1"], memoryScope: "isolated" },
       });
       if (finalized) expect(enqueue).toHaveBeenCalledWith(job);
       else
