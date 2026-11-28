@@ -601,4 +601,38 @@ describePostgres("per-bot memory resolution against PostgreSQL and HTTP", () => 
         },
       ),
   );
+
+  it("never sends with a deleted bot’s credential past the cleanup grace period", () =>
+    withProviderFixture(async ({ ids, prisma, received, context, save, resolver }) => {
+      const actor = context(ids.a);
+      const thread = await prisma.thread.create({
+        data: { spaceId: ids.space, userId: ids.user, botId: ids.a },
+      });
+      await save(ids.a, { threadId: thread.id, generation: 0 });
+      await prisma.$transaction(async (tx) => {
+        await tx.botDeletion.create({
+          data: {
+            id: ids.a,
+            spaceId: ids.space,
+            name: "Test bot",
+            deletedByUserId: ids.user,
+            memoriesPreserved: false,
+            deletedAt: new Date("2000-01-01T00:00:00Z"),
+          },
+        });
+        await tx.bot.delete({ where: { id: ids.a } });
+      });
+      const origin = await prisma.memoryHistoryWrite.findFirstOrThrow({
+        where: { threadId: thread.id },
+      });
+      await expect(
+        runAsTenant(actor, () =>
+          resolver.removeRetiredHistory(actor, { kind: "origin", originId: origin.id }),
+        ),
+      ).resolves.toBe("blocked");
+      expect(received.map(({ auth, method }) => [auth, method])).toEqual([["A", "POST"]]);
+      expect(
+        await prisma.memoryHistoryWrite.findUnique({ where: { id: origin.id } }),
+      ).toMatchObject({ cleanupState: "credential_unavailable" });
+    }));
 });
