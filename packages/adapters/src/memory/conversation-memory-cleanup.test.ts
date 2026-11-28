@@ -27,6 +27,18 @@ function fixture(connectionIdentity = payload.connectionIdentity) {
 }
 
 describe("purgeClearedConversationMemory", () => {
+  it("does not substitute a current provider when retirement authority is unavailable", async () => {
+    const { purgeHistory, resolve } = fixture();
+    await purgeClearedConversationMemory(
+      { prisma: {} as never, memoryProviders: { resolve } as never, jobs: { enqueue: vi.fn() } },
+      { ...payload, operationId: "clear", traceId: "clear", signal: new AbortController().signal },
+      { kind: "bot", botId: payload.botId, threadId: payload.threadId },
+      3,
+    );
+    expect(resolve).not.toHaveBeenCalled();
+    expect(purgeHistory).not.toHaveBeenCalled();
+  });
+
   it("purges each group's learner only with its own connection, including a past participant", async () => {
     const { purgeHistory: activePurge } = fixture("active-connection");
     const { purgeHistory: pastPurge } = fixture("past-connection");
