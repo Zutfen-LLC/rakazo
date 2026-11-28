@@ -496,6 +496,8 @@ describeWithDatabase("API authorization and resource isolation", () => {
       ["memory/exportMarkdown", {}],
       ["memory/remove"],
       ["memory/providerConfig"],
+      ["memory/botProviderConfig", { botId: "missing-bot" }],
+      ["memory/saveBotProviderConfig", { botId: "missing-bot", mode: "DISABLED", revision: null }],
       ["memory/providers"],
       ["memory/connectProvider"],
       ["memory/updateProvider"],
