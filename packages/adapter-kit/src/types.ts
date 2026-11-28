@@ -1101,11 +1101,15 @@ export interface BackgroundJobPayloads {
    * settled, or just retry the purge when no token is needed. Purge the captured generation if
    * the chat was cleared. `checks` bounds the window. Captured source identifiers survive group
    * deletion; connectionIdentity prevents a replacement from handling the old operation.
+   * `memoryScope`: the effective scope the run itself retained under, so the delayed write
+   * cannot widen to a shared bank because the Space default or the bot's scope changed after
+   * the job was queued. A job without it never writes beyond the bot's own bank.
    */
   "memory.retain-turn": {
     runId: string;
     connectionIdentity?: string;
     messageIds?: string[];
+    memoryScope?: "isolated" | "shared";
     pending?: {
       token?: string;
       /** Submission may have started but its response was not durably handed off. */

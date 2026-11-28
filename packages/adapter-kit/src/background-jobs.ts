@@ -55,6 +55,7 @@ const payloadSchemas = {
     runId: z.string().min(1),
     messageIds: z.array(z.string().min(1)).optional(),
     connectionIdentity: z.string().min(1).optional(),
+    memoryScope: z.enum(["isolated", "shared"]).optional(),
     pending: z
       .object({
         token: z.string().min(1).optional(),
@@ -562,6 +563,8 @@ export function memoryRetainTurnJob(
   options: {
     pending?: BackgroundJobPayloads["memory.retain-turn"]["pending"];
     connectionIdentity?: string;
+    /** The scope the run retained under; a queued job never widens past it. */
+    memoryScope?: "isolated" | "shared";
     availableAt?: Date;
   } = {},
 ): BackgroundJob {
@@ -571,6 +574,7 @@ export function memoryRetainTurnJob(
       runId,
       ...(messageIds.length ? { messageIds } : {}),
       ...(options.connectionIdentity ? { connectionIdentity: options.connectionIdentity } : {}),
+      ...(options.memoryScope ? { memoryScope: options.memoryScope } : {}),
       ...(options.pending ? { pending: options.pending } : {}),
     },
     // A slow recovery check must not overwrite a subsequently confirmed operation token.

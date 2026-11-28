@@ -476,6 +476,24 @@ describe("memory.retain-turn", () => {
     expect(job.availableAt.getTime()).toBeGreaterThanOrEqual(before + 5_000);
   });
 
+  it("submits a new turn under the scope its job captured", async () => {
+    vi.mocked(retainRunConversation).mockResolvedValueOnce({});
+    const { handle } = retainTurn();
+    await handle({
+      runId: "run-1",
+      messageIds: ["m-1"],
+      connectionIdentity: "connection-1",
+      memoryScope: "isolated",
+    });
+    expect(retainRunConversation).toHaveBeenCalledWith(
+      expect.anything(),
+      "run-1",
+      ["m-1"],
+      "connection-1",
+      "isolated",
+    );
+  });
+
   it("polls a pending turn without resubmitting it", async () => {
     vi.mocked(retainRunConversation).mockClear();
     vi.mocked(settleRetainedConversation).mockResolvedValueOnce({ settled: false });

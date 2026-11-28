@@ -584,14 +584,32 @@ describe("retainRunConversation", () => {
     expect(provider.retainConversation).not.toHaveBeenCalled();
   });
 
+  it("writes under the shared scope the retention was scheduled with", async () => {
+    const { deps, provider } = harness({ defaultScope: "shared" });
+    await retainRunConversation(deps, "run-1", [], "connection-1", "shared");
+    expect(provider.retainConversation).toHaveBeenCalledWith(
+      expect.objectContaining({ scope: "shared" }),
+      expect.any(Object),
+    );
+  });
+
   it.each([
     ["the bot's own scope", { memoryScope: "shared" }],
     ["the Space default", { defaultScope: "shared" as const }],
-  ])("passes a shared scope from %s", async (_case, change) => {
+  ])("keeps a scheduled isolated scope when %s now says shared", async (_case, change) => {
     const { deps, provider } = harness(change);
+    await retainRunConversation(deps, "run-1", [], "connection-1", "isolated");
+    expect(provider.retainConversation).toHaveBeenCalledWith(
+      expect.objectContaining({ scope: "isolated" }),
+      expect.any(Object),
+    );
+  });
+
+  it("fails closed to the bot's own bank without a scheduled scope", async () => {
+    const { deps, provider } = harness({ defaultScope: "shared", memoryScope: "shared" });
     await retainRunConversation(deps, "run-1", [], "connection-1");
     expect(provider.retainConversation).toHaveBeenCalledWith(
-      expect.objectContaining({ scope: "shared" }),
+      expect.objectContaining({ scope: "isolated" }),
       expect.any(Object),
     );
   });

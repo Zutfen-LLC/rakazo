@@ -8,7 +8,6 @@ import { memoryRetainTurnJob } from "@rakazo/adapter-kit";
 import type { MessageBlock } from "@rakazo/contracts";
 import type { PrismaClient } from "@rakazo/db";
 import {
-  effectiveMemoryScope,
   isPartialReplyClientNonce,
   loadMessageAuthor,
   loadMessageAuthors,
@@ -182,12 +181,17 @@ export type RetainTurnResult = { pending?: PendingTurn };
  *
  * Cleanup is scheduled before submitting any data. The returned pending state replaces that
  * watchdog with confirmed submission status, so a clear is purged once the write settles.
+ *
+ * `authorizedScope` is the effective memory scope the run scheduled this turn under, captured
+ * with the job. The delayed write keeps that authority even when the Space's default scope or
+ * the bot's own has changed since; without it the turn never leaves the bot's own bank.
  */
 export async function retainRunConversation(
   deps: RetainDeps & { jobs: JobPublisher },
   runId: string,
   answeredMessageIds: readonly string[],
   originatingIdentity: string | undefined,
+  authorizedScope?: "isolated" | "shared",
 ): Promise<RetainTurnResult> {
   const done: RetainTurnResult = {};
   if (!originatingIdentity?.trim()) {
@@ -357,7 +361,11 @@ export async function retainRunConversation(
       botId: run.botId,
       botName: bot.name || "the assistant",
       userName: author?.name || "the user",
-      scope: effectiveMemoryScope(bot.memoryScope, configured.defaultScope),
+      // The scope the run scheduled this retention under, not what the Space default or the
+      // bot's own scope say now: a config change between capture and this delayed execution
+      // must not widen a queued turn into the shared bank. Without a captured scope the turn
+      // stays in the bot's own bank, which can never widen anything.
+      scope: authorizedScope ?? "isolated",
       threadId: run.threadId,
       conversation: thread.groupId ? "group" : "direct",
       generation,

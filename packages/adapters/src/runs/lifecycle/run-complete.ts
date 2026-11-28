@@ -110,6 +110,9 @@ export async function enqueueConversationRetention(
     .enqueue(
       memoryRetainTurnJob(ctx.runId, messageIds, {
         connectionIdentity: ctx.memory.semantic?.connectionIdentity,
+        // The delayed job writes with the scope the run itself retained under, never one a
+        // later Space default or bot scope change grants it.
+        memoryScope: ctx.memory.scope ?? undefined,
       }),
     )
     .catch((error) => getLogger().error("memory.retain-turn enqueue failed", error));

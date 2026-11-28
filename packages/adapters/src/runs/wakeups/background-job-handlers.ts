@@ -434,6 +434,7 @@ export function createBackgroundJobHandlers(deps: {
             payload.runId,
             payload.messageIds ?? [],
             payload.connectionIdentity,
+            payload.memoryScope,
           );
           if (!pending) return;
           next = { ...pending, checks: 0 };

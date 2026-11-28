@@ -55,7 +55,7 @@ async function withRetentionFixture(
     /** The run's completion: enqueue the retention job with the captured connection. */
     schedule: (captured: CapturedConnection) => Promise<BackgroundJob>;
     execute: (job: BackgroundJob) => Promise<void>;
-    bankPosts: () => Array<{ bank: "own" | "team"; body: string }>;
+    bankPosts: () => Array<{ bank: "own" | "team" | "other"; body: string }>;
     setSpaceDefaultScope: (scope: "isolated" | "shared") => Promise<void>;
     setBotMemoryScope: (scope: string | null) => Promise<void>;
   }) => Promise<void>,
@@ -143,12 +143,15 @@ async function withRetentionFixture(
     await handlers["memory.retain-turn"](job.payload as never);
   };
   const team = teamBank(ids.space);
-  const own = ownBank(ids.space, ids.bot);
   const bankPosts = () =>
     received
       .filter((request) => request.method === "POST" && request.path.endsWith("/memories"))
       .map((request) => ({
-        bank: (request.path === bankMemoryPath(team) ? "team" : "own") as "own" | "team",
+        bank: (request.path === bankMemoryPath(team)
+          ? "team"
+          : request.path === bankMemoryPath(ownBank(ids.space, ids.bot))
+            ? "own"
+            : "other") as "own" | "team" | "other",
         body: request.body,
       }));
   try {
@@ -281,35 +284,39 @@ async function withRetentionFixture(
 
 describePostgres("delayed conversation retention authority", () => {
   it("keeps a turn queued under an isolated scope out of the shared bank after the Space default widens", () =>
-    withRetentionFixture(async ({ capture, schedule, execute, bankPosts, setSpaceDefaultScope }) => {
-      resetHindsightBankState();
-      const scheduled = await capture();
-      expect(scheduled.scope).toBe("isolated");
-      await setSpaceDefaultScope("shared");
-      const after = await capture();
-      // The connection identity is bound to the connection, not the scope: the identity gate
-      // alone cannot notice this change, which is what makes the widening silent.
-      expect(after.connectionIdentity).toBe(scheduled.connectionIdentity);
-      const job = await schedule(scheduled);
-      await execute(job);
-      expect(bankPosts()).toEqual([
-        { bank: "own", body: expect.stringContaining("I'm moving to Lisbon.") },
-      ]);
-    }));
+    withRetentionFixture(
+      async ({ capture, schedule, execute, bankPosts, setSpaceDefaultScope }) => {
+        resetHindsightBankState();
+        const scheduled = await capture();
+        expect(scheduled.scope).toBe("isolated");
+        await setSpaceDefaultScope("shared");
+        const after = await capture();
+        // The connection identity is bound to the connection, not the scope: the identity gate
+        // alone cannot notice this change, which is what makes the widening silent.
+        expect(after.connectionIdentity).toBe(scheduled.connectionIdentity);
+        const job = await schedule(scheduled);
+        await execute(job);
+        expect(bankPosts()).toEqual([
+          { bank: "own", body: expect.stringContaining("I'm moving to Lisbon.") },
+        ]);
+      },
+    ));
 
   it("retains a turn queued after the change under the new shared configuration", () =>
-    withRetentionFixture(async ({ capture, schedule, execute, bankPosts, setSpaceDefaultScope }) => {
-      resetHindsightBankState();
-      await setSpaceDefaultScope("shared");
-      const scheduled = await capture();
-      expect(scheduled.scope).toBe("shared");
-      const job = await schedule(scheduled);
-      await execute(job);
-      expect(bankPosts()).toEqual([
-        { bank: "own", body: expect.stringContaining("I'm moving to Lisbon.") },
-        { bank: "team", body: expect.stringContaining("I'm moving to Lisbon.") },
-      ]);
-    }));
+    withRetentionFixture(
+      async ({ capture, schedule, execute, bankPosts, setSpaceDefaultScope }) => {
+        resetHindsightBankState();
+        await setSpaceDefaultScope("shared");
+        const scheduled = await capture();
+        expect(scheduled.scope).toBe("shared");
+        const job = await schedule(scheduled);
+        await execute(job);
+        expect(bankPosts()).toEqual([
+          { bank: "own", body: expect.stringContaining("I'm moving to Lisbon.") },
+          { bank: "team", body: expect.stringContaining("I'm moving to Lisbon.") },
+        ]);
+      },
+    ));
 
   it("keeps a turn queued under an explicit isolated bot scope out of the shared bank after the bot's scope widens", () =>
     withRetentionFixture(

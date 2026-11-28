@@ -317,6 +317,28 @@ describe("memoryRetainTurnJob", () => {
     });
   });
 
+  it("carries the scope the run retained under", () => {
+    expect(
+      memoryRetainTurnJob("run-1", ["m-1"], {
+        connectionIdentity: "connection-1",
+        memoryScope: "isolated",
+      }),
+    ).toEqual({
+      name: "memory.retain-turn",
+      payload: {
+        runId: "run-1",
+        messageIds: ["m-1"],
+        connectionIdentity: "connection-1",
+        memoryScope: "isolated",
+      },
+      replaceKey: "memory.retain-turn:run-1",
+      maxAttempts: 4,
+    });
+    expect(
+      parseBackgroundJob("memory.retain-turn", { runId: "run-1", memoryScope: "shared" }).payload,
+    ).toEqual({ runId: "run-1", memoryScope: "shared" });
+  });
+
   it("schedules checks under a separate stable cleanup key", () => {
     const availableAt = new Date("2026-11-11T12:00:05.000Z");
     const pending = {
