@@ -178,6 +178,13 @@ describe("SupermemoryMemoryProvider", () => {
     ).resolves.toEqual({ ok: true, value: undefined });
   });
 
+  it("does not confirm removal when the provider only accepted the deletion", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response("{}", { status: 202 })));
+    await expect(
+      provider().purgeHistory({ botId: "bot-1", generations: [4] }, context),
+    ).resolves.toMatchObject({ ok: false });
+  });
+
   it("reports a purge the key is not allowed to make", async () => {
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response("{}", { status: 403 })));
     await expect(
