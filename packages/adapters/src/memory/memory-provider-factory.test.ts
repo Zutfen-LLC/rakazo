@@ -46,6 +46,44 @@ afterEach(() => {
 });
 
 describe("SpaceMemoryProviderResolver", () => {
+  it("never resolves provider credentials without a bot identity", async () => {
+    const { resolver, secrets } = resolverFor(JSON.stringify({ apiKey: "synthetic-canary" }));
+    await expect(Reflect.apply(resolver.resolve, resolver, ["space-1"])).resolves.toBeNull();
+    expect(secrets.load).not.toHaveBeenCalled();
+  });
+
+  it("keeps a run available when its custom secret cannot be opened without inheriting", async () => {
+    const { resolver, prisma, secrets } = resolverFor(
+      JSON.stringify({ apiKey: "synthetic-canary" }),
+    );
+    Object.assign(prisma, {
+      bot: { findFirst: vi.fn(async () => ({ id: "bot-1" })) },
+      botMemoryConnection: {
+        findUnique: vi.fn(async () => ({
+          mode: "CUSTOM",
+          revision: "current",
+          provider: "supermemory",
+          settings: { mode: "cloud" },
+          secretId: "custom-secret",
+          defaultMemoryScope: "isolated",
+        })),
+      },
+      secret: {
+        findUnique: vi.fn(async () => ({
+          id: "custom-secret",
+          kind: "bot-memory-provider",
+          spaceId: "space-1",
+          ciphertext: "sealed",
+        })),
+      },
+    });
+    secrets.load.mockImplementation(() => {
+      throw new Error("Synthetic secret service refused access");
+    });
+    await expect(resolver.resolve("space-1", "bot-1")).resolves.toBeNull();
+    expect(prisma.spaceMemoryConfig.findUnique).not.toHaveBeenCalled();
+  });
+
   it("does not load the Space secret for a disabled bot", async () => {
     const { resolver, prisma, secrets } = resolverFor(JSON.stringify({ apiKey: "space-only" }));
     Object.assign(prisma, {
