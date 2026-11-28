@@ -88,7 +88,11 @@ describe("readBotMemoryProviderConfig", () => {
     Object.assign(prisma, { $transaction: (work: (tx: unknown) => Promise<unknown>) => work(tx) });
     const secrets = {
       load: vi.fn(async () => JSON.stringify({ apiKey: "synthetic-fixture-key" })),
-      put: vi.fn(async () => ({ id: "unused-fixture", ciphertext: "sealed-fixture" })),
+      put: vi.fn(async () => ({
+        id: "unused-fixture",
+        ciphertext: "sealed-fixture",
+        ref: "sealed-fixture",
+      })),
       delete: vi.fn(),
     };
     const prepareConnection = vi.fn(async () => ({
@@ -119,6 +123,69 @@ describe("readBotMemoryProviderConfig", () => {
     expect(secrets.load).not.toHaveBeenCalled();
     expect(prepareConnection).not.toHaveBeenCalled();
     expect(secrets.put).not.toHaveBeenCalled();
+  });
+
+  it("keeps the original secret generation on a same-target settings-only edit", async () => {
+    const { prisma } = fixture("owner", { id: "bot-a" });
+    const existing = {
+      mode: "CUSTOM",
+      revision: "revision-before",
+      provider: "supermemory",
+      secretId: "secret-a",
+      settings: { mode: "cloud" },
+      defaultMemoryScope: "isolated",
+      secret: {
+        id: "secret-a",
+        kind: "bot-memory-provider",
+        spaceId: actor.spaceId,
+        ciphertext: "sealed-fixture",
+      },
+    };
+    prisma.botMemoryConnection.findUnique.mockResolvedValueOnce(existing as never);
+    const upsert = vi.fn(async ({ update }) => ({ ...existing, ...update }));
+    const tx = {
+      ...prisma,
+      $queryRaw: vi.fn(async (sql: TemplateStringsArray) =>
+        sql.join("").includes("FROM secrets") ? [existing.secret] : [{ id: "bot-a" }],
+      ),
+      botMemoryConnection: { findUnique: vi.fn(async () => existing), upsert },
+    };
+    Object.assign(prisma, { $transaction: (work: (tx: unknown) => Promise<unknown>) => work(tx) });
+    const secrets = {
+      load: vi.fn(async () => JSON.stringify({ apiKey: "synthetic-fixture-key" })),
+      put: vi.fn(),
+      delete: vi.fn(),
+    };
+    const prepareConnection = vi.fn(async (input) => ({
+      provider: input.provider,
+      settings: input.settings,
+      credentials: input.credentials,
+    }));
+    await expect(
+      saveBotMemoryProviderConfig(
+        {
+          prisma: prisma as never,
+          secrets,
+          prepareConnection,
+          botMemoryActivationReady: async () => true,
+        },
+        actor,
+        {
+          botId: "bot-a",
+          revision: "revision-before",
+          mode: "CUSTOM",
+          provider: "supermemory",
+          settings: { mode: "cloud" },
+          credentials: {},
+          defaultMemoryScope: "shared",
+        },
+      ),
+    ).resolves.toMatchObject({ mode: "CUSTOM", defaultMemoryScope: "shared" });
+    expect(upsert).toHaveBeenCalledWith(
+      expect.objectContaining({ update: expect.objectContaining({ secretId: existing.secretId }) }),
+    );
+    expect(secrets.put).not.toHaveBeenCalled();
+    expect(secrets.delete).not.toHaveBeenCalled();
   });
 
   it("shows a legacy bot's unconfigured provider override as INHERIT", async () => {

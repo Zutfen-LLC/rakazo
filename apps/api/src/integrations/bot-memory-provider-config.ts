@@ -176,8 +176,9 @@ async function prepareBotConnection(
         memoryProviderCredentialTarget(input.provider, classified);
     const reusable =
       sameTarget && secret?.spaceId === actor.spaceId && secret.kind === "bot-memory-provider";
+    const reuse = reusable && Object.keys(entered).length === 0;
     let credentials = entered;
-    if (reusable && Object.keys(entered).length === 0) {
+    if (reuse) {
       credentials = await loadMemoryProviderCredentials(deps.secrets, input.provider, secret);
     }
     const prepared = await (deps.prepareConnection ?? prepareMemoryProviderConnection)({
@@ -195,7 +196,11 @@ async function prepareBotConnection(
         "This deployment does not allow private memory endpoints.",
       );
     }
-    return prepared;
+    const unchanged =
+      reuse &&
+      Object.keys(prepared.credentials).length === Object.keys(credentials).length &&
+      Object.entries(credentials).every(([key, value]) => prepared.credentials[key] === value);
+    return { ...prepared, reusedSecretId: unchanged ? secret.id : undefined };
   } catch (error) {
     if (error instanceof ClientError) throw error;
     if (error instanceof MemoryProviderPrivateEndpointRequiredError) {
@@ -222,17 +227,60 @@ export async function saveBotMemoryProviderConfig(
   checkRevision(existing?.revision, input.revision);
   const operationId = "bot-memory-provider-config";
   const prepared =
-    input.mode === "CUSTOM" ? await prepareBotConnection(deps, actor, input, existing) : null;
-  const stored = prepared
-    ? await deps.secrets.put(JSON.stringify(prepared.credentials), {
-        operationId,
-        traceId: operationId,
-        spaceId: actor.spaceId,
-        userId: actor.userId,
-        botId: input.botId,
-        signal: new AbortController().signal,
-      })
-    : null;
+    input.mode === "CUSTOM"
+      ? await deps.prisma.$transaction(
+          async (tx) => {
+            await authorize(tx, actor, input.botId);
+            const [locked] = await tx.$queryRaw<Array<{ id: string }>>`
+      SELECT id FROM bots WHERE id = ${input.botId} AND "spaceId" = ${actor.spaceId} FOR SHARE
+    `;
+            if (!locked) throw new IsolationError();
+            const current = await tx.botMemoryConnection.findUnique({
+              where,
+              include: { secret: true },
+            });
+            checkRevision(current?.revision, input.revision);
+            if (
+              current?.secretId !== existing?.secretId ||
+              current?.secret?.ciphertext !== existing?.secret?.ciphertext
+            ) {
+              throw new ClientError(
+                "CONFLICT",
+                "The memory credential changed. Open its settings again.",
+              );
+            }
+            if (
+              current?.secret?.kind === "bot-memory-provider" &&
+              current.secret.spaceId === actor.spaceId
+            ) {
+              const [secret] = await tx.$queryRaw<Array<{ ciphertext: string }>>`
+        SELECT ciphertext FROM secrets WHERE id = ${current.secretId} AND "spaceId" = ${actor.spaceId}
+          AND kind = 'bot-memory-provider' AND "memoryCleanupUntil" IS NULL FOR SHARE
+      `;
+              if (!secret || secret.ciphertext !== current.secret.ciphertext) {
+                throw new ClientError(
+                  "CONFLICT",
+                  "The memory credential changed. Open its settings again.",
+                );
+              }
+            }
+            return prepareBotConnection(deps, actor, input, current);
+          },
+          { timeout: 45_000 },
+        )
+      : null;
+  const stored =
+    prepared && !prepared.reusedSecretId
+      ? await deps.secrets.put(JSON.stringify(prepared.credentials), {
+          operationId,
+          traceId: operationId,
+          spaceId: actor.spaceId,
+          userId: actor.userId,
+          botId: input.botId,
+          signal: new AbortController().signal,
+        })
+      : null;
+  const selectedSecretId = stored?.id ?? prepared?.reusedSecretId ?? null;
   async function removeRemote(secret: { id: string; ciphertext: string }) {
     try {
       await deps.secrets.delete(secret.ciphertext, secret.id);
@@ -256,7 +304,10 @@ export async function saveBotMemoryProviderConfig(
             include: { secret: true },
           });
           checkRevision(current?.revision, input.revision);
-          if (current?.secretId !== existing?.secretId) {
+          if (
+            current?.secretId !== existing?.secretId ||
+            current?.secret?.ciphertext !== existing?.secret?.ciphertext
+          ) {
             throw new ClientError(
               "CONFLICT",
               "The memory credential changed. Open its settings again.",
@@ -278,7 +329,7 @@ export async function saveBotMemoryProviderConfig(
             revision: randomUUID(),
             provider: prepared?.provider ?? null,
             settings: prepared?.settings ?? Prisma.DbNull,
-            secretId: stored?.id ?? null,
+            secretId: selectedSecretId,
             defaultMemoryScope: input.mode === "CUSTOM" ? input.defaultMemoryScope : "isolated",
           };
           const row = await tx.botMemoryConnection.upsert({
@@ -288,7 +339,11 @@ export async function saveBotMemoryProviderConfig(
           });
           const old = current?.secret;
           const replaced =
-            old?.kind === "bot-memory-provider" && old.spaceId === actor.spaceId ? old : null;
+            old?.kind === "bot-memory-provider" &&
+            old.spaceId === actor.spaceId &&
+            old.id !== selectedSecretId
+              ? old
+              : null;
           if (replaced)
             await tx.secret.deleteMany({
               where: { id: replaced.id, spaceId: actor.spaceId, kind: "bot-memory-provider" },
