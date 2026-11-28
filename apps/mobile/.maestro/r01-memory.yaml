@@ -1,0 +1,140 @@
+appId: com.rakazo.app
+name: R01 bot memory settings on Android
+---
+- launchApp:
+    clearState: true
+    permissions:
+      notifications: deny
+- runFlow: helpers/sign-in.yaml
+- runFlow: helpers/r01-open-memory.yaml
+- assertVisible: "Space memory provider"
+- assertVisible: "Supermemory"
+- evalScript: ${output.check = http.get(RAKAZO_DEVICE_CONTROL_URL + '/r01/inherit')}
+- assertTrue: ${output.check.ok}
+- tapOn: "Bot memory"
+- tapOn: "Off"
+- scrollUntilVisible:
+    element: "Cancel"
+    direction: DOWN
+- tapOn: "Cancel"
+- scrollUntilVisible:
+    element: "Space memory provider"
+    direction: UP
+- evalScript: ${output.check = http.get(RAKAZO_DEVICE_CONTROL_URL + '/r01/cancel')}
+- assertTrue: ${output.check.ok}
+- tapOn: "Bot memory"
+- tapOn: "Use a separate provider"
+- tapOn: "Provider"
+- tapOn: "Supermemory"
+- assertVisible: "Organization API key"
+- scrollUntilVisible:
+    element: "Connection"
+    direction: DOWN
+- tapOn: "Connection"
+- tapOn: "Self-hosted"
+- scrollUntilVisible:
+    element: "Base URL"
+    direction: DOWN
+- assertNotVisible: "Organization API key"
+- tapOn: "Base URL"
+- inputText: "ftp://127.0.0.1"
+- hideKeyboard
+- scrollUntilVisible:
+    element: "Save memory settings"
+    direction: DOWN
+- tapOn: "Save memory settings"
+- extendedWaitUntil:
+    visible: ".*Memory base URL must use HTTP.*"
+    timeout: 10000
+- evalScript: ${output.check = http.get(RAKAZO_DEVICE_CONTROL_URL + '/r01/invalid')}
+- assertTrue: ${output.check.ok}
+- scrollUntilVisible:
+    element: "Base URL"
+    direction: UP
+- tapOn: "Base URL"
+- eraseText: 30
+- inputText: ${R01_BOT_URL}
+- scrollUntilVisible:
+    element: "Instance API key"
+    direction: UP
+- tapOn: "Instance API key"
+- inputText: ${R01_REJECTED_KEY}
+- hideKeyboard
+- scrollUntilVisible:
+    element: "Save memory settings"
+    direction: DOWN
+- tapOn: "Save memory settings"
+- extendedWaitUntil:
+    visible: ".*Supermemory rejected the connection: 401.*"
+    timeout: 30000
+- assertNotVisible: ${R01_REJECTED_KEY}
+- evalScript: ${output.check = http.get(RAKAZO_DEVICE_CONTROL_URL + '/r01/rejected')}
+- assertTrue: ${output.check.ok}
+- runFlow:
+    file: helpers/r01-save-key.yaml
+    env:
+      R01_KEY: ${R01_BOT_KEY}
+- evalScript: ${output.check = http.get(RAKAZO_DEVICE_CONTROL_URL + '/r01/custom')}
+- assertTrue: ${output.check.ok}
+- runFlow: helpers/r01-open-memory.yaml
+- assertNotVisible: ${R01_BOT_KEY}
+- scrollUntilVisible:
+    element: "Default memory scope"
+    direction: DOWN
+- tapOn: "Default memory scope"
+- tapOn: "Shared with the Space"
+- runFlow: helpers/r01-save.yaml
+- evalScript: ${output.check = http.get(RAKAZO_DEVICE_CONTROL_URL + '/r01/reuse')}
+- assertTrue: ${output.check.ok}
+- runFlow:
+    file: helpers/r01-save-key.yaml
+    env:
+      R01_KEY: ${R01_REPLACEMENT_KEY}
+- evalScript: ${output.check = http.get(RAKAZO_DEVICE_CONTROL_URL + '/r01/replace')}
+- assertTrue: ${output.check.ok}
+- stopApp
+- launchApp
+- runFlow: helpers/r01-open-memory.yaml
+- assertNotVisible: ${R01_REPLACEMENT_KEY}
+- scrollUntilVisible:
+    element: "Default memory scope"
+    direction: DOWN
+- assertVisible: "Shared with the Space"
+- evalScript: ${output.check = http.get(RAKAZO_DEVICE_CONTROL_URL + '/r01/restart')}
+- assertTrue: ${output.check.ok}
+- scrollUntilVisible:
+    element: "Bot memory"
+    direction: UP
+- tapOn: "Bot memory"
+- tapOn: "Off"
+- runFlow: helpers/r01-save.yaml
+- evalScript: ${output.check = http.get(RAKAZO_DEVICE_CONTROL_URL + '/r01/off')}
+- assertTrue: ${output.check.ok}
+- scrollUntilVisible:
+    element: "Bot memory"
+    direction: UP
+- tapOn: "Bot memory"
+- tapOn: "Use Space settings"
+- runFlow: helpers/r01-save.yaml
+- scrollUntilVisible:
+    element: "Space memory provider"
+    direction: UP
+- assertVisible: "Supermemory"
+- evalScript: ${output.check = http.get(RAKAZO_DEVICE_CONTROL_URL + '/r01/restore')}
+- assertTrue: ${output.check.ok}
+- launchApp:
+    clearState: true
+    permissions:
+      notifications: deny
+- runFlow:
+    file: helpers/sign-in.yaml
+    env:
+      RAKAZO_SCREENSHOT_EMAIL: ${R01_FOREIGN_EMAIL}
+- openLink: "rakazo:///bot-settings?botId=${RAKAZO_SCREENSHOT_BOT_ID}"
+- extendedWaitUntil:
+    visible: "(?i).*(not found|unavailable|could not load).*"
+    timeout: 15000
+- assertNotVisible: "Bot memory"
+- assertNotVisible: ${R01_REPLACEMENT_KEY}
+- evalScript: ${output.check = http.get(RAKAZO_DEVICE_CONTROL_URL + '/r01/foreign')}
+- assertTrue: ${output.check.ok}
