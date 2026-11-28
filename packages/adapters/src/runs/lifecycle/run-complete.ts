@@ -375,7 +375,9 @@ async function enqueueHistoryCompaction(ctx: RunContext) {
         COMPACTION_BATCH_SIZE,
       )
     ) {
-      await deps.jobs.enqueue(historyCompactJob(thread.id, run.userId));
+      await deps.jobs.enqueue(
+        historyCompactJob(thread.id, run.userId, ctx.memory.semantic?.connectionIdentity),
+      );
     }
   } catch (error) {
     getLogger().error("history.compact enqueue failed", error);

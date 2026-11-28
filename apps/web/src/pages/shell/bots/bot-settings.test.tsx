@@ -1,5 +1,7 @@
 // @vitest-environment jsdom
 
+import { i18n } from "@lingui/core";
+import { I18nProvider } from "@lingui/react";
 import type { Bot } from "@rakazo/contracts";
 import type { Deferred } from "@rakazo/core/test-async";
 import { deferred, flush } from "@rakazo/core/test-async";
@@ -11,6 +13,19 @@ import type { Root } from "react-dom/client";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+const memoryRpc = vi.hoisted(() => ({
+  botProviderConfig: vi.fn(async () => ({
+    mode: "INHERIT",
+    revision: null,
+    provider: null,
+    settings: {},
+    defaultMemoryScope: "isolated",
+    configured: false,
+  })),
+  providers: vi.fn(async () => []),
+  saveBotProviderConfig: vi.fn(async () => ({ mode: "DISABLED", revision: "fixture-revision" })),
+}));
+
 vi.mock("../../../lib/query/rpc", () => {
   const rpc = {
     // No earlier versions of the computer's files to restore.
@@ -21,6 +36,7 @@ vi.mock("../../../lib/query/rpc", () => {
       list: vi.fn(async () => []),
     },
     me: vi.fn(async () => ({})),
+    memory: memoryRpc,
     // This server receives no email, so the panel offers no address.
     bots: { emailAddress: vi.fn(async () => null), get: vi.fn(async () => bot) },
   };
@@ -38,6 +54,9 @@ vi.mock("@lingui/react/macro", () => {
 });
 vi.mock("@rakazo/ui-web", async (importOriginal) => ({
   OptionSelect: (await importOriginal<typeof UiWeb>()).OptionSelect,
+  Field: ({ children }: { children: ReactNode }) => <div>{children}</div>,
+  FieldLabel: (props: ComponentProps<"span">) => <span>{props.children}</span>,
+  Toggle: ({ children }: { children: ReactNode }) => <button type="button">{children}</button>,
   SectionHeading: ({ variant, ...props }: ComponentProps<"h3"> & { variant?: string }) => (
     <h3 data-variant={variant} {...props} />
   ),
@@ -124,6 +143,9 @@ let root: Root;
 let queryClient: QueryClient;
 
 beforeEach(() => {
+  i18n.load("en", {});
+  i18n.activate("en");
+  memoryRpc.saveBotProviderConfig.mockClear();
   container = document.createElement("div");
   document.body.appendChild(container);
   root = createRoot(container);
@@ -166,18 +188,40 @@ async function renderSettings(onSave: (patch: SavePatch) => Promise<void>, curre
   await act(async () => {
     root.render(
       <QueryClientProvider client={queryClient}>
-        <BotSettings
-          focusModel={1}
-          bot={currentBot}
-          onSave={onSave}
-          onExport={async () => undefined}
-          onClear={() => undefined}
-        />
+        <I18nProvider i18n={i18n}>
+          <BotSettings
+            focusModel={1}
+            bot={currentBot}
+            onSave={onSave}
+            onExport={async () => undefined}
+            onClear={() => undefined}
+          />
+        </I18nProvider>
       </QueryClientProvider>,
     );
   });
   await act(flush);
 }
+
+it("explicitly disables inherited external memory without sending credentials", async () => {
+  await renderSettings(vi.fn(async () => undefined));
+  await vi.waitFor(() =>
+    expect(
+      container.querySelector('[data-testid="bot-memory-provider-settings"]')?.textContent,
+    ).toContain("Disable"),
+  );
+  const button = [...container.querySelectorAll("button")].find(
+    (item) => item.textContent === "Disable",
+  );
+  await act(async () => button?.click());
+  await vi.waitFor(() =>
+    expect(memoryRpc.saveBotProviderConfig).toHaveBeenCalledExactlyOnceWith({
+      botId: bot.id,
+      mode: "DISABLED",
+      revision: null,
+    }),
+  );
+});
 
 describe("BotSettings rarely changed settings", () => {
   const rows = ["-auto-speak", "-daily-check-ins", "-cross-space", "-fleet-management"];

@@ -249,6 +249,7 @@ export async function saveBotMemoryProviderConfig(
       deps.prisma.$transaction(
         async (tx) => {
           await authorize(tx, actor, input.botId);
+          await tx.$queryRaw`SELECT id FROM bots WHERE id = ${input.botId} AND "spaceId" = ${actor.spaceId} FOR NO KEY UPDATE`;
           await requireActivation(deps, tx);
           const current = await tx.botMemoryConnection.findUnique({
             where,

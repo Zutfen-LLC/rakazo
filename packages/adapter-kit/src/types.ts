@@ -1079,7 +1079,7 @@ export interface BackgroundJobPayloads {
   "approval.expire": { runId: string; effectId: string };
   /** The bot's call rang out: mark it missed if nobody answered. */
   "call.expire": { threadId: string; callId: string };
-  "history.compact": { threadId: string; userId?: string };
+  "history.compact": { threadId: string; userId?: string; connectionIdentity?: string };
   /** Retry a failed post-clear purge without relying on deleted thread/run rows. */
   "memory.purge-history": {
     spaceId: string;

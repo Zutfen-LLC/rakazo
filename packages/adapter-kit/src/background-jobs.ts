@@ -40,6 +40,7 @@ const payloadSchemas = {
   "history.compact": z.object({
     threadId: z.string().min(1),
     userId: z.string().min(1).optional(),
+    connectionIdentity: z.string().min(1).optional(),
   }),
   "memory.purge-history": z.object({
     spaceId: z.string().min(1),
@@ -464,10 +465,18 @@ export function teamChatAmbientJob(conversationId: string, availableAt: Date): B
   };
 }
 
-export function historyCompactJob(threadId: string, userId?: string): BackgroundJob {
+export function historyCompactJob(
+  threadId: string,
+  userId?: string,
+  connectionIdentity?: string,
+): BackgroundJob {
   return {
     name: "history.compact",
-    payload: userId ? { threadId, userId } : { threadId },
+    payload: {
+      threadId,
+      ...(userId ? { userId } : {}),
+      ...(connectionIdentity ? { connectionIdentity } : {}),
+    },
     replaceKey: historyCompactJobKey(threadId),
     maxAttempts: HISTORY_COMPACT_MAX_ATTEMPTS,
   };

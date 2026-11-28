@@ -375,6 +375,7 @@ export function createBackgroundJobHandlers(deps: {
         },
         payload.threadId,
         payload.userId,
+        payload.connectionIdentity,
       );
     }),
     "memory.purge-history": asOwner(

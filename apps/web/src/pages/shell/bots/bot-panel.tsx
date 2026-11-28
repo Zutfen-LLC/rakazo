@@ -32,6 +32,7 @@ import { useSpaceQueries } from "../../../lib/query/query";
 import { errorText } from "../../../lib/query/user-error";
 import { ROUTINE_PREVIEW_COUNT, RoutineList } from "../../routines/RoutineList";
 import { AvatarStudioPopover } from "./avatar-studio-popover";
+import { BotMemoryProviderSettings } from "./bot-memory-provider-settings";
 import {
   DescriptionGroup,
   ModelRow,
@@ -743,6 +744,7 @@ export function BotSettings({
                 />
               ) : null}
             </SettingsCard>
+            <BotMemoryProviderSettings botId={bot.id} />
             <InstructionSettings key={bot.id} bot={bot} />
             <ErrorBoundary fallback={<SectionLoadFailed />}>
               <Suspense fallback={null}>

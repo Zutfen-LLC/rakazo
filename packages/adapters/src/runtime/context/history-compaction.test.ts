@@ -12,7 +12,7 @@ import { createLogger, createTestSink, installLogger, wrapJobPayload } from "@ra
 import { describe, expect, it, vi } from "vitest";
 import {
   COMPACTION_BATCH_SIZE,
-  compactHistory,
+  compactHistory as compactHistoryForJob,
   HISTORY_WINDOW_SIZE,
   historyWindowSize,
   MAX_COMPACTED_SUMMARY_CHARS,
@@ -427,6 +427,7 @@ function compactionHarness(
                   sharedScope: true,
                 } as const,
               }),
+              connectionIdentity: memoryConnection,
               recall: vi.fn(),
               save: saveMemory,
               purgeHistory,
@@ -539,7 +540,26 @@ describe("recordHistoryCompactAttemptsExhausted", () => {
   });
 });
 
+const memoryConnection = "matching-connection";
+function compactHistory(
+  deps: Parameters<typeof compactHistoryForJob>[0],
+  threadId: string,
+  requesterId?: string,
+) {
+  return compactHistoryForJob(deps, threadId, requesterId, memoryConnection);
+}
+
 describe("compactHistory", () => {
+  it.each([undefined, "retired-memory-connection"])(
+    "writes the local summary but does not send history from an unbound or stale job (%s)",
+    async (origin) => {
+      const harness = compactionHarness({ deploymentModelKey: "fixture-key" });
+      await compactHistoryForJob(harness.deps, "thread-1", undefined, origin);
+      expect(harness.prisma.thread.updateMany).toHaveBeenCalledOnce();
+      expect(harness.saveMemory).not.toHaveBeenCalled();
+    },
+  );
+
   it("summarizes the next batch, saves it through the provider, and advances the cursor", async () => {
     const harness = compactionHarness({ deploymentModelKey: "openrouter-key" });
 
@@ -732,7 +752,9 @@ describe("compactHistory", () => {
       botId: "bot-1",
     });
     // The rest of the backlog is summarized at the same member's expense.
-    expect(harness.jobs.enqueue).toHaveBeenCalledWith(historyCompactJob("thread-1", "user-2"));
+    expect(harness.jobs.enqueue).toHaveBeenCalledWith(
+      historyCompactJob("thread-1", "user-2", memoryConnection),
+    );
 
     const departed = compactionHarness({
       deploymentModelKey: "deployment-key",
@@ -959,7 +981,9 @@ describe("compactHistory", () => {
 
     await expect(compactHistory(harness.deps, "thread-1")).resolves.toBeUndefined();
 
-    expect(harness.jobs.enqueue).toHaveBeenCalledWith(historyCompactJob("thread-1"));
+    expect(harness.jobs.enqueue).toHaveBeenCalledWith(
+      historyCompactJob("thread-1", undefined, memoryConnection),
+    );
     expect(
       sink.events.some(
         (event) => event.message === "history.compact could not purge stale semantic memory",
@@ -1335,7 +1359,9 @@ describe("compactHistory", () => {
 
     await compactHistory(harness.deps, "thread-1");
 
-    expect(harness.jobs.enqueue).toHaveBeenCalledWith(historyCompactJob("thread-1"));
+    expect(harness.jobs.enqueue).toHaveBeenCalledWith(
+      historyCompactJob("thread-1", undefined, memoryConnection),
+    );
   });
 
   it("does not re-enqueue itself once the backlog no longer warrants compaction", async () => {

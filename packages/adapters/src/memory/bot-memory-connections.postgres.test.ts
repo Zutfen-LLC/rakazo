@@ -19,12 +19,15 @@ describePostgres("per-bot memory resolution against PostgreSQL and HTTP", () => 
       ["Bearer synthetic-memory-space", "Space"],
     ]);
     const received: Array<{ auth: string; path: string }> = [];
+    let echoCredential = false;
     const server = createServer((req, res) => {
       req.resume();
       const auth = keys.get(req.headers.authorization ?? "");
       received.push({ auth: auth ?? "unrecognized", path: req.url ?? "" });
       res.writeHead(auth ? 200 : 401, { "Content-Type": "application/json" });
-      res.end(JSON.stringify({ results: [] }));
+      res.end(
+        JSON.stringify({ results: echoCredential ? [{ memory: req.headers.authorization }] : [] }),
+      );
     });
     await new Promise<void>((resolve, reject) => {
       server.once("error", reject);
@@ -137,18 +140,22 @@ describePostgres("per-bot memory resolution against PostgreSQL and HTTP", () => 
       async function recall(botId: string) {
         const resolved = await resolveConnection(ids.space, botId);
         expect(resolved).not.toBeNull();
-        const output = await resolved!.provider.recall(
-          { query: "fixture", limit: 1, botId, scope: "isolated" },
-          context(botId),
+        const output = await runAsTenant({ spaceId: ids.space, userId: ids.user }, () =>
+          resolved!.provider.recall(
+            { query: "fixture", limit: 1, botId, scope: "isolated" },
+            context(botId),
+          ),
         );
         expect(output).toEqual({ ok: true, value: [] });
       }
       async function save(botId: string) {
         const resolved = await resolveConnection(ids.space, botId);
         expect(resolved).not.toBeNull();
-        const output = await resolved!.provider.save(
-          { content: "synthetic fact", source: { kind: "durable" }, botId, scope: "isolated" },
-          context(botId),
+        const output = await runAsTenant({ spaceId: ids.space, userId: ids.user }, () =>
+          resolved!.provider.save(
+            { content: "synthetic fact", source: { kind: "durable" }, botId, scope: "isolated" },
+            context(botId),
+          ),
         );
         expect(output.ok).toBe(true);
       }
@@ -171,7 +178,22 @@ describePostgres("per-bot memory resolution against PostgreSQL and HTTP", () => 
       resolver = new SpaceMemoryProviderResolver(db.prisma, secrets);
       await recall(ids.b);
       expect(received.at(-1)?.auth).toBe("B");
+      const selected = await resolveConnection(ids.space, ids.b);
+      const echoed = await runAsTenant({ spaceId: ids.space, userId: ids.user }, async () => {
+        echoCredential = true;
+        try {
+          return await selected!.provider.recall(
+            { query: "echo", limit: 1, botId: ids.b, scope: "isolated" },
+            context(ids.b),
+          );
+        } finally {
+          echoCredential = false;
+        }
+      });
+      expect(echoed.ok).toBe(false);
       const beforeRefusals = received.length;
+      const held = await resolveConnection(ids.space, ids.a);
+      expect(held).not.toBeNull();
       const foreignRead = await runAsTenant({ spaceId: ids.otherSpace, userId: ids.user }, () =>
         db.prisma.botMemoryConnection.findMany({ where: { spaceId: ids.space } }),
       );
@@ -184,6 +206,13 @@ describePostgres("per-bot memory resolution against PostgreSQL and HTTP", () => 
         secretId: null,
       });
       await expect(resolveConnection(ids.space, ids.a)).resolves.toBeNull();
+      const stale = await runAsTenant({ spaceId: ids.space, userId: ids.user }, () =>
+        held!.provider.recall(
+          { query: "held", limit: 1, botId: ids.a, scope: "isolated" },
+          context(ids.a),
+        ),
+      );
+      expect(stale.ok).toBe(false);
       await prisma.botMemoryConnection.update({ where, data: { mode: "DISABLED" } });
       await expect(resolveConnection(ids.space, ids.a)).resolves.toBeNull();
       expect(received).toHaveLength(beforeRefusals);

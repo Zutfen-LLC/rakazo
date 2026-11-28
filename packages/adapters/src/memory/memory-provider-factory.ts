@@ -3,7 +3,9 @@ import type { MemoryProviderDescriptor } from "@rakazo/contracts";
 import { settingsFieldProblem, visibleSettingsFields } from "@rakazo/core";
 import type { PrismaClient } from "@rakazo/db";
 import { getLogger } from "@rakazo/logging";
+import { guardBotMemoryProvider } from "./bot-memory-generation.js";
 import type { MemoryProviderDefinition } from "./memory-provider-descriptor.js";
+import { memoryConnectionIdentity } from "./memory-provider-descriptor.js";
 import { knownMemoryProvider, memoryProviders } from "./memory-providers.js";
 
 export { MemoryProviderPrivateEndpointRequiredError } from "../providers/memory/serenity/serenity-memory-provider.js";
@@ -172,7 +174,7 @@ export async function loadMemoryProviderCredentials(
 
 export class SpaceMemoryProviderResolver implements MemoryProviderResolver {
   constructor(
-    private readonly prisma: Pick<PrismaClient, "spaceMemoryConfig"> &
+    private readonly prisma: Pick<PrismaClient, "spaceMemoryConfig" | "$transaction"> &
       Partial<Pick<PrismaClient, "bot" | "botMemoryConnection" | "secret">>,
     private readonly secrets: SecretStore,
   ) {}
@@ -195,14 +197,20 @@ export class SpaceMemoryProviderResolver implements MemoryProviderResolver {
       const secret = await this.prisma.secret?.findUnique({ where: { id: selection.secretId } });
       if (!secret || secret.spaceId !== spaceId || secret.kind !== "bot-memory-provider")
         return null;
-      return this.resolveConfig(spaceId, botId, {
-        id: selection.revision,
-        secretId: selection.secretId,
-        provider: selection.provider,
-        settings: selection.settings,
-        defaultMemoryScope: selection.defaultMemoryScope,
-        secret,
-      });
+      return this.resolveConfig(
+        spaceId,
+        botId,
+        {
+          id: selection.revision,
+          secretId: selection.secretId,
+          provider: selection.provider,
+          settings: selection.settings,
+          defaultMemoryScope: selection.defaultMemoryScope,
+          secret,
+        },
+        selection.revision,
+        "CUSTOM",
+      );
     }
     return this.resolveSpace(spaceId, botId, selection?.revision);
   }
@@ -232,6 +240,7 @@ export class SpaceMemoryProviderResolver implements MemoryProviderResolver {
       secret: { id: string; ciphertext: string };
     },
     overrideRevision?: string,
+    mode: "INHERIT" | "CUSTOM" = "INHERIT",
   ): Promise<ConfiguredMemoryProvider | null> {
     const settings = toStringRecord(config.settings);
     if (
@@ -251,25 +260,48 @@ export class SpaceMemoryProviderResolver implements MemoryProviderResolver {
       config.provider,
       config.secret,
     );
-    return {
-      provider: createMemoryProvider(
-        config.provider,
-        settings,
-        credentials,
-        JSON.stringify(
-          botId
-            ? [
-                spaceId,
-                botId,
-                overrideRevision ?? null,
-                config.id,
-                config.secretId,
-                config.provider,
-                memoryProviderCredentialTarget(config.provider, settings),
-              ]
-            : [config.id, config.secretId, config.provider],
+    const version = JSON.stringify(
+      botId
+        ? [
+            spaceId,
+            botId,
+            overrideRevision ?? null,
+            config.id,
+            config.secretId,
+            config.provider,
+            memoryProviderCredentialTarget(config.provider, settings),
+          ]
+        : [config.id, config.secretId, config.provider],
+    );
+    const provider = createMemoryProvider(config.provider, settings, credentials, version);
+    if (botId && !provider.connectionIdentity) {
+      Object.defineProperty(provider, "connectionIdentity", {
+        value: memoryConnectionIdentity(
+          version,
+          memoryProviderCredentialTarget(config.provider, settings),
         ),
-      ),
+      });
+    }
+    return {
+      provider: botId
+        ? guardBotMemoryProvider(
+            this.prisma,
+            {
+              spaceId,
+              botId,
+              mode,
+              overrideRevision: overrideRevision ?? null,
+              configId: config.id,
+              provider: config.provider,
+              settings,
+              defaultScope: config.defaultMemoryScope,
+              secretId: config.secretId,
+              ciphertext: config.secret.ciphertext,
+            },
+            provider,
+            credentials,
+          )
+        : provider,
       defaultScope: config.defaultMemoryScope === "shared" ? "shared" : "isolated",
     };
   }
