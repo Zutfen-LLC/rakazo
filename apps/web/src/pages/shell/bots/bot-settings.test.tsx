@@ -22,6 +22,7 @@ const memoryRpc = vi.hoisted(() => ({
     defaultMemoryScope: "isolated",
     configured: false,
   })),
+  providerConfig: vi.fn<() => Promise<{ provider: string } | null>>(async () => null),
   providers: vi.fn(async () => []),
   saveBotProviderConfig: vi.fn(async () => ({ mode: "DISABLED", revision: "fixture-revision" })),
 }));
@@ -202,6 +203,22 @@ async function renderSettings(onSave: (patch: SavePatch) => Promise<void>, curre
   });
   await act(flush);
 }
+
+it.each([
+  [{ provider: "supermemory" }, "Supermemory"],
+  [null, "No provider configured"],
+])("shows the effective Space provider in INHERIT (%j)", async (space, label) => {
+  memoryRpc.providerConfig.mockResolvedValueOnce(space);
+  memoryRpc.providers.mockResolvedValueOnce([
+    { id: "supermemory", displayName: "Supermemory" },
+  ] as never);
+  await renderSettings(vi.fn());
+  await vi.waitFor(() => {
+    const status = container.querySelector('[data-testid="bot-memory-inherited-provider"]');
+    expect(status?.textContent ?? "").toContain(label);
+  });
+  expect(memoryRpc.saveBotProviderConfig).not.toHaveBeenCalled();
+});
 
 it("explicitly disables inherited external memory without sending credentials", async () => {
   await renderSettings(vi.fn(async () => undefined));
