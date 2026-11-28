@@ -139,7 +139,7 @@ jobs:
           if grep -E '^[[:space:]]*signingConfig[[:space:]]' apps/mobile/android/app/build.gradle |
             grep -Ev '^[[:space:]]*signingConfig signingConfigs.debug[[:space:]]*$'; then exit 1; fi
 
-      - name: Provision pinned NDKs without accepting licenses
+      - name: Provision pinned NDKs and CMake without accepting licenses
         run: |
           set -euo pipefail
           sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
@@ -152,6 +152,13 @@ jobs:
             test -s "$ndk"
             grep -F "Pkg.Revision = $version" "$ndk"
           done
+          # react-native-worklets requests this Android SDK CMake version by name.
+          cmake="$ANDROID_HOME/cmake/3.22.1/bin/cmake"
+          if [[ ! -x "$cmake" ]]; then
+            "$sdkmanager" --install 'cmake;3.22.1' </dev/null
+          fi
+          test -x "$cmake"
+          "$cmake" --version | grep -Fx 'cmake version 3.22.1'
 
       - name: Run notification native unit tests
         working-directory: apps/mobile/android
