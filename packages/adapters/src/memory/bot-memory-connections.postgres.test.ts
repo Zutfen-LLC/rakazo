@@ -8,6 +8,7 @@ import {
   purgeClearedConversationMemory,
   retryConversationMemoryPurge,
 } from "./conversation-memory-cleanup.js";
+import { recoverRetiredHistoryJobs } from "./memory-history-origin.js";
 import { SpaceMemoryProviderResolver } from "./memory-provider-factory.js";
 import { expireRetiredBotMemoryCredentials } from "./retired-memory-credentials.js";
 
@@ -642,5 +643,36 @@ describePostgres("per-bot memory resolution against PostgreSQL and HTTP", () => 
           where: { botId: ids.b, secretId: { not: null } },
         }),
       ).toBe(1);
+    }));
+
+  it("restores a missing backup for a pending origin once without widening its payload", () =>
+    withProviderFixture(async ({ ids, db, prisma, received, save }) => {
+      const thread = await prisma.thread.create({
+        data: { spaceId: ids.space, userId: ids.user, botId: ids.a },
+      });
+      await save(ids.a, { threadId: thread.id, generation: 0 });
+      await prisma.thread.delete({ where: { id: thread.id } });
+      const origin = await prisma.memoryHistoryWrite.findFirstOrThrow({
+        where: { threadId: thread.id },
+      });
+      const key = `memory.remove-retired-history:${origin.id}`;
+      await prisma.$queryRaw`SELECT key FROM graphile_worker.remove_job(${key})`;
+      const read = () => prisma.$queryRaw<
+        Array<{ task_identifier: string; payload: unknown; attempts: number }>
+      >`
+        SELECT t.identifier AS task_identifier, j.payload, j.attempts FROM graphile_worker._private_jobs j
+        JOIN graphile_worker._private_tasks t ON t.id = j.task_id WHERE j.key = ${key}
+      `;
+      expect(await read()).toEqual([]);
+      await recoverRetiredHistoryJobs(db.prisma);
+      await recoverRetiredHistoryJobs(db.prisma);
+      expect(await read()).toEqual([
+        {
+          task_identifier: "memory.remove-retired-history",
+          payload: { originId: origin.id },
+          attempts: 0,
+        },
+      ]);
+      expect(received.map(({ method }) => method)).toEqual(["POST"]);
     }));
 });
