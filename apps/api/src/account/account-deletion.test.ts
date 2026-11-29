@@ -126,11 +126,11 @@ describe("deleteOrganization lease", () => {
     vi.mocked(destroyBot).mockImplementationOnce(async (teardown, bot, _context, options) => {
       expect(teardown.memoryProviders).toBe(memoryProviders);
       expect(options.deleteMemories).toBe(true);
-      await teardown.memoryProviders!.resolve(bot.spaceId);
+      await teardown.memoryProviders!.resolve(bot.spaceId, bot.id);
       return { removedGroupIds: [] };
     });
     vi.mocked(deleteClaimedSpace).mockImplementation(async () => {
-      expect(resolve).toHaveBeenCalledWith("space-1");
+      expect(resolve).toHaveBeenCalledWith("space-1", "bot-1");
       configured = false;
       spacesLeft = 0;
       return { artifactKeys: [], pageShareSecrets: [] };

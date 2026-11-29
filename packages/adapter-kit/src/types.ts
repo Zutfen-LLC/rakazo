@@ -22,6 +22,8 @@ export interface AdapterContext {
   userId: string;
   botId?: string;
   runId?: string;
+  /** Server-owned thread for a history summary write. */
+  threadId?: string;
   /** Opaque fence for releasing a graphical screen without tearing down its replacement. */
   screenLeaseId?: string;
   /** Retain a completed run's screen for reuse by this bot. */
@@ -508,6 +510,8 @@ export interface SemanticMemoryCapabilities {
   recallOnRequestOnly?: true;
   /** purgeHistory removes what was learned in a chat by thread, so clearing any chat calls it. */
   purgesByThread?: true;
+  /** Saves compaction summaries to an exact bot/generation namespace. */
+  storesHistorySummaries?: true;
 }
 
 export interface SemanticMemoryResult {
@@ -1079,8 +1083,9 @@ export interface BackgroundJobPayloads {
   "approval.expire": { runId: string; effectId: string };
   /** The bot's call rang out: mark it missed if nobody answered. */
   "call.expire": { threadId: string; callId: string };
-  "history.compact": { threadId: string; userId?: string };
+  "history.compact": { threadId: string; userId?: string; connectionIdentity?: string };
   /** Retry a failed post-clear purge without relying on deleted thread/run rows. */
+  "memory.remove-retired-history": { originId: string };
   "memory.purge-history": {
     spaceId: string;
     userId: string;
@@ -1096,10 +1101,18 @@ export interface BackgroundJobPayloads {
    * settled, or just retry the purge when no token is needed. Purge the captured generation if
    * the chat was cleared. `checks` bounds the window. Captured source identifiers survive group
    * deletion; connectionIdentity prevents a replacement from handling the old operation.
+   * `memoryScope`: the effective scope the run itself retained under — a ceiling on the
+   * delayed write, not a grant. The write goes to the shared bank only while both this
+   * captured scope and the currently effective scope (Space default or bot's own) are
+   * shared; a later widening of either cannot widen the turn, and a later restriction
+   * revokes the shared authority before dispatch. A job without it never writes beyond
+   * the bot's own bank.
    */
   "memory.retain-turn": {
     runId: string;
+    connectionIdentity?: string;
     messageIds?: string[];
+    memoryScope?: "isolated" | "shared";
     pending?: {
       token?: string;
       /** Submission may have started but its response was not durably handed off. */

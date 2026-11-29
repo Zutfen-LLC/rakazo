@@ -116,6 +116,7 @@ export { purgeClearedConversationMemory } from "./memory/conversation-memory-cle
 export { readAgentMemory } from "./memory/memory-context.js";
 export { AGENT_MEMORY_MAX_BYTES, buildAgentMemoryPrompt } from "./memory/memory-context.prompt.js";
 export { latestEndedDate } from "./memory/memory-expiry.js";
+export { recoverRetiredHistoryJobs } from "./memory/memory-history-origin.js";
 export * from "./memory/memory-provider-factory.js";
 export * from "./messaging/bot-messages.js";
 export * from "./messaging/chat-sdk-surface.js";

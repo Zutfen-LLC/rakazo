@@ -1143,6 +1143,9 @@ model Bot {
   emailAddress      BotEmailAddress?
   emailMessages     BotEmailMessage[]
 
+  memoryConnection  BotMemoryConnection?
+
+  @@unique([id, spaceId])
   @@unique([spaceId, spawnKey])
   @@index([spaceId, userId, archivedAt, pinned, updatedAt])
   @@index([sectionId])
@@ -2401,6 +2404,58 @@ model SpaceMemoryConfig {
   @@map("space_memory_configs")
 }
 
+model BotMemoryConnection {
+  botId              String
+  spaceId            String
+  bot                Bot      @relation(fields: [botId, spaceId], references: [id, spaceId], onDelete: Cascade)
+  mode               String   @default("INHERIT")
+  revision           String
+  defaultMemoryScope String   @default("isolated")
+  provider           String?
+  settings           Json?
+  secretId           String?  @unique
+  secret             Secret?  @relation(fields: [secretId], references: [id], onDelete: SetNull)
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @updatedAt
+
+  @@id([botId, spaceId])
+  @@map("bot_memory_connections")
+}
+
+/// Historical external write intent, not related to mutable source rows or secrets.
+model MemoryHistoryWrite {
+  id           String   @id
+  spaceId      String
+  userId       String
+  botId        String
+  threadId     String
+  generation   Int
+  provider     String
+  settings     Json
+  secretId     String
+  secretKind   String
+  secretVersion String
+  writeState   String   @default("unconfirmed")
+  pendingReceipt String?
+  cleanupState String   @default("live")
+  createdAt    DateTime @default(now())
+
+  @@index([spaceId, threadId, botId, generation], map: "memory_history_writes_target")
+  @@map("memory_history_writes")
+}
+
+/// A previously queued deletion whose destination could not be established.
+model LegacyMemoryHistoryCleanup {
+  spaceId    String
+  botId      String
+  threadId   String
+  generation Int
+  createdAt  DateTime @default(now())
+
+  @@id([spaceId, botId, threadId, generation])
+  @@map("legacy_memory_history_cleanup")
+}
+
 model Secret {
   id                String             @id @default(cuid())
   /// Null only for an organization's secret.
@@ -2413,9 +2468,12 @@ model Secret {
   space             Space?             @relation(fields: [spaceId], references: [id], onDelete: Cascade)
   kind              String
   ciphertext        String
+  /// A deleted bot's credential can authorize only exact historical cleanup until this time.
+  memoryCleanupUntil DateTime?
   createdAt         DateTime           @default(now())
   mcpServers        McpServer[]
   spaceMemoryConfig SpaceMemoryConfig?
+  botMemoryConnection BotMemoryConnection?
   agentSecret       AgentSecret?
   pageShare         Page?
 

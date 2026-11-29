@@ -157,7 +157,10 @@ describe("learning a finished turn", () => {
     const { ctx, enqueue } = await context({ trigger: "user" });
     await completeRun(ctx);
     expect(enqueue).toHaveBeenCalledWith(
-      expect.objectContaining({ name: "memory.retain-turn", payload: { runId: "run-1" } }),
+      expect.objectContaining({
+        name: "memory.retain-turn",
+        payload: { runId: "run-1", memoryScope: "isolated" },
+      }),
     );
   });
 
@@ -165,7 +168,9 @@ describe("learning a finished turn", () => {
     const { ctx, enqueue } = await context({ trigger: "user", steeredIds: ["steer-1"] });
     await completeRun(ctx);
     expect(enqueue).toHaveBeenCalledWith(
-      expect.objectContaining({ payload: { runId: "run-1", messageIds: ["steer-1"] } }),
+      expect.objectContaining({
+        payload: { runId: "run-1", messageIds: ["steer-1"], memoryScope: "isolated" },
+      }),
     );
   });
 
@@ -173,6 +178,8 @@ describe("learning a finished turn", () => {
     const { ctx, enqueue } = await context({ trigger: "user" });
     ctx.state.tainted = true;
     await completeRun(ctx);
-    expect(enqueue).toHaveBeenCalledWith(expect.objectContaining({ payload: { runId: "run-1" } }));
+    expect(enqueue).toHaveBeenCalledWith(
+      expect.objectContaining({ payload: { runId: "run-1", memoryScope: "isolated" } }),
+    );
   });
 });

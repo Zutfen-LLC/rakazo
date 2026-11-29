@@ -3,6 +3,35 @@ import { PostgreSqlContainer } from "@testcontainers/postgresql";
 
 const ATTEMPTS = 4;
 
+export async function provisionBotMemoryActivationDatabase(ownerUrl: string) {
+  const fixture = new URL(ownerUrl);
+  if (fixture.hostname !== "localhost" && fixture.hostname !== "127.0.0.1") {
+    throw new Error("Bot memory activation requires a disposable loopback PostgreSQL server");
+  }
+  fixture.hostname = "127.0.0.1";
+  fixture.pathname = "/r01_activation_fixture";
+  const adminUrl = new URL(ownerUrl);
+  adminUrl.pathname = "/postgres";
+  const { createPool } = await import("@rakazo/db");
+  const admin = createPool(adminUrl.href);
+  try {
+    await admin.query("CREATE DATABASE r01_activation_fixture");
+  } catch (error) {
+    await admin.end();
+    throw error;
+  }
+  return {
+    url: fixture.href,
+    async stop() {
+      try {
+        await admin.query("DROP DATABASE r01_activation_fixture WITH (FORCE)");
+      } finally {
+        await admin.end();
+      }
+    },
+  };
+}
+
 export type DisposablePostgres = {
   getConnectionUri: () => string;
   stop: () => Promise<unknown>;

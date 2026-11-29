@@ -13,6 +13,7 @@ import {
   toStringRecord,
 } from "@rakazo/adapters";
 import type { Actor } from "@rakazo/contracts";
+import { ClientError } from "@rakazo/core";
 import type { PrismaClient } from "@rakazo/db";
 import { findSpaceMemoryConfig, Prisma, requireSpaceOwner, withTransactionRetry } from "@rakazo/db";
 import { getLogger } from "@rakazo/logging";
@@ -95,9 +96,7 @@ export async function updateMemoryProviderConfig(
       // not block an owner who typed a replacement. With nothing typed, the failure is surfaced
       // instead of looking like a missing key.
       if (Object.keys(entered).length === 0) throw stored;
-      getLogger().warn("Stored memory provider credentials could not be read", {
-        "error.message": stored instanceof Error ? stored.message : String(stored),
-      });
+      getLogger().warn("Stored memory provider credentials could not be read");
       credentials = entered;
     }
   }
@@ -163,11 +162,17 @@ async function saveMemoryProviderConnection(
     ) {
       throw new ORPCError("FORBIDDEN");
     }
-    prepared = await prepare({
-      ...input,
-      settings: classifiedSettings,
-      allowPrivateEndpoint: deps.env?.mcpAllowPrivateEndpoint === true,
-    });
+    try {
+      prepared = await prepare({
+        ...input,
+        settings: classifiedSettings,
+        allowPrivateEndpoint: deps.env?.mcpAllowPrivateEndpoint === true,
+      });
+    } catch (error) {
+      if (error instanceof MemoryProviderPrivateEndpointRequiredError) throw error;
+      // A remote response can quote submitted credentials in arbitrary encodings.
+      throw new ClientError("BAD_REQUEST", "Memory provider connection failed");
+    }
     // Defense in depth if prepare reclassified further.
     if (
       memoryProviderRequiresPrivateEndpoint(prepared.provider, prepared.settings) &&
@@ -176,12 +181,16 @@ async function saveMemoryProviderConnection(
       throw new ORPCError("FORBIDDEN");
     }
   } catch (error) {
-    if (error instanceof ORPCError) throw error;
+    if (error instanceof ORPCError || error instanceof ClientError) throw error;
     if (error instanceof MemoryProviderPrivateEndpointRequiredError) {
       throw new ORPCError("FORBIDDEN");
     }
+    const message = error instanceof Error ? error.message : "Memory provider connection failed";
+    const containsCredential = Object.values(input.credentials).some(
+      (credential) => credential.length > 0 && message.includes(credential),
+    );
     throw new ORPCError("BAD_REQUEST", {
-      message: error instanceof Error ? error.message : "Memory provider connection failed",
+      message: containsCredential ? "Memory provider connection failed" : message,
     });
   }
   const keptSecretId =

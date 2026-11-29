@@ -116,7 +116,9 @@ describe("history compaction with real Pi", () => {
         historyCompactionRetryAfterSeq: null,
       },
     });
-    expect(memoryProviders.resolve).toHaveBeenCalledOnce();
+    // No originating provider identity was supplied to compactHistory, so external memory
+    // resolution is intentionally skipped even after the local retry succeeds.
+    expect(memoryProviders.resolve).not.toHaveBeenCalled();
     expect(jobs.enqueue).not.toHaveBeenCalled();
     expect(createMany).toHaveBeenCalledTimes(2);
     expect(createMany.mock.calls[1]?.[0]).toMatchObject({

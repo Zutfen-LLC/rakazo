@@ -40,7 +40,9 @@ const payloadSchemas = {
   "history.compact": z.object({
     threadId: z.string().min(1),
     userId: z.string().min(1).optional(),
+    connectionIdentity: z.string().min(1).optional(),
   }),
+  "memory.remove-retired-history": z.object({ originId: z.uuid() }),
   "memory.purge-history": z.object({
     spaceId: z.string().min(1),
     userId: z.string().min(1),
@@ -52,6 +54,8 @@ const payloadSchemas = {
   "memory.retain-turn": z.object({
     runId: z.string().min(1),
     messageIds: z.array(z.string().min(1)).optional(),
+    connectionIdentity: z.string().min(1).optional(),
+    memoryScope: z.enum(["isolated", "shared"]).optional(),
     pending: z
       .object({
         token: z.string().min(1).optional(),
@@ -463,10 +467,18 @@ export function teamChatAmbientJob(conversationId: string, availableAt: Date): B
   };
 }
 
-export function historyCompactJob(threadId: string, userId?: string): BackgroundJob {
+export function historyCompactJob(
+  threadId: string,
+  userId?: string,
+  connectionIdentity?: string,
+): BackgroundJob {
   return {
     name: "history.compact",
-    payload: userId ? { threadId, userId } : { threadId },
+    payload: {
+      threadId,
+      ...(userId ? { userId } : {}),
+      ...(connectionIdentity ? { connectionIdentity } : {}),
+    },
     replaceKey: historyCompactJobKey(threadId),
     maxAttempts: HISTORY_COMPACT_MAX_ATTEMPTS,
   };
@@ -550,6 +562,9 @@ export function memoryRetainTurnJob(
   messageIds: string[] = [],
   options: {
     pending?: BackgroundJobPayloads["memory.retain-turn"]["pending"];
+    connectionIdentity?: string;
+    /** The scope the run retained under; a queued job never widens past it. */
+    memoryScope?: "isolated" | "shared";
     availableAt?: Date;
   } = {},
 ): BackgroundJob {
@@ -558,6 +573,8 @@ export function memoryRetainTurnJob(
     payload: {
       runId,
       ...(messageIds.length ? { messageIds } : {}),
+      ...(options.connectionIdentity ? { connectionIdentity: options.connectionIdentity } : {}),
+      ...(options.memoryScope ? { memoryScope: options.memoryScope } : {}),
       ...(options.pending ? { pending: options.pending } : {}),
     },
     // A slow recovery check must not overwrite a subsequently confirmed operation token.

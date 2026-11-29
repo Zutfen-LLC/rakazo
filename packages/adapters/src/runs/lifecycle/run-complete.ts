@@ -107,7 +107,14 @@ export async function enqueueConversationRetention(
 ) {
   if (!messageIds) return;
   await ctx.deps.jobs
-    .enqueue(memoryRetainTurnJob(ctx.runId, messageIds))
+    .enqueue(
+      memoryRetainTurnJob(ctx.runId, messageIds, {
+        connectionIdentity: ctx.memory.semantic?.connectionIdentity,
+        // The delayed job writes with the scope the run itself retained under, never one a
+        // later Space default or bot scope change grants it.
+        memoryScope: ctx.memory.scope ?? undefined,
+      }),
+    )
     .catch((error) => getLogger().error("memory.retain-turn enqueue failed", error));
 }
 
@@ -371,7 +378,9 @@ async function enqueueHistoryCompaction(ctx: RunContext) {
         COMPACTION_BATCH_SIZE,
       )
     ) {
-      await deps.jobs.enqueue(historyCompactJob(thread.id, run.userId));
+      await deps.jobs.enqueue(
+        historyCompactJob(thread.id, run.userId, ctx.memory.semantic?.connectionIdentity),
+      );
     }
   } catch (error) {
     getLogger().error("history.compact enqueue failed", error);

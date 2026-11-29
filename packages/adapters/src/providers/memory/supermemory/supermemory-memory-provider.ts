@@ -184,6 +184,7 @@ export class SupermemoryMemoryProvider implements SemanticMemoryProvider {
         recall: true,
         save: true,
         purgeHistory: true,
+        storesHistorySummaries: true,
         sharedScope: true,
       } as const,
     };

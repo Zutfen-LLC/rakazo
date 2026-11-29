@@ -242,7 +242,8 @@ export async function deleteSupermemoryContainer(
       },
     );
     try {
-      if (response.ok || response.status === 404) return { ok: true };
+      if (response.status === 200 || response.status === 204 || response.status === 404)
+        return { ok: true };
       if (response.status === 403) return { ok: false, error: SUPERMEMORY_DELETE_FORBIDDEN_ERROR };
       return { ok: false, error: `Supermemory container delete failed: ${response.status}` };
     } finally {

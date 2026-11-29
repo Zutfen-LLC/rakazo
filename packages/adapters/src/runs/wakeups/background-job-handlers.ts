@@ -78,13 +78,18 @@ function asOwner<Key, P extends Key>(
     payload: P,
     execution: BackgroundJobExecution | undefined,
     tenant: Tenant,
+    attempt?: BackgroundJobAttempt,
   ) => Promise<void>,
-): (payload: P, execution?: BackgroundJobExecution) => Promise<void> {
-  return async (payload, execution) => {
+): (
+  payload: P,
+  execution?: BackgroundJobExecution,
+  attempt?: BackgroundJobAttempt,
+) => Promise<void> {
+  return async (payload, execution, attempt) => {
     const tenant = await runAsSystem("find the tenant a background job acts for", () =>
       owner(payload),
     );
-    if (tenant) await runAsTenant(tenant, () => handler(payload, execution, tenant));
+    if (tenant) await runAsTenant(tenant, () => handler(payload, execution, tenant, attempt));
   };
 }
 
@@ -375,8 +380,39 @@ export function createBackgroundJobHandlers(deps: {
         },
         payload.threadId,
         payload.userId,
+        payload.connectionIdentity,
       );
     }),
+    "memory.remove-retired-history": asOwner(
+      async (payload: BackgroundJobPayloads["memory.remove-retired-history"]) =>
+        deps.prisma.memoryHistoryWrite.findUnique({
+          where: { id: payload.originId },
+          select: OWNER,
+        }),
+      async ({ originId }, _execution, tenant, attempt) => {
+        const operationId = "memory.remove-retired-history";
+        const outcome = await deps.memoryProviders.removeRetiredHistory?.(
+          {
+            ...tenant,
+            operationId,
+            traceId: operationId,
+            signal: new AbortController().signal,
+          },
+          { kind: "origin", originId },
+        );
+        if (!outcome || outcome === "retry") {
+          if (attempt && attempt.number >= attempt.max) {
+            await deps.prisma.memoryHistoryWrite.updateMany({
+              where: { id: originId, spaceId: tenant.spaceId, cleanupState: "pending" },
+              data: { cleanupState: "retry_exhausted" },
+            });
+          }
+          throw new Error("Semantic history removal was not confirmed");
+        }
+        if (outcome !== "removed")
+          getLogger().warn("Retired semantic history was not confirmed removed", { outcome });
+      },
+    ),
     "memory.purge-history": asOwner(
       async (payload: BackgroundJobPayloads["memory.purge-history"]) => payload,
       async (payload) => retryConversationMemoryPurge(deps, payload),
@@ -396,7 +432,9 @@ export function createBackgroundJobHandlers(deps: {
           const { pending } = await retainRunConversation(
             memory,
             payload.runId,
-            payload.messageIds,
+            payload.messageIds ?? [],
+            payload.connectionIdentity,
+            payload.memoryScope,
           );
           if (!pending) return;
           next = { ...pending, checks: 0 };

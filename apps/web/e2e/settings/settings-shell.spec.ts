@@ -3,10 +3,39 @@ import {
   captureScreenshot,
   chooseOption,
   completeOnboarding,
+  createNamedBot,
+  openBotSettings,
   openUserSettings,
   rpc,
   signup,
 } from "../helpers/helpers";
+
+test("bot memory settings show descriptor fields and let owners discard edits", async ({
+  page,
+}, testInfo) => {
+  await signup(page, `bot-memory-${Date.now()}@rakazo.test`, "password12", "Bot memory settings");
+  await completeOnboarding(page);
+  const botId = await createNamedBot(page, "Memory fixture");
+  await openBotSettings(page);
+  const memory = page.getByTestId("bot-memory-provider-settings");
+  await expect(memory.getByRole("heading", { name: "Bot memory provider" })).toBeVisible();
+  await chooseOption(memory.getByLabel("Memory provider"), "Honcho");
+  const key = memory.getByLabel("API key", { exact: true });
+  await expect(key).toBeVisible();
+  await expect(key).toHaveValue("");
+  await captureScreenshot(page, testInfo, "bot-memory-provider-desktop");
+  await page.setViewportSize({ width: 390, height: 740 });
+  await expect(key).toBeVisible();
+  await captureScreenshot(page, testInfo, "bot-memory-provider-narrow");
+  await key.fill("fixture-not-a-real-credential");
+  await memory.getByRole("button", { name: "Cancel", exact: true }).click();
+  await expect(key).toHaveCount(0);
+  await chooseOption(memory.getByLabel("Memory provider"), "Honcho");
+  await expect(key).toHaveValue("");
+  await memory.getByRole("button", { name: "Cancel", exact: true }).click();
+  const config = await rpc<{ mode: string }>(page, "memory/botProviderConfig", { botId });
+  expect(config.mode).toBe("INHERIT");
+});
 
 test("changing language updates settings overflow without resizing", async ({ page }, testInfo) => {
   const stamp = Date.now();
@@ -178,7 +207,7 @@ test("settings shell is two-pane and deep-links Models Memory Voice Usage", asyn
   await expect(settings).toHaveAttribute("data-settings-section", "memory");
   await expect(settings.getByTestId("memory-settings")).toBeVisible();
   const memory = settings.getByTestId("memory-settings");
-  await memory.getByRole("button", { name: "Connect memory provider", exact: true }).click();
+  await memory.getByRole("button", { name: "Connect", exact: true }).click();
   await expect(memory.getByLabel("Provider")).toBeVisible();
   await chooseOption(memory.getByLabel("Provider"), "Serenity");
   await expect(memory.getByLabel("MCP endpoint")).toBeVisible();
@@ -212,7 +241,7 @@ test("Honcho memory settings empty and filled", async ({ page }, testInfo) => {
   const memory = settings.getByTestId("memory-settings");
   await expect(memory.getByLabel("Provider")).toHaveCount(0);
   await captureScreenshot(page, testInfo, "memory-default");
-  await memory.getByRole("button", { name: "Connect memory provider", exact: true }).click();
+  await memory.getByRole("button", { name: "Connect", exact: true }).click();
   await chooseOption(memory.getByLabel("Provider"), "Honcho");
   await expect(memory.getByLabel("API key", { exact: true })).toBeVisible();
   await expect(memory.getByLabel("Workspace", { exact: true })).not.toBeVisible();

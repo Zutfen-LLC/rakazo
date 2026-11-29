@@ -1,0 +1,10 @@
+appId: com.rakazo.app
+---
+- scrollUntilVisible:
+    element: "Instance API key"
+    direction: UP
+- tapOn: "Instance API key"
+- eraseText: 50
+- inputText: ${R01_KEY}
+- hideKeyboard
+- runFlow: r01-save.yaml

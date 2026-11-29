@@ -8,7 +8,7 @@ import type { runAsSystem as RunAsSystem } from "@rakazo/db";
 import { createModelConnectionFixtureFetch } from "../model-connection-fixture.js";
 import { pinLocalSecretStore } from "../pin-secret-store.js";
 import { PluginMarketplaceFixture } from "../plugin-marketplace-fixture.js";
-import { startPostgres } from "./postgres.js";
+import { provisionBotMemoryActivationDatabase, startPostgres } from "./postgres.js";
 import { runProcess } from "./process.js";
 
 loadRootEnv();
@@ -148,19 +148,31 @@ async function main() {
       // --spec=<part of a path> runs only the matching suites.
       const selected = e2eSpec ? suites.filter((suite) => suite.includes(e2eSpec)) : suites;
       if (!selected.length) throw new Error(`No integration suite matches ${e2eSpec}`);
-      // Files run in parallel, each on its own copy of the migrated database (pin-test-env.ts).
-      await runProcess(
-        "pnpm",
-        ["exec", "vitest", "run", ...(shard ? ["--shard", shard] : []), ...selected],
-        {
-          ...process.env,
-          COPY_TEST_DATABASE: "1",
-          OPENROUTER_API_KEY: "",
-          MODEL_API_KEY: "",
-          // A developer .env may say development, which changes defaults such as encryption.
-          NODE_ENV: "test",
-        },
-      );
+      // The cutover drill changes database-level settings and login roles. Give it a separate
+      // owner-controlled database instead of mutating the shared integration template.
+      const activation = selected.includes(
+        "apps/api/src/integrations/bot-memory-activation.postgres.test.ts",
+      )
+        ? await provisionBotMemoryActivationDatabase(migrationUrl)
+        : undefined;
+      try {
+        // Files run in parallel, each on its own copy of the migrated database (pin-test-env.ts).
+        await runProcess(
+          "pnpm",
+          ["exec", "vitest", "run", ...(shard ? ["--shard", shard] : []), ...selected],
+          {
+            ...process.env,
+            R01_ACTIVATION_DISPOSABLE_DATABASE_URL: activation?.url ?? "",
+            COPY_TEST_DATABASE: "1",
+            OPENROUTER_API_KEY: "",
+            MODEL_API_KEY: "",
+            // A developer .env may say development, which changes defaults such as encryption.
+            NODE_ENV: "test",
+          },
+        );
+      } finally {
+        await activation?.stop();
+      }
       await writeSummary(reportDir, {
         ok: true,
         mode,

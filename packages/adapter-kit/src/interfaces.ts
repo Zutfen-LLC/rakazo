@@ -437,6 +437,7 @@ export interface SemanticMemoryProvider {
   retainedConversationSettled?(
     pending: string,
     context: AdapterContext,
+    options?: { requireTerminalReceipt: true },
   ): Promise<SemanticMemoryResponse<{ settled: boolean }>>;
   /** Optional: answer a question by reasoning over the bot's memory. */
   reflect?(

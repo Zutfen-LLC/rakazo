@@ -354,6 +354,7 @@ async function operationDone(
   bank: string,
   operationId: string,
   signal: AbortSignal,
+  requireTerminalReceipt: boolean,
 ): Promise<boolean> {
   const status = await hindsightOperationStatus(connection, bank, operationId, signal);
   if (!status.ok) {
@@ -365,6 +366,7 @@ async function operationDone(
     return false;
   }
   if (status.value === "completed") return true;
+  if (status.value === "not_found" && requireTerminalReceipt) return false;
   if (status.value === "failed" || status.value === "cancelled" || status.value === "not_found") {
     getLogger().warn("Hindsight did not store a conversation turn", {
       bank,
@@ -377,7 +379,6 @@ async function operationDone(
     getLogger().warn("Hindsight reported an unknown operation status", {
       bank,
       operationId,
-      status: status.value,
     });
   }
   return false;
@@ -658,6 +659,7 @@ export class HindsightMemoryProvider implements SemanticMemoryProvider {
   async retainedConversationSettled(
     pending: string,
     context: AdapterContext,
+    options?: { requireTerminalReceipt: true },
   ): Promise<SemanticMemoryResponse<{ settled: boolean }>> {
     const operations = parsePendingOperations(pending, context.spaceId);
     if (!operations) return { ok: false, error: "Hindsight got an invalid pending turn." };
@@ -669,7 +671,13 @@ export class HindsightMemoryProvider implements SemanticMemoryProvider {
     if (!connection.ok) return connection;
     const settled = await Promise.all(
       operations.map(({ bank, operationId }) =>
-        operationDone(connection.value, bank, operationId, signal),
+        operationDone(
+          connection.value,
+          bank,
+          operationId,
+          signal,
+          options?.requireTerminalReceipt === true,
+        ),
       ),
     );
     return { ok: true, value: { settled: settled.every(Boolean) } };

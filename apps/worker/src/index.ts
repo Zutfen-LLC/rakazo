@@ -47,6 +47,7 @@ import {
   RunJobPublisher,
   RunStarter,
   RunWorkerHost,
+  recoverRetiredHistoryJobs,
   resolvePiSessionRoot,
   resolveSandboxProvider,
   runRuntimeEnvFromProcess,
@@ -294,6 +295,9 @@ async function main() {
           ),
       reconcileHomeStorage: homeStorageSweeper(home),
       reconcileDeadJobs: inMemoryJobs ? undefined : createDeadJobPruner(pool),
+      reconcileRetiredMemoryJobs: inMemoryJobs
+        ? undefined
+        : () => recoverRetiredHistoryJobs(prisma),
     },
     { messagingDelivery, teamChat },
   );

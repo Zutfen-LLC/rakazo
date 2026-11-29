@@ -1,0 +1,10 @@
+appId: com.rakazo.app
+---
+- openLink: "rakazo:///bot-settings?botId=${RAKAZO_SCREENSHOT_BOT_ID}"
+- scrollUntilVisible:
+    element: "Advanced"
+    direction: DOWN
+- tapOn: "Advanced"
+- scrollUntilVisible:
+    element: "Bot memory"
+    direction: DOWN

@@ -217,6 +217,7 @@ export async function compactHistory(
   deps: CompactHistoryDeps,
   threadId: string,
   requesterId?: string,
+  originatingIdentity?: string,
 ): Promise<void> {
   const thread = await deps.prisma.thread.findUniqueOrThrow({ where: { id: threadId } });
   if (!thread.botId) return;
@@ -512,13 +513,18 @@ export async function compactHistory(
   // Local compaction is first-party behavior and must not depend on an optional external store.
   // Saving only after the compare-and-set also prevents losing workers from creating duplicates.
   let semanticMemory: ConfiguredMemoryProvider | null = null;
-  try {
-    semanticMemory = await deps.memoryProviders.resolve(thread.spaceId);
-  } catch (error) {
-    getLogger().error("Failed to load semantic memory provider for history compaction", error);
+  if (originatingIdentity) {
+    try {
+      const configured = await deps.memoryProviders.resolve(thread.spaceId, thread.botId);
+      if (configured?.provider.connectionIdentity === originatingIdentity)
+        semanticMemory = configured;
+    } catch {
+      getLogger().error("Failed to load semantic memory provider for history compaction");
+    }
   }
   let externalSaveAttempted = false;
   const memoryContext = {
+    threadId,
     operationId: `history-compact:${threadId}`,
     traceId: `history-compact:${threadId}`,
     spaceId: thread.spaceId,
@@ -588,6 +594,6 @@ export async function compactHistory(
       COMPACTION_BATCH_SIZE,
     )
   ) {
-    await deps.jobs.enqueue(historyCompactJob(threadId, requesterId));
+    await deps.jobs.enqueue(historyCompactJob(threadId, requesterId, originatingIdentity));
   }
 }

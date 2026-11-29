@@ -41,26 +41,23 @@ vi.mock("../../computers/screens/computer-control.js", async (importOriginal) =>
 const owner = { spaceId: "space-1", userId: "user-1" };
 const owned = () => ({ findUnique: vi.fn(async () => owner) });
 
-it("runs post-clear memory purge as its captured tenant after source rows are deleted", async () => {
-  const purgeHistory = vi.fn(async () => {
+it("runs an origin retry as the tenant bound to its immutable record", async () => {
+  const removeRetiredHistory = vi.fn(async () => {
     expect(currentDbContext()).toEqual({ kind: "tenant", ...owner });
-    return { ok: true };
+    return "removed";
   });
+  const findUnique = vi.fn(async () => owner);
   const handlers = createBackgroundJobHandlers({
-    memoryProviders: {
-      resolve: vi.fn(async () => ({
-        provider: { connectionIdentity: "connection-1", purgeHistory },
-      })),
-    },
+    prisma: { memoryHistoryWrite: { findUnique } },
+    memoryProviders: { removeRetiredHistory },
   } as unknown as Parameters<typeof createBackgroundJobHandlers>[0]);
-  await handlers["memory.purge-history"]({
-    ...owner,
-    botId: "bot-1",
-    threadId: "deleted-thread",
-    generations: [2, 3],
-    connectionIdentity: "connection-1",
+  const originId = "f17f4ef0-8357-4759-a165-8b3db042ce9a";
+  await handlers["memory.remove-retired-history"]({ originId });
+  expect(findUnique).toHaveBeenCalledExactlyOnceWith({
+    where: { id: originId },
+    select: { spaceId: true, userId: true },
   });
-  expect(purgeHistory).toHaveBeenCalledOnce();
+  expect(removeRetiredHistory).toHaveBeenCalledOnce();
 });
 
 describe("createBackgroundJobHandlers", () => {
@@ -176,7 +173,11 @@ describe("createBackgroundJobHandlers", () => {
       deploymentModelConfigured: true,
     });
 
-    await handlers["history.compact"]({ threadId: "thread-1", userId: "user-1" });
+    await handlers["history.compact"]({
+      threadId: "thread-1",
+      userId: "user-1",
+      connectionIdentity: "origin-1",
+    });
 
     expect(compactHistory).toHaveBeenCalledWith(
       {
@@ -190,6 +191,7 @@ describe("createBackgroundJobHandlers", () => {
       },
       "thread-1",
       "user-1",
+      "origin-1",
     );
   });
 
@@ -472,6 +474,24 @@ describe("memory.retain-turn", () => {
     );
     const [job] = jobs.enqueue.mock.calls[0] as unknown as [{ availableAt: Date }];
     expect(job.availableAt.getTime()).toBeGreaterThanOrEqual(before + 5_000);
+  });
+
+  it("submits a new turn under the scope its job captured", async () => {
+    vi.mocked(retainRunConversation).mockResolvedValueOnce({});
+    const { handle } = retainTurn();
+    await handle({
+      runId: "run-1",
+      messageIds: ["m-1"],
+      connectionIdentity: "connection-1",
+      memoryScope: "isolated",
+    });
+    expect(retainRunConversation).toHaveBeenCalledWith(
+      expect.anything(),
+      "run-1",
+      ["m-1"],
+      "connection-1",
+      "isolated",
+    );
   });
 
   it("polls a pending turn without resubmitting it", async () => {

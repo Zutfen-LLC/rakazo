@@ -4128,7 +4128,13 @@ description: Prepare standup notes
       await continuePinnedRoutineRun(compatibleSecret(), "space-model", {
         trigger: "user",
         executor: {
-          memoryProviders: { resolve: vi.fn(async () => ({ provider, defaultScope: "isolated" })) },
+          memoryProviders: {
+            resolve: vi.fn(async () => ({
+              provider,
+              defaultScope: "isolated",
+              effectiveScope: "isolated",
+            })),
+          },
         },
       });
       expect(recall).toHaveBeenCalledTimes(calls);

@@ -1,9 +1,19 @@
-import type { DurableMemoryScope, SecretStore, SemanticMemoryProvider } from "@rakazo/adapter-kit";
+import type {
+  AdapterContext,
+  DurableMemoryScope,
+  SecretStore,
+  SemanticMemoryProvider,
+} from "@rakazo/adapter-kit";
 import type { MemoryProviderDescriptor } from "@rakazo/contracts";
 import { settingsFieldProblem, visibleSettingsFields } from "@rakazo/core";
 import type { PrismaClient } from "@rakazo/db";
+import { effectiveMemoryScope } from "@rakazo/db";
 import { getLogger } from "@rakazo/logging";
+import { guardBotMemoryProvider } from "./bot-memory-generation.js";
+import type { HistoryCleanupResult, HistoryCleanupTarget } from "./memory-history-origin.js";
+import { removeRetiredMemoryHistory } from "./memory-history-origin.js";
 import type { MemoryProviderDefinition } from "./memory-provider-descriptor.js";
+import { memoryConnectionIdentity } from "./memory-provider-descriptor.js";
 import { knownMemoryProvider, memoryProviders } from "./memory-providers.js";
 
 export { MemoryProviderPrivateEndpointRequiredError } from "../providers/memory/serenity/serenity-memory-provider.js";
@@ -25,10 +35,21 @@ export interface PreparedMemoryProviderConnection {
 export interface ConfiguredMemoryProvider {
   provider: SemanticMemoryProvider;
   defaultScope: DurableMemoryScope;
+  /**
+   * The canonical effective memory scope this connection resolved under — the bot's own scope
+   * over the configuration's default. Callers request this scope instead of recomputing one from
+   * a bot record they loaded independently, so one resolution owns the scope decision; the
+   * guarded admission still re-fences the actual request against the rows it locks.
+   */
+  effectiveScope: DurableMemoryScope;
 }
 
 export interface MemoryProviderResolver {
-  resolve(spaceId: string): Promise<ConfiguredMemoryProvider | null>;
+  resolve(spaceId: string, botId: string): Promise<ConfiguredMemoryProvider | null>;
+  removeRetiredHistory?(
+    context: AdapterContext,
+    target: HistoryCleanupTarget,
+  ): Promise<HistoryCleanupResult>;
 }
 
 function memoryProviderAdapter(provider: string): MemoryProviderDefinition {
@@ -172,42 +193,162 @@ export async function loadMemoryProviderCredentials(
 
 export class SpaceMemoryProviderResolver implements MemoryProviderResolver {
   constructor(
-    private readonly prisma: Pick<PrismaClient, "spaceMemoryConfig">,
+    private readonly prisma: Pick<PrismaClient, "spaceMemoryConfig" | "$transaction"> &
+      Partial<Pick<PrismaClient, "bot" | "botMemoryConnection" | "secret">>,
     private readonly secrets: SecretStore,
   ) {}
 
-  async resolve(spaceId: string): Promise<ConfiguredMemoryProvider | null> {
+  removeRetiredHistory(
+    context: AdapterContext,
+    target: HistoryCleanupTarget,
+  ): Promise<HistoryCleanupResult> {
+    return removeRetiredMemoryHistory(
+      this.prisma,
+      context,
+      target,
+      async ({ provider, settings, secret }) => {
+        const adapter = knownMemoryProvider(provider);
+        if (!adapter) return null;
+        const values = toStringRecord(settings);
+        if (
+          adapter.requiresPrivateEndpoint(values) &&
+          process.env.MCP_ALLOW_PRIVATE_ENDPOINT !== "true"
+        )
+          return null;
+        try {
+          await adapter.revalidate?.(values);
+          const credentials = await loadMemoryProviderCredentials(this.secrets, provider, secret);
+          return createMemoryProvider(provider, values, credentials);
+        } catch {
+          return null;
+        }
+      },
+    );
+  }
+
+  async resolve(spaceId: string, botId: string): Promise<ConfiguredMemoryProvider | null> {
+    if (!botId) return null;
+    if (!this.prisma.bot || !this.prisma.botMemoryConnection) return null;
+    const bot = await this.prisma.bot.findFirst({
+      where: { id: botId, spaceId },
+      select: { id: true, memoryScope: true },
+    });
+    if (!bot) return null;
+    const selection = await this.prisma.botMemoryConnection.findUnique({
+      where: { botId_spaceId: { botId, spaceId } },
+    });
+    if (selection?.mode === "DISABLED") return null;
+    if (selection && selection.mode !== "INHERIT" && selection.mode !== "CUSTOM") return null;
+    if (selection?.mode === "CUSTOM") {
+      if (!selection.provider || !selection.settings || !selection.secretId) return null;
+      const secret = await this.prisma.secret?.findUnique({ where: { id: selection.secretId } });
+      if (!secret || secret.spaceId !== spaceId || secret.kind !== "bot-memory-provider")
+        return null;
+      return this.resolveConfig(
+        spaceId,
+        botId,
+        {
+          id: selection.revision,
+          secretId: selection.secretId,
+          provider: selection.provider,
+          settings: selection.settings,
+          defaultMemoryScope: selection.defaultMemoryScope,
+          secret,
+        },
+        selection.revision,
+        "CUSTOM",
+        bot.memoryScope,
+      );
+    }
+    return this.resolveSpace(spaceId, botId, selection?.revision, bot.memoryScope);
+  }
+
+  private async resolveSpace(
+    spaceId: string,
+    botId: string,
+    overrideRevision?: string,
+    botMemoryScope?: string | null,
+  ): Promise<ConfiguredMemoryProvider | null> {
     const config = await this.prisma.spaceMemoryConfig.findUnique({
       where: { spaceId },
       include: { secret: true },
     });
     if (!config) return null;
-    const settings = toStringRecord(config.settings);
-    if (memoryProviderRequiresPrivateEndpoint(config.provider, settings)) {
-      // Saved configurations cannot bypass an operator's current network policy.
-      if (process.env.MCP_ALLOW_PRIVATE_ENDPOINT !== "true") return null;
-    }
-    const adapter = memoryProviderAdapter(config.provider);
+    return this.resolveConfig(spaceId, botId, config, overrideRevision, "INHERIT", botMemoryScope);
+  }
+
+  private async resolveConfig(
+    spaceId: string,
+    botId: string,
+    config: {
+      id: string;
+      secretId: string;
+      provider: string;
+      settings: unknown;
+      defaultMemoryScope: string;
+      secret: { id: string; ciphertext: string };
+    },
+    overrideRevision?: string,
+    mode: "INHERIT" | "CUSTOM" = "INHERIT",
+    botMemoryScope: string | null = null,
+  ): Promise<ConfiguredMemoryProvider | null> {
     try {
+      const settings = toStringRecord(config.settings);
+      const adapter = knownMemoryProvider(config.provider);
+      if (
+        !adapter ||
+        (adapter.requiresPrivateEndpoint(settings) &&
+          process.env.MCP_ALLOW_PRIVATE_ENDPOINT !== "true")
+      )
+        return null;
       await adapter.revalidate?.(settings);
+      const credentials = await loadMemoryProviderCredentials(
+        this.secrets,
+        config.provider,
+        config.secret,
+      );
+      const target = adapter.credentialTarget(settings);
+      const version = JSON.stringify([
+        spaceId,
+        botId,
+        overrideRevision ?? null,
+        config.id,
+        config.secretId,
+        config.provider,
+        target,
+      ]);
+      const provider = createMemoryProvider(config.provider, settings, credentials, version);
+      if (!provider.connectionIdentity) {
+        Object.defineProperty(provider, "connectionIdentity", {
+          value: memoryConnectionIdentity(version, target),
+        });
+      }
+      return {
+        provider: guardBotMemoryProvider(
+          this.prisma,
+          {
+            spaceId,
+            botId,
+            mode,
+            overrideRevision: overrideRevision ?? null,
+            configId: config.id,
+            provider: config.provider,
+            settings,
+            defaultScope: config.defaultMemoryScope,
+            memoryScope: botMemoryScope,
+            secretId: config.secretId,
+            ciphertext: config.secret.ciphertext,
+          },
+          provider,
+          credentials,
+        ),
+        defaultScope: config.defaultMemoryScope === "shared" ? "shared" : "isolated",
+        effectiveScope: effectiveMemoryScope(botMemoryScope, config.defaultMemoryScope),
+      };
     } catch {
-      getLogger().warn("Semantic memory disabled: endpoint revalidation failed");
+      // An optional external store cannot block native memory or disclose a provider failure.
+      getLogger().warn("Semantic memory disabled: stored connection unavailable");
       return null;
     }
-    const credentials = await loadMemoryProviderCredentials(
-      this.secrets,
-      config.provider,
-      config.secret,
-    );
-    return {
-      provider: createMemoryProvider(
-        config.provider,
-        settings,
-        credentials,
-        // Memory connection saves create a new secret ID when credentials change.
-        JSON.stringify([config.id, config.secretId, config.provider]),
-      ),
-      defaultScope: config.defaultMemoryScope === "shared" ? "shared" : "isolated",
-    };
   }
 }

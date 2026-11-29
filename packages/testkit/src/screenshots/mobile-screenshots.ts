@@ -1,6 +1,6 @@
 import { execFile, execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { mkdir, rm, writeFile } from "node:fs/promises";
+import { access, mkdir, rm, writeFile } from "node:fs/promises";
 import type { Server } from "node:http";
 import { createServer } from "node:http";
 import path from "node:path";
@@ -15,14 +15,27 @@ import {
 } from "@rakazo/adapters";
 import { callRequestClientNonce } from "@rakazo/core";
 import type { PrismaClient } from "@rakazo/db";
-import { createThreadMessage } from "@rakazo/db";
+import { createDb, createThreadMessage } from "@rakazo/db";
 import { disposableDatabaseEnv } from "../cli/postgres.js";
 import { runProcess } from "../cli/process.js";
 import { sessionCookieHeader } from "../index.js";
+import { pinLocalSecretStore } from "../pin-secret-store.js";
 import { ensureMcpServer } from "./mcp-server-fixture.js";
+import {
+  activateR01,
+  R01_BOT_KEY,
+  R01_FOREIGN_EMAIL,
+  R01_PROVIDER_URL,
+  R01_REJECTED_KEY,
+  R01_REPLACEMENT_KEY,
+  R01_SPACE_KEY,
+  r01RuntimeUrl,
+  startR01Provider,
+} from "./r01-native-fixture.js";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../..");
 const REPORT_DIR = path.join(ROOT, "test-report", "mobile-screenshots");
+const R01_REPORT_DIR = path.join(ROOT, "test-report", "r01-native-evidence");
 const DATA_DIR = path.join(ROOT, ".tmp", "mobile-screenshots-data");
 const FLOW_DIR = path.join(ROOT, "apps", "mobile", ".maestro");
 const EMAIL = "mobile-screenshots@example.test";
@@ -53,6 +66,11 @@ const FLOWS: { name: string; window?: { size: string; density: string } }[] = [
 
 type App = { request: (input: string, init?: RequestInit) => Response | Promise<Response> };
 
+// Only source-defined labels are recorded; never copy raw Maestro output or input values.
+async function recordR01Progress(stage: string) {
+  await writeFile(path.join(R01_REPORT_DIR, "progress.txt"), `${stage}\n`);
+}
+
 /** Capture app screenshots and the notification demo against an isolated, disposable backend. */
 async function main() {
   process.chdir(ROOT);
@@ -62,11 +80,30 @@ async function main() {
   await mkdir(REPORT_DIR, { recursive: true });
   await mkdir(DATA_DIR, { recursive: true });
 
-  execFileSync("pnpm", ["--filter", "@rakazo/db", "exec", "prisma", "migrate", "deploy"], {
-    cwd: path.join(ROOT, "packages", "db"),
-    env: process.env,
-    stdio: "inherit",
-  });
+  const r01 = process.env.R01_NATIVE_QUALIFICATION === "true";
+  if (r01 && process.env.MOBILE_KEYBOARD_ONLY === "true") {
+    throw new Error("R01 qualification cannot skip the native suite");
+  }
+  if (r01) {
+    await recordR01Progress("database-migration");
+    const admin = process.env.DATABASE_URL!;
+    const runtime = r01RuntimeUrl(admin);
+    process.env.DATABASE_URL = runtime;
+    process.env.REALTIME_DATABASE_URL = runtime;
+    process.env.MCP_ALLOW_PRIVATE_ENDPOINT = "true";
+    process.env.RAKAZO_LIVE_MODEL_CATALOG = "off";
+    pinLocalSecretStore();
+    execFileSync("pnpm", ["db:migrate"], { env: process.env, stdio: "inherit" });
+    await recordR01Progress("database-activation");
+    await activateR01(admin);
+    await recordR01Progress("api-initialization");
+  } else {
+    execFileSync("pnpm", ["--filter", "@rakazo/db", "exec", "prisma", "migrate", "deploy"], {
+      cwd: path.join(ROOT, "packages", "db"),
+      env: process.env,
+      stdio: "inherit",
+    });
+  }
   const thirdParties = new ThirdPartyConnectorEmulator();
   const pipedream = new PipedreamConnector(
     {
@@ -82,7 +119,7 @@ async function main() {
   const handles = await createApp({
     databaseUrl: process.env.DATABASE_URL!,
     dataDir: DATA_DIR,
-    apiHost: "0.0.0.0",
+    apiHost: r01 ? "127.0.0.1" : "0.0.0.0",
     apiUrl: HOST_API_URL,
     composio: new ComposioConnector({ client: new FakeComposioClient() }),
     pipedream,
@@ -93,26 +130,42 @@ async function main() {
     },
   });
 
-  const fixture = await seedFixture(handles.app, handles.prisma);
+  const fixtureDb = r01
+    ? createDb(process.env.DATABASE_MIGRATION_URL!, { encryptContent: true })
+    : undefined;
+  const seedDb = fixtureDb?.prisma ?? handles.prisma;
+  if (r01) await recordR01Progress("seed-fixture");
+  const fixture = await seedFixture(handles.app, seedDb);
   const server = serve({
     fetch: handles.app.fetch,
-    hostname: "0.0.0.0",
+    hostname: r01 ? "127.0.0.1" : "0.0.0.0",
     port: API_PORT,
   }) as Server;
-  const deviceControl = startDeviceControlServer(handles.app, handles.prisma, fixture);
-
+  let provider: Awaited<ReturnType<typeof startR01Provider>> | undefined;
+  let deviceControl: Server | undefined;
   try {
+    if (r01) await recordR01Progress("provider-and-checkpoints");
+    provider = r01 ? await startR01Provider() : undefined;
+    const r01Routes = provider
+      ? await createR01Checkpoints(handles.app, fixture, provider.probes)
+      : {};
+    deviceControl = startDeviceControlServer(handles.app, seedDb, fixture, r01Routes);
+    if (r01) await recordR01Progress("api-health-and-picker");
     await waitForHealth(`${HOST_API_URL}/health`, 15_000);
     await pushPickerFiles();
     for (const { name: flow, window } of process.env.MOBILE_KEYBOARD_ONLY === "true"
       ? [{ name: "keyboard-lifecycle", window: undefined }]
-      : FLOWS) {
+      : r01
+        ? [...FLOWS, { name: "r01-memory" }]
+        : FLOWS) {
       // A failed reset is reported without hiding why the flow failed.
       let flowFailed = false;
       let flowError: unknown;
       try {
+        if (r01) await recordR01Progress(`prepare:${flow}`);
         await settleApp();
         if (window) resizeEmulator(window.size, window.density);
+        if (r01) await recordR01Progress(`maestro:${flow}`);
         await runFlow(flow, fixture);
       } catch (error) {
         flowFailed = true;
@@ -128,6 +181,14 @@ async function main() {
       }
       if (flowFailed) throw flowError;
     }
+    if (r01) {
+      await recordR01Progress("verify-checkpoints");
+      await access(path.join(R01_REPORT_DIR, "foreign.txt"));
+      await writeFile(
+        path.join(R01_REPORT_DIR, "native-suite-pass.txt"),
+        "All native flows passed\n",
+      );
+    }
     await writeFile(
       path.join(REPORT_DIR, "summary.json"),
       `${JSON.stringify({ ok: true }, null, 2)}\n`,
@@ -137,9 +198,9 @@ async function main() {
       server.close(() => resolve());
       server.closeAllConnections();
     });
-    await new Promise<void>((resolve, reject) => {
-      deviceControl.close((error) => (error ? reject(error) : resolve()));
-    }).catch(() => undefined);
+    if (deviceControl) await new Promise<void>((resolve) => deviceControl?.close(() => resolve()));
+    await provider?.stop();
+    await fixtureDb?.pool.end();
     await handles.stop().catch(() => undefined);
     await rm(DATA_DIR, { recursive: true, force: true });
   }
@@ -192,6 +253,20 @@ async function runFlow(flow: string, fixture: Awaited<ReturnType<typeof seedFixt
       `RAKAZO_EXPAND_NOTIFICATIONS_URL=${EXPAND_NOTIFICATIONS_URL}`,
       "-e",
       `RAKAZO_DEVICE_CONTROL_URL=${DEVICE_CONTROL_URL}`,
+      ...(flow === "r01-memory"
+        ? [
+            "-e",
+            `R01_FOREIGN_EMAIL=${R01_FOREIGN_EMAIL}`,
+            "-e",
+            `R01_BOT_URL=${R01_PROVIDER_URL}/bot`,
+            "-e",
+            `R01_BOT_KEY=${R01_BOT_KEY}`,
+            "-e",
+            `R01_REPLACEMENT_KEY=${R01_REPLACEMENT_KEY}`,
+            "-e",
+            `R01_REJECTED_KEY=${R01_REJECTED_KEY}`,
+          ]
+        : []),
       path.join(FLOW_DIR, `${flow}.yaml`),
     ],
     process.env,
@@ -207,8 +282,10 @@ function startDeviceControlServer(
   app: App,
   prisma: PrismaClient,
   fixture: Awaited<ReturnType<typeof seedFixture>>,
+  extraRoutes: Record<string, () => Promise<unknown>>,
 ): Server {
   const routes: Record<string, () => Promise<unknown>> = {
+    ...extraRoutes,
     "/expand-notifications": () => adb(["shell", "cmd", "statusbar", "expand-notifications"]),
     "/share-text": () =>
       adb([
@@ -237,7 +314,8 @@ function startDeviceControlServer(
         res.end("ok");
       },
       (error: unknown) => {
-        console.error(`Device control ${req.url} failed`, error);
+        if (req.url?.startsWith("/r01/")) console.error("R01 fixture checkpoint failed");
+        else console.error("Device control failed", error);
         res.writeHead(500, { "content-type": "text/plain; charset=utf-8" });
         res.end("failed");
       },
@@ -523,11 +601,139 @@ async function seedFixture(app: App, prisma: PrismaClient) {
   };
 }
 
-async function signup(app: App) {
+async function createR01Checkpoints(
+  app: App,
+  fixture: Awaited<ReturnType<typeof seedFixture>>,
+  probes: readonly string[],
+) {
+  const foreignCookie = await signup(app, R01_FOREIGN_EMAIL);
+  await rpc(app, foreignCookie, "bots/create", {
+    name: "Researcher",
+    title: "Foreign control",
+    description: "Synthetic control",
+    instructions: "Do not run",
+  });
+  await rpc(app, fixture.cookie, "memory/connectProvider", {
+    provider: "supermemory",
+    settings: { mode: "local", baseUrl: `${R01_PROVIDER_URL}/space` },
+    credentials: { apiKey: R01_SPACE_KEY },
+    defaultMemoryScope: "shared",
+  });
+  const input = { botId: fixture.botId };
+  const readBot = () =>
+    rpc<{
+      mode: string;
+      revision: string | null;
+      configured: boolean;
+      provider: string | null;
+      settings: Record<string, string>;
+      defaultMemoryScope: string;
+    }>(app, fixture.cookie, "memory/botProviderConfig", input);
+  const readSpace = () => rpc<unknown>(app, fixture.cookie, "memory/providerConfig");
+  const initialSpace = JSON.stringify(await readSpace());
+  const phases = [
+    "inherit",
+    "cancel",
+    "invalid",
+    "rejected",
+    "custom",
+    "reuse",
+    "replace",
+    "restart",
+    "off",
+    "restore",
+    "foreign",
+  ] as const;
+  let next = 0;
+  let revision: string | null = null;
+  let priorProbes = 0;
+  return Object.fromEntries(
+    phases.map((phase, index) => [
+      `/r01/${phase}`,
+      async () => {
+        if (index !== next) throw new Error("R01 checkpoints out of order");
+        const require = (ok: boolean) => {
+          if (!ok) throw new Error("R01 checkpoint assertion failed");
+        };
+        const [bot, space] = await Promise.all([readBot(), readSpace()]);
+        const results = JSON.stringify({ bot, space });
+        for (const key of [R01_SPACE_KEY, R01_BOT_KEY, R01_REPLACEMENT_KEY, R01_REJECTED_KEY])
+          require(!results.includes(key));
+        require(JSON.stringify(space) === initialSpace);
+        const expectedMode = ["custom", "reuse", "replace", "restart"].includes(phase)
+          ? "CUSTOM"
+          : phase === "off"
+            ? "DISABLED"
+            : "INHERIT";
+        require(bot.mode === expectedMode && bot.configured === (expectedMode === "CUSTOM"));
+        if (expectedMode === "CUSTOM") {
+          require(
+            bot.provider === "supermemory" && bot.settings.baseUrl === `${R01_PROVIDER_URL}/bot`,
+          );
+          require(bot.defaultMemoryScope === (phase === "custom" ? "isolated" : "shared"));
+          require(!Object.hasOwn(bot.settings, "apiKey"));
+        }
+        const write = ["custom", "reuse", "replace", "off", "restore"].includes(phase);
+        require(
+          write ? bot.revision !== revision && bot.revision !== null : bot.revision === revision,
+        );
+        const expectedProbe =
+          phase === "rejected"
+            ? "bot:rejected"
+            : phase === "custom" || phase === "reuse"
+              ? "bot:original"
+              : phase === "replace"
+                ? "bot:replacement"
+                : null;
+        if (phase === "inherit") require(probes.includes("space:space"));
+        else
+          require(
+            JSON.stringify(probes.slice(priorProbes)) ===
+              JSON.stringify(expectedProbe ? [expectedProbe] : []),
+          );
+        if (phase === "foreign") {
+          for (const [cookie, expectedStatus] of [
+            [foreignCookie, 404],
+            ["", 401],
+          ] as const) {
+            for (const [procedure, body] of [
+              ["botProviderConfig", input],
+              ["saveBotProviderConfig", { ...input, mode: "DISABLED", revision: bot.revision }],
+            ] as const) {
+              const res = await app.request(`/rpc/memory/${procedure}`, {
+                method: "POST",
+                headers: { "content-type": "application/json", cookie, origin: WEB_ORIGIN },
+                body: JSON.stringify({ json: body }),
+              });
+              require(res.status === expectedStatus && !(await res.text()).includes(R01_BOT_KEY));
+            }
+          }
+          require((await readBot()).revision === bot.revision);
+        }
+        if (["inherit", "restart", "restore"].includes(phase)) {
+          const png = execFileSync("adb", ["exec-out", "screencap", "-p"], {
+            timeout: 10000,
+            maxBuffer: 8 * 1024 * 1024,
+          });
+          require(png.subarray(0, 8).equals(Buffer.from("89504e470d0a1a0a", "hex")));
+          await writeFile(path.join(R01_REPORT_DIR, `${phase}.png`), png, { flag: "wx" });
+        }
+        await writeFile(path.join(R01_REPORT_DIR, `${phase}.txt`), `${phase}: passed\n`, {
+          flag: "wx",
+        });
+        revision = bot.revision;
+        priorProbes = probes.length;
+        next++;
+      },
+    ]),
+  );
+}
+
+async function signup(app: App, email = EMAIL) {
   const response = await app.request("/api/auth/sign-up/email", {
     method: "POST",
     headers: { "content-type": "application/json", origin: WEB_ORIGIN },
-    body: JSON.stringify({ email: EMAIL, password: PASSWORD, name: "Screenshot User" }),
+    body: JSON.stringify({ email, password: PASSWORD, name: "Screenshot User" }),
   });
   if (!response.ok) throw new Error(`Fixture signup failed with ${response.status}`);
   const cookie = sessionCookieHeader(response);

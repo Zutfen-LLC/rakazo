@@ -26,6 +26,7 @@ import { Alert, Modal, Pressable, ScrollView, Share, StyleSheet, Text, View } fr
 import { BotAvatar } from "../components/bots/bot-avatar";
 import { BotContextCards } from "../components/bots/bot-context-cards";
 import { BotLookPicker } from "../components/bots/bot-look-picker";
+import { BotMemoryProviderSettings } from "../components/bots/bot-memory-provider-settings";
 import { ProfileEditDialog } from "../components/bots/profile-edit-dialog";
 import { useComputerHomeVersionRows } from "../components/computers/computer-home-versions";
 import { useComputerMaintenanceRows } from "../components/computers/computer-maintenance-actions";
@@ -554,6 +555,7 @@ function BotSettings() {
             {botId ? (
               <BotContextCards key={`${botId}-memory`} botId={botId} section="memory" />
             ) : null}
+            {botId ? <BotMemoryProviderSettings botId={botId} /> : null}
             <SettingsGroup label={t`Model`} footer={modelMetaError ?? undefined}>
               <MenuPicker
                 choices={modelChoices}

@@ -1,0 +1,10 @@
+appId: com.rakazo.app
+---
+- scrollUntilVisible:
+    element: "Save memory settings"
+    direction: DOWN
+- tapOn: "Save memory settings"
+- extendedWaitUntil:
+    notVisible: "^Cancel$"
+    timeout: 25000
+- assertVisible: "Save memory settings"

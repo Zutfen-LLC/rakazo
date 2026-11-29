@@ -7,6 +7,29 @@ android_log="${RUNNER_TEMP:?}/rakazo-mobile-android.log"
 android_log_pid=""
 
 mkdir -p "$report_dir"
+if [[ "${R01_NATIVE_QUALIFICATION:-}" == true ]]; then
+  evidence=test-report/r01-native-evidence
+  apk=apps/mobile/android/app/build/outputs/apk/release/app-release.apk
+  mkdir -p "$evidence"
+  status=0
+  # Keep Maestro output (including inputText/debug arguments) out of both the Actions log
+  # and the artifact. Only fixed stage labels, numeric status, and curated receipts leave this branch.
+  {
+    printf 'install-apk\n' > "$evidence/stage.txt" &&
+      sha256sum "$apk" > "$evidence/apk.sha256" &&
+      adb install -r "$apk" &&
+      printf 'verify-emulator\n' > "$evidence/stage.txt" &&
+      sdk=$(adb shell getprop ro.build.version.sdk) &&
+      [[ "$sdk" == 34 ]] &&
+      printf 'APK installed\nAndroid API: %s\n' "$sdk" > "$evidence/emulator.txt" &&
+      printf 'native-flows\n' > "$evidence/stage.txt" &&
+      timeout --signal=INT --kill-after=30s 30m pnpm test:mobile-screenshots &&
+      printf 'completed\n' > "$evidence/stage.txt"
+  } > "$run_log" 2>&1 || status=$?
+  printf 'Native execution exit: %s\n' "$status" | tee "$evidence/exit.txt"
+  exit "$status"
+fi
+
 exec > >(tee "$run_log") 2>&1
 
 cleanup() {

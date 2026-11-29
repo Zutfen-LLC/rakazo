@@ -734,16 +734,11 @@ export function botsRoutes(ctx: RouterContext) {
           await stopCancelledGroupRuns(deps, context.actor, removed);
         } finally {
           if (removed.memory) {
-            await purgeClearedThreadMemory(
-              deps,
-              context.actor,
-              {
-                kind: "group",
-                threadId: removed.memory.threadId,
-                memberBotIds: removed.memory.botIds,
-              },
-              removed.memory.generation,
-            ).catch((error) => getLogger().error("group memory cleanup", error));
+            await purgeClearedThreadMemory(deps, context.actor, {
+              kind: "group",
+              threadId: removed.memory.threadId,
+              memberBotIds: removed.memory.botIds,
+            }).catch((error) => getLogger().error("group memory cleanup", error));
           }
           // The group row is already gone, so a retry could no longer find these.
           const cleanup = await Promise.allSettled(

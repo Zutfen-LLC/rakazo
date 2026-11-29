@@ -40,6 +40,7 @@ function handlers(): BackgroundJobHandlers {
     "call.expire": vi.fn(async () => undefined),
     "history.compact": vi.fn(async () => undefined),
     "memory.retain-turn": vi.fn(async () => undefined),
+    "memory.remove-retired-history": vi.fn(async () => undefined),
     "memory.purge-history": vi.fn(async () => undefined),
     "messaging.send": vi.fn(async () => undefined),
     "messaging.inbound_settle": vi.fn(async () => undefined),
@@ -314,6 +315,28 @@ describe("memoryRetainTurnJob", () => {
       replaceKey: "memory.retain-turn:run-1",
       maxAttempts: 4,
     });
+  });
+
+  it("carries the scope the run retained under", () => {
+    expect(
+      memoryRetainTurnJob("run-1", ["m-1"], {
+        connectionIdentity: "connection-1",
+        memoryScope: "isolated",
+      }),
+    ).toEqual({
+      name: "memory.retain-turn",
+      payload: {
+        runId: "run-1",
+        messageIds: ["m-1"],
+        connectionIdentity: "connection-1",
+        memoryScope: "isolated",
+      },
+      replaceKey: "memory.retain-turn:run-1",
+      maxAttempts: 4,
+    });
+    expect(
+      parseBackgroundJob("memory.retain-turn", { runId: "run-1", memoryScope: "shared" }).payload,
+    ).toEqual({ runId: "run-1", memoryScope: "shared" });
   });
 
   it("schedules checks under a separate stable cleanup key", () => {

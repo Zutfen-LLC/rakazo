@@ -36,7 +36,7 @@ jobs:
         env:
           POSTGRES_USER: rakazo
           POSTGRES_PASSWORD: rakazo
-          POSTGRES_DB: rakazo
+          POSTGRES_DB: r01_android
         ports:
           - 5433:5432
         options: >-
@@ -46,9 +46,14 @@ jobs:
           --health-retries 20
     env:
       CI: "1"
+      R01_NATIVE_QUALIFICATION: >-
+        ${{ ((github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/feat/r01-bot-memory-connections') ||
+          (github.event_name == 'pull_request' && github.event.pull_request.number == 5 &&
+           github.event.pull_request.head.repo.full_name == github.repository &&
+           github.head_ref == 'feat/r01-bot-memory-connections')) && 'true' || 'false' }}
       MAESTRO_CLI_NO_ANALYTICS: "1"
       EXPO_NO_TELEMETRY: "1"
-      DATABASE_URL: postgres://rakazo:rakazo@127.0.0.1:5433/rakazo
+      DATABASE_URL: postgres://rakazo:rakazo@127.0.0.1:5433/r01_android
       EXPO_PUBLIC_API_URL: http://10.0.2.2:3110
 
     steps:
@@ -75,6 +80,12 @@ jobs:
           mkdir -p test-report/mobile-android-ci
           printf 'Tested commit: %s\nTree: %s\nPR head: %s\n' \
             "$actual" "$(git rev-parse HEAD^{tree})" "$PR_HEAD" | tee -a test-report/mobile-android-ci/identity.txt "$GITHUB_STEP_SUMMARY"
+
+      - name: Record R01 test identity
+        if: env.R01_NATIVE_QUALIFICATION == 'true'
+        run: |
+          mkdir -p test-report/r01-native-evidence
+          cp test-report/mobile-android-ci/identity.txt test-report/r01-native-evidence/identity.txt
 
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
@@ -128,6 +139,28 @@ jobs:
           if grep -E '^[[:space:]]*signingConfig[[:space:]]' apps/mobile/android/app/build.gradle |
             grep -Ev '^[[:space:]]*signingConfig signingConfigs.debug[[:space:]]*$'; then exit 1; fi
 
+      - name: Provision pinned NDKs and CMake without accepting licenses
+        run: |
+          set -euo pipefail
+          sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          # Expo config and React Native/AGP request different side-by-side versions.
+          for version in 27.1.12297006 28.2.13676358; do
+            ndk="$ANDROID_HOME/ndk/$version/source.properties"
+            if [[ ! -s "$ndk" ]]; then
+              "$sdkmanager" --install "ndk;$version" </dev/null
+            fi
+            test -s "$ndk"
+            grep -F "Pkg.Revision = $version" "$ndk"
+          done
+          # react-native-worklets requests this Android SDK CMake version by name.
+          cmake="$ANDROID_HOME/cmake/3.22.1/bin/cmake"
+          if [[ ! -x "$cmake" ]]; then
+            "$sdkmanager" --install 'cmake;3.22.1' </dev/null
+          fi
+          test -x "$cmake"
+          grep -Fx 'Pkg.Revision = 3.22.1' "$ANDROID_HOME/cmake/3.22.1/source.properties"
+          "$cmake" --version
+
       - name: Run notification native unit tests
         working-directory: apps/mobile/android
         run: ./gradlew :rakazo-notifications:testDebugUnitTest -Pandroid.builder.sdkDownload=false --no-daemon </dev/null
@@ -156,3 +189,20 @@ jobs:
           path: test-report/mobile-android-ci
           if-no-files-found: error
           retention-days: 7
+
+      - name: Upload sanitized R01 evidence
+        if: always() && env.R01_NATIVE_QUALIFICATION == 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: r01-native-${{ github.run_id }}-${{ github.run_attempt }}
+          path: test-report/r01-native-evidence
+          if-no-files-found: warn
+          retention-days: 7
+
+      - name: Require completed R01 native evidence
+        if: success() && env.R01_NATIVE_QUALIFICATION == 'true'
+        run: |
+          dir=test-report/r01-native-evidence
+          grep -Fx 'completed' "$dir/stage.txt"
+          test -s "$dir/native-suite-pass.txt"
+          test -s "$dir/foreign.txt"

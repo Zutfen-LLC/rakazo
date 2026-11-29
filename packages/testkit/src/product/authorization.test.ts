@@ -45,6 +45,13 @@ process.env.AGENT_RUNTIME = "scripted";
 
 const hasDb = process.env.VERIFY_DATABASE === "1" && Boolean(process.env.DATABASE_URL);
 const describeWithDatabase = hasDb ? describe : describe.skip;
+// Use a supported HTTPS preset so configuration exercises the default endpoint policy.
+// The app's injected model connection transport below never contacts the real service.
+const compatibleModelFixture = {
+  provider: "openai-compatible",
+  modelId: "arbitrary-model",
+  baseUrl: "https://api.concentrate.ai/v1",
+};
 let botIntroHarness: BotIntroHarness | undefined;
 
 describeWithDatabase("API authorization and resource isolation", () => {
@@ -68,6 +75,14 @@ describeWithDatabase("API authorization and resource isolation", () => {
       wakeupDriver: "memory",
       signupsEnabled: "true",
       composio: new ComposioConnector({ client: new FakeComposioClient() }),
+      modelConnectionFetch: async (input, init) => {
+        const request = new Request(input, init);
+        request.signal.throwIfAborted();
+        if (request.url === `${compatibleModelFixture.baseUrl}/models`) {
+          return Response.json({ data: [{ id: compatibleModelFixture.modelId }] });
+        }
+        throw new Error("Unexpected outbound request in the authorization model fixture");
+      },
     });
     pushTokens = new PrismaPushTokenStore(handles.prisma, encryptionKey);
     app = handles.app;
@@ -496,6 +511,8 @@ describeWithDatabase("API authorization and resource isolation", () => {
       ["memory/exportMarkdown", {}],
       ["memory/remove"],
       ["memory/providerConfig"],
+      ["memory/botProviderConfig", { botId: "missing-bot" }],
+      ["memory/saveBotProviderConfig", { botId: "missing-bot", mode: "DISABLED", revision: null }],
       ["memory/providers"],
       ["memory/connectProvider"],
       ["memory/updateProvider"],
@@ -2341,11 +2358,7 @@ describeWithDatabase("API authorization and resource isolation", () => {
   it("keeps compatible headers encrypted and out of DTOs across reconnects", async () => {
     const cookie = await signup(app, `model-headers-${stamp}@rakazo.test`, "Model Headers");
     const actor = await rpc<Actor>(app, cookie, "me");
-    const connection = {
-      provider: "openai-compatible",
-      modelId: "arbitrary-model",
-      baseUrl: "http://localhost:8000/v1",
-    };
+    const connection = compatibleModelFixture;
     const connected = await rpc<ModelCredential>(app, cookie, "models/connect", {
       ...connection,
       headers: { "x-session": "fake-session-secret" },
@@ -2381,11 +2394,7 @@ describeWithDatabase("API authorization and resource isolation", () => {
   it("validates custom thinking against the saved connection capability", async () => {
     const cookie = await signup(app, `custom-thinking-${stamp}@rakazo.test`, "Custom Thinking");
     const bot = await rpc<Bot>(app, cookie, "bots/create", botInput("Thinking Bot"));
-    const connection = {
-      provider: "openai-compatible",
-      modelId: "arbitrary-model",
-      baseUrl: "http://localhost:8000/v1",
-    };
+    const connection = compatibleModelFixture;
     await rpc(app, cookie, "models/connect", {
       ...connection,
       apiKey: "fake-saved-key",

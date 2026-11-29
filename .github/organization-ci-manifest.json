@@ -13,7 +13,7 @@
   ".github/workflows/computer-replay.yml": "4114a52837ec187d44b50793466a651b2628b8823c926dcb80bfe428834547e2",
   ".github/workflows/dependency-security.yml": "d8f6168b972cc8db2850549a6b92c80854fb279707bf06b796d2047385bec7b6",
   ".github/workflows/desktop-macos-screenshot.yml": "2dae7aae4c811e34e03f2593469ab95853aec723a6c79ecc7010526b3476ec8d",
-  ".github/workflows/mobile-android-screenshots.yml": "cc88f0424525fb7f7e6068f7d4a34c26cebb86382dfb4e6ca55137f0a9292835",
+  ".github/workflows/mobile-android-screenshots.yml": "8e6dc50ade52c7d6d2ebfd178ce38f0318421e6e5534f91378f7447c2f00d5f0",
   ".github/workflows/mobile-ios-simulator.yml": "5c8f71e1d23e70fedf104b2cb59afeb9166e2cc0bad9742966b788eff214cc37",
   ".github/workflows/nightly-verification.yml": "15df818f0cbf41996a5bd09fb48f5475288bcfadbe072eab2b300d2074db762d",
   ".github/workflows/playwright.yml": "20a6965881cd1b842597aa3dabcfe6bc35e23489119521fe9f026b02dfd579ec",

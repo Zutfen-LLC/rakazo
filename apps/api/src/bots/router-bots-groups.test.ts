@@ -457,18 +457,11 @@ describe("groups.remove", () => {
       calls.push("cancel run work");
       return [];
     });
-    const purgeHistory = vi.fn(async (_request: { botId: string }) => ({
-      ok: true as const,
-      value: undefined,
-    }));
+    const removeRetiredHistory = vi.fn(async () => "removed" as const);
+    const resolve = vi.fn(async () => null);
     const deps = {
       prisma,
-      memoryProviders: {
-        resolve: async () => ({
-          provider: { describe: () => ({ capabilities: { purgesByThread: true } }), purgeHistory },
-          defaultScope: "isolated",
-        }),
-      },
+      memoryProviders: { resolve, removeRetiredHistory },
       env: {
         defaultProvider: "fake",
         defaultModel: "fake-model",
@@ -499,14 +492,12 @@ describe("groups.remove", () => {
     );
 
     expect(response?.status).toBe(200);
-    expect(
-      purgeHistory.mock.calls.map(([request]) => (request as { botId: string }).botId).sort(),
-    ).toEqual(["bot-1", "past-bot"]);
-    expect(purgeHistory).toHaveBeenCalledWith(
-      expect.objectContaining({ threadId: "thread-1", generations: [2, 3] }),
-      expect.any(Object),
+    expect(removeRetiredHistory).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ spaceId: actor.spaceId, userId: actor.userId }),
+      { kind: "group", threadId: "thread-1", memberBotIds: ["bot-1", "past-bot"] },
     );
-    expect(purgeHistory.mock.invocationCallOrder[0]).toBeGreaterThan(
+    expect(resolve).not.toHaveBeenCalled();
+    expect(removeRetiredHistory.mock.invocationCallOrder[0]).toBeGreaterThan(
       tx.chatGroup.delete.mock.invocationCallOrder[0]!,
     );
     expect(releaseScreen).toHaveBeenCalledWith(

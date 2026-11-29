@@ -4,10 +4,9 @@ import type { RouterDeps } from "../router.js";
 import { computerContext } from "../routes/shared.js";
 
 export function purgeClearedThreadMemory(
-  deps: Pick<RouterDeps, "prisma" | "memoryProviders" | "jobs">,
+  deps: Pick<RouterDeps, "memoryProviders">,
   actor: Actor,
   target: Parameters<typeof purgeClearedConversationMemory>[2],
-  historyCompactionGeneration: number,
 ): Promise<void> {
   return purgeClearedConversationMemory(
     deps,
@@ -17,6 +16,5 @@ export function purgeClearedThreadMemory(
       `thread-clear:${target.threadId}`,
     ),
     target,
-    historyCompactionGeneration,
   );
 }

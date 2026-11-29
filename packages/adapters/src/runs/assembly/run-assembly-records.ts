@@ -3,7 +3,6 @@ import { hasLab, resolveLabs } from "@rakazo/contracts";
 import { BACKGROUND_HELPER_TRIGGER, isMessagingChannelRun, messagingChannelId } from "@rakazo/core";
 import {
   connectionIn,
-  effectiveMemoryScope,
   expireRunToolQuestions,
   loadRunHistoryMessages,
   loadRunTurnState,
@@ -268,7 +267,7 @@ export async function loadRunRecords(
     deps.prisma.deploymentSettings.findUnique({
       where: { id: "default" },
     }),
-    deps.memoryProviders.resolve(run.spaceId),
+    deps.memoryProviders.resolve(run.spaceId, run.botId),
     deps.prisma.taughtSkill.findMany({
       where: { botId: run.botId, spaceId: run.spaceId, status: "saved" },
     }),
@@ -416,9 +415,10 @@ export async function connectRun(
     ...connectedContext(connectedPlugins),
     connectedProviders: connectedComposio.map((row) => row.provider),
   };
-  const memoryScope = configuredMemory
-    ? effectiveMemoryScope(bot.memoryScope, configuredMemory.defaultScope)
-    : null;
+  // The scope authority is the resolved connection's bound effective scope — the same snapshot
+  // the guarded admission re-fences — never a bot record the assembly loaded independently of
+  // the resolution. This is also the scheduling authority the run's completion captures.
+  const memoryScope = configuredMemory?.effectiveScope ?? null;
   const semanticMemory: SemanticMemoryProvider | null = configuredMemory?.provider ?? null;
 
   await deps.events.append({
