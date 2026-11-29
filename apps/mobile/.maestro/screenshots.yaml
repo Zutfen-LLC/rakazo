@@ -127,11 +127,27 @@ tags:
 # Android's native toolbar starts with a collapsed search action, not an EditText.
 - tapOn:
     id: ".*:id/search_button"
+# UIAutomator exposes the native input's resource ID, not its placeholder text.
 - extendedWaitUntil:
-    visible: "Search apps"
+    visible:
+      id: ".*:id/search_src_text"
     timeout: 10000
 - tapOn:
+    id: ".*:id/search_src_text"
+- inputText: "Issue tracker"
+- extendedWaitUntil:
+    visible:
+      id: "registered-mcp-server"
+    timeout: 10000
+- assertNotVisible:
+    id: "open-bot-templates"
+- eraseText
+- tapOn:
     id: ".*:id/search_close_btn"
+- extendedWaitUntil:
+    visible:
+      id: "open-bot-templates"
+    timeout: 10000
 - takeScreenshot: "13-integrations"
 - tapOn: "Add custom"
 - tapOn: "MCP server"
