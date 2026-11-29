@@ -708,7 +708,9 @@ function fixture({
     },
     memoryProviders: {
       resolve: async () =>
-        memoryProvider ? { provider: memoryProvider, defaultScope: "isolated" } : null,
+        memoryProvider
+          ? { provider: memoryProvider, defaultScope: "isolated", effectiveScope: "isolated" }
+          : null,
     },
     events: {
       append: vi.fn(async () => undefined),

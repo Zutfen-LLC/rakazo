@@ -378,8 +378,9 @@ export async function retainRunConversation(
       // authority the run scheduled the turn under and the authority the Space default and the
       // bot's own scope grant right now are shared; either narrowing to isolated — or a job
       // without a captured scope — keeps the turn in the bot's own bank, which can never widen
-      // anything. The guarded provider admission re-fences both scope inputs against changes
-      // landing between this decision and the outbound dispatch.
+      // anything. The guarded provider admission re-fences both scope inputs and the request's
+      // own scope against the rows it locks, so a change landing between this decision and the
+      // outbound dispatch refuses the submission and the bounded retry narrows it.
       scope: retentionScope,
       threadId: run.threadId,
       conversation: thread.groupId ? "group" : "direct",

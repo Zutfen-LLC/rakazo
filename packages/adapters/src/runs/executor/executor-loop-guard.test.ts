@@ -337,6 +337,7 @@ async function runLoop(
         learning
           ? {
               defaultScope: "isolated",
+              effectiveScope: "isolated",
               provider: {
                 describe: () => ({ id: "fixture", capabilities: {} }),
                 retainConversation: async () => undefined,

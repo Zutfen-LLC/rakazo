@@ -415,6 +415,10 @@ function compactionHarness(
               memoryConfig.defaultMemoryScope === "shared"
                 ? ("shared" as const)
                 : ("isolated" as const),
+            effectiveScope:
+              memoryConfig.defaultMemoryScope === "shared"
+                ? ("shared" as const)
+                : ("isolated" as const),
             provider: {
               describe: () => ({
                 id: "test-memory",

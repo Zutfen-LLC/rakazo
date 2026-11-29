@@ -7,6 +7,7 @@ import type {
 import type { MemoryProviderDescriptor } from "@rakazo/contracts";
 import { settingsFieldProblem, visibleSettingsFields } from "@rakazo/core";
 import type { PrismaClient } from "@rakazo/db";
+import { effectiveMemoryScope } from "@rakazo/db";
 import { getLogger } from "@rakazo/logging";
 import { guardBotMemoryProvider } from "./bot-memory-generation.js";
 import type { HistoryCleanupResult, HistoryCleanupTarget } from "./memory-history-origin.js";
@@ -34,6 +35,13 @@ export interface PreparedMemoryProviderConnection {
 export interface ConfiguredMemoryProvider {
   provider: SemanticMemoryProvider;
   defaultScope: DurableMemoryScope;
+  /**
+   * The canonical effective memory scope this connection resolved under — the bot's own scope
+   * over the configuration's default. Callers request this scope instead of recomputing one from
+   * a bot record they loaded independently, so one resolution owns the scope decision; the
+   * guarded admission still re-fences the actual request against the rows it locks.
+   */
+  effectiveScope: DurableMemoryScope;
 }
 
 export interface MemoryProviderResolver {
@@ -335,6 +343,7 @@ export class SpaceMemoryProviderResolver implements MemoryProviderResolver {
           credentials,
         ),
         defaultScope: config.defaultMemoryScope === "shared" ? "shared" : "isolated",
+        effectiveScope: effectiveMemoryScope(botMemoryScope, config.defaultMemoryScope),
       };
     } catch {
       // An optional external store cannot block native memory or disclose a provider failure.

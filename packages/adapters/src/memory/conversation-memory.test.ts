@@ -6,6 +6,7 @@ import type {
 } from "@rakazo/adapter-kit";
 import { memoryRetainTurnJob } from "@rakazo/adapter-kit";
 import type { PrismaClient } from "@rakazo/db";
+import { effectiveMemoryScope } from "@rakazo/db";
 import { describe, expect, it, vi } from "vitest";
 import { createHindsightProvider } from "../providers/memory/hindsight/hindsight-memory-provider.js";
 import {
@@ -283,6 +284,10 @@ function harness(
       resolve: vi.fn(async () => ({
         provider,
         defaultScope: options.defaultScope ?? ("isolated" as const),
+        effectiveScope: effectiveMemoryScope(
+          options.memoryScope ?? null,
+          options.defaultScope ?? "isolated",
+        ),
       })),
     },
   };
@@ -1007,6 +1012,7 @@ describe("settleRetainedConversation", () => {
           : {
               provider: { ...provider, connectionIdentity: "replacement-connection" },
               defaultScope: "isolated",
+              effectiveScope: "isolated",
             },
       );
       await expect(settleRetainedConversation(deps, "run-1", retained.pending!)).resolves.toEqual({

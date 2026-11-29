@@ -1,11 +1,13 @@
 import { randomUUID } from "node:crypto";
 import type {
   AdapterContext,
+  DurableMemoryScope,
   SemanticMemoryProvider,
   SemanticMemoryResponse,
 } from "@rakazo/adapter-kit";
 import { deadlineSignal, redactedRanges } from "@rakazo/core";
 import type { Prisma, PrismaClient } from "@rakazo/db";
+import { effectiveMemoryScope } from "@rakazo/db";
 import { secretVersion } from "./memory-history-origin.js";
 
 export interface BotMemoryGeneration {
@@ -41,6 +43,9 @@ function sameSettings(left: Record<string, string>, right: Record<string, string
  * The scope authority the effective memory scope is resolved from — the Space (or custom
  * connection) default and the bot's own scope — is fenced like every other bound input, so a
  * restriction landing between resolution and admission fails closed and the retry re-resolves.
+ * The fence covers the request itself, not only the bound snapshot: a scope-bearing request is
+ * admitted only when the effective scope of the rows under these admission locks authorizes it,
+ * so a caller's independently computed — or simply asserted — scope can never widen the write.
  */
 export function guardBotMemoryProvider(
   prisma: Pick<PrismaClient, "$transaction">,
@@ -70,6 +75,7 @@ export function guardBotMemoryProvider(
     effect: (callContext: AdapterContext) => Promise<SemanticMemoryResponse<T>>,
     history?: { threadId: string; generation: number; direct: boolean },
     pendingReceipt?: (value: T) => string | undefined,
+    requestScope?: DurableMemoryScope,
   ): Promise<SemanticMemoryResponse<T>> {
     if (context.spaceId !== bound.spaceId || context.botId !== bound.botId || botId !== bound.botId)
       return unavailable;
@@ -134,6 +140,17 @@ export function guardBotMemoryProvider(
         `;
             if (!secret || secret.ciphertext !== bound.ciphertext || signal.aborted)
               return unavailable;
+            if (requestScope === "shared") {
+              // The request's own scope is a claim, never authorization: the effective scope of
+              // the rows this admission holds under lock decides. A shared request while the
+              // locked current authority is isolated refuses, so the bounded retry re-resolves
+              // the connection and narrows; an isolated request always fits the narrower bank.
+              const authorizedScope = effectiveMemoryScope(
+                bot.memoryScope,
+                config.defaultMemoryScope,
+              );
+              if (authorizedScope !== "shared") return unavailable;
+            }
             if (history) {
               const [thread] = await tx.$queryRaw<Array<{ id: string }>>`
               SELECT id FROM threads WHERE id = ${history.threadId} AND "spaceId" = ${bound.spaceId}
@@ -194,7 +211,14 @@ export function guardBotMemoryProvider(
     connectionIdentity: provider.connectionIdentity,
     describe: () => provider.describe(),
     recall: (request, context) =>
-      invoke(context, request.botId, (callContext) => provider.recall(request, callContext)),
+      invoke(
+        context,
+        request.botId,
+        (callContext) => provider.recall(request, callContext),
+        undefined,
+        undefined,
+        request.scope,
+      ),
     save: async (request, context) => {
       if (
         request.source.kind === "history" &&
@@ -210,22 +234,45 @@ export function guardBotMemoryProvider(
             generation: request.source.generation,
             direct: true,
           },
+          undefined,
+          request.scope,
         );
       }
-      return invoke(context, request.botId, (callContext) => provider.save(request, callContext));
+      return invoke(
+        context,
+        request.botId,
+        (callContext) => provider.save(request, callContext),
+        undefined,
+        undefined,
+        request.scope,
+      );
     },
     // Runtime connections must never delete historical data. Only a retired origin grants that.
     purgeHistory: async () => unavailable,
     ...(forget
       ? {
           forget: (request, context) =>
-            invoke(context, request.botId, (callContext) => forget(request, callContext)),
+            invoke(
+              context,
+              request.botId,
+              (callContext) => forget(request, callContext),
+              undefined,
+              undefined,
+              request.scope,
+            ),
         }
       : {}),
     ...(reflect
       ? {
           reflect: (request, context) =>
-            invoke(context, request.botId, (callContext) => reflect(request, callContext)),
+            invoke(
+              context,
+              request.botId,
+              (callContext) => reflect(request, callContext),
+              undefined,
+              undefined,
+              request.scope,
+            ),
         }
       : {}),
     ...(retain
@@ -241,6 +288,7 @@ export function guardBotMemoryProvider(
                 direct: request.conversation === "direct",
               },
               (value) => value.pending,
+              request.scope,
             ),
         }
       : {}),
