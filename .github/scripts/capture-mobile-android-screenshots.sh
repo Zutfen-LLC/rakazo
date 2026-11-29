@@ -41,9 +41,14 @@ cleanup() {
 }
 trap cleanup EXIT
 
+export MOBILE_ANDROID_PROGRESS="$PWD/test-report/mobile-android-ci/interaction.txt"
+mkdir -p "$(dirname "$MOBILE_ANDROID_PROGRESS")"
+printf 'install-apk\n' > "$MOBILE_ANDROID_PROGRESS"
 adb install -r apps/mobile/android/app/build/outputs/apk/release/app-release.apk
+printf 'device-log-setup\n' > "$MOBILE_ANDROID_PROGRESS"
 adb logcat -c
 adb logcat > "$android_log" &
 android_log_pid=$!
 
+printf 'generate-and-start-fixture\n' > "$MOBILE_ANDROID_PROGRESS"
 timeout --signal=INT --kill-after=30s 30m pnpm test:mobile-screenshots

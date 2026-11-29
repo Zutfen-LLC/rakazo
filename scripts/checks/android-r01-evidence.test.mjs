@@ -64,3 +64,28 @@ for (const result of [0, 27]) {
     }
   });
 }
+
+test("generic Android capture preserves the failed stage and keeps raw output private", () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "android-evidence-"));
+  try {
+    const bin = path.join(dir, "bin");
+    const report = path.join(dir, "test-report/mobile-android-ci");
+    mkdirSync(bin);
+    mkdirSync(report, { recursive: true });
+    writeFileSync(path.join(bin, "adb"), `#!/bin/bash\necho '${marker}' >&2\nexit 27\n`, {
+      mode: 0o755,
+    });
+    const run = spawnSync("bash", [script], {
+      cwd: dir,
+      encoding: "utf8",
+      env: { PATH: `${bin}:${process.env.PATH}`, RUNNER_TEMP: dir },
+    });
+    assert.ifError(run.error);
+    assert.equal(run.status, 27);
+    const evidence = readFileSync(path.join(report, "interaction.txt"), "utf8");
+    assert.equal(evidence, "install-apk\n");
+    assert.doesNotMatch(evidence, new RegExp(marker));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
