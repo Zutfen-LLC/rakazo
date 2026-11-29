@@ -21,13 +21,25 @@ const assertionLabels = new Map<string, string>([
   ["Provider", "voice-provider-picker"],
   ["Scripted", "scripted-voice-option"],
   ["Search apps", "integration-search-field"],
+  ["Open image .*", "sent-image-preview"],
+  ["More", "artifact-more-action"],
+  ["Share", "artifact-share-action"],
+  ["Could not open this PDF.", "pdf-render-failure"],
+  ["Could not load this artifact.", "artifact-load-failure"],
+  ["New item", "vault-new-item"],
+  ["API key", "vault-api-key-action"],
+  ["Restore", "archived-bot-restore-action"],
+  ["Answer", "incoming-call-answer"],
+  ["Hang up", "call-hang-up"],
+  ["Microphone is active", "microphone-service-notification"],
 ]);
 
 function assertionLabel(command: Record<string, unknown>): string | undefined {
   const assertion = command.assertConditionCommand as
-    | { condition?: { visible?: { textRegex?: unknown } } }
+    | { condition?: { visible?: { textRegex?: unknown }; notVisible?: { textRegex?: unknown } } }
     | undefined;
-  const text = assertion?.condition?.visible?.textRegex;
+  const text =
+    assertion?.condition?.visible?.textRegex ?? assertion?.condition?.notVisible?.textRegex;
   return typeof text === "string" ? assertionLabels.get(text) : undefined;
 }
 
