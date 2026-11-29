@@ -85,7 +85,7 @@ function pruneNullish<T extends Record<string, unknown>>(value: T): T {
  * Thin typed client for the Engram memory service.
  *
  * ```ts
- * const client = new EngramClient("http://127.0.0.1:8000", process.env.ENGRAM_API_KEY);
+ * const client = new EngramClient("http://127.0.0.1:8000", apiKey);
  * const me = await client.whoami();
  * const written = await client.remember("Deploy gate requires two approvals");
  * const packet = await client.recall({ mode: "startup" });

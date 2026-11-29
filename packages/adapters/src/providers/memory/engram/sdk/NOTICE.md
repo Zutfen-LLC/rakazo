@@ -4,8 +4,7 @@
 These files are from `sdk/engram-ts/src` at Engram commit `c80441029e27aa43b747a9e3ceee25209eaa1bc7`
 (tree `15ed70c05736d88cd24d3bdd715ea1f4fd14a6b0`). The source license is copied here.
 
-The only change is that relative TypeScript module specifiers end in `.js` instead of `.ts`
-to match Rakazo's NodeNext bundling convention. The private-recall cryptography and wire logic are unchanged.
+Relative TypeScript module specifiers end in `.js` instead of `.ts` for NodeNext. A comment example uses a caller-provided key instead of suggesting an environment key. The private-recall cryptography and wire logic are unchanged.
 The pre-rewrite Git blob identities are:
 
 | File | Git blob |

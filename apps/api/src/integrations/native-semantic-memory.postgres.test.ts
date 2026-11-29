@@ -3,6 +3,15 @@ import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { RPCHandler } from "@orpc/server/fetch";
 import { EncryptedSecretStore, SpaceMemoryProviderResolver } from "@rakazo/adapters";
+import type { RunExecutorServices, RunHold } from "@rakazo/adapters/run-memory-test-support";
+import {
+  connectRun,
+  loadRunRecords,
+  loadSavedTurn,
+  loadTurnContext,
+  memoryTools,
+  readThreadHistory,
+} from "@rakazo/adapters/run-memory-test-support";
 import type { Actor } from "@rakazo/contracts";
 import {
   asSystem,
@@ -13,20 +22,6 @@ import {
 } from "@rakazo/db";
 import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
-import {
-  loadTurnContext,
-  readThreadHistory,
-} from "../../../../packages/adapters/src/runs/assembly/run-assembly-history.js";
-import {
-  connectRun,
-  loadRunRecords,
-  loadSavedTurn,
-} from "../../../../packages/adapters/src/runs/assembly/run-assembly-records.js";
-import type {
-  RunExecutorServices,
-  RunHold,
-} from "../../../../packages/adapters/src/runs/lifecycle/run-attempt.js";
-import { memoryTools } from "../../../../packages/adapters/src/runs/tools/run-tools-memory.js";
 import type { RouterDeps } from "../router.js";
 import { createRouter } from "../router.js";
 import { handle } from "../router-test-support.js";
