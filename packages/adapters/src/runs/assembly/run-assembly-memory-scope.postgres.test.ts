@@ -265,9 +265,7 @@ async function withAssemblyFixture(
   const teamRequests = () =>
     received.filter((request) => request.path.includes(`/banks/${teamBank(ids.space)}/`));
   const ownRequests = () =>
-    received.filter((request) =>
-      request.path.includes(`/banks/${ownBank(ids.space, ids.bot)}/`),
-    );
+    received.filter((request) => request.path.includes(`/banks/${ownBank(ids.space, ids.bot)}/`));
   try {
     await prisma.user.create({
       data: { id: ids.user, name: "Sam", email: `${ids.user}@rakazo.test` },
