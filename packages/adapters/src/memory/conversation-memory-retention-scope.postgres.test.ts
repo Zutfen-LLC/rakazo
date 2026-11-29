@@ -790,4 +790,35 @@ describePostgres("delayed retention scope revocation", () => {
       },
       { spaceDefaultScope: "shared" },
     ));
+
+  it("refuses a shared-bank submission while the locked current bot scope is isolated at admission", () =>
+    withRetentionFixture(
+      async ({ capture, schedule, execute, bankPosts, interleave, setBotMemoryScope }) => {
+        resetHindsightBankState();
+        // The turn is scheduled under shared authority.
+        const scheduled = await capture();
+        expect(scheduled.scope).toBe("shared");
+        const job = await schedule(scheduled);
+        // The bot restricts to isolated before the delayed execution, so the resolver binds the
+        // isolated scope into the guard.
+        await setBotMemoryScope("isolated");
+        // The bot widens back to shared after the resolver completed but before retention's own
+        // bot read, so the execution computes a shared request from the re-widened row.
+        interleave.afterResolve(() => setBotMemoryScope("shared"));
+        // The pre-existing isolated scope is restored at the pre-submission watchdog, between
+        // the scope decision and the dispatch, so the locked current authority is isolated.
+        interleave.atWatchdog(() => setBotMemoryScope("isolated"));
+        // The first execution either admits the shared request (the defect) or refuses it; the
+        // bounded retry re-resolves under the restored isolated authority.
+        await execute(job).catch(() => undefined);
+        interleave.afterResolve(null);
+        interleave.atWatchdog(null);
+        await execute(job);
+        // While the admission locks hold an isolated bot scope, no submission may reach the
+        // shared team bank, whatever scope the execution's own snapshot computed.
+        expect(bankPosts().filter((post) => post.bank === "team")).toEqual([]);
+        expect(bankPosts().some((post) => post.bank === "own")).toBe(true);
+      },
+      { spaceDefaultScope: "isolated", botMemoryScope: "shared" },
+    ));
 });
