@@ -42,9 +42,17 @@ emulator -avd rakazo-ci -sysdir "$image_dir" -cores 2 -memory 4096 -no-window -g
   -noaudio -no-boot-anim -camera-back none > "$RUNNER_TEMP/android-emulator.log" 2>&1 &
 emulator_pid=$!
 cleanup() {
-  adb emu kill >/dev/null 2>&1 || true
+  # A failed device can leave the emulator console unresponsive after the suite exits.
+  timeout --kill-after=2s 5s adb emu kill >/dev/null 2>&1 || true
   kill "$emulator_pid" 2>/dev/null || true
-  wait "$emulator_pid" 2>/dev/null || true
+  for _ in {1..10}; do
+    if ! kill -0 "$emulator_pid" 2>/dev/null; then
+      wait "$emulator_pid" 2>/dev/null || true
+      return
+    fi
+    sleep 0.2
+  done
+  kill -KILL "$emulator_pid" 2>/dev/null || true
 }
 trap cleanup EXIT
 printf 'emulator-boot\n' > "$report/stage.txt"

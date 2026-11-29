@@ -240,8 +240,19 @@ tags:
 - assertVisible: "Advanced"
 - tapOn: "Advanced"
 - assertVisible: "Model"
-# Label includes the resolved space model, e.g. "Space default (OpenAI: …)".
-- assertVisible: "Space default.*"
+# The picker shows the effective model rather than a separate Space default row.
+- scrollUntilVisible:
+    element:
+      text: "Model"
+      index: 1
+    direction: DOWN
+- tapOn:
+    text: "Model"
+    index: 1
+- extendedWaitUntil:
+    visible: ".*[Hh]aiku.5[.-]5.*"
+    timeout: 10000
+- back
 - takeScreenshot: "17-bot-settings"
 
 - openLink: "rakazo:///computer?botId=${RAKAZO_SCREENSHOT_BOT_ID}&name=Researcher"

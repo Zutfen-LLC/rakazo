@@ -118,3 +118,34 @@ test("generic Android evidence reads only named Maestro screenshot output", () =
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("Android cleanup cannot hang on an unresponsive emulator console", () => {
+  const runner = readFileSync(
+    new URL("../../.github/scripts/run-ci-android-emulator.sh", import.meta.url),
+    "utf8",
+  );
+  const cleanup = runner.slice(runner.indexOf("cleanup() {"), runner.indexOf("trap cleanup EXIT"));
+  const run = spawnSync(
+    "timeout",
+    [
+      "12s",
+      "bash",
+      "-c",
+      `${cleanup}
+    # Use a real subprocess so a broken unbounded console call makes this test fail.
+    dir=$(mktemp -d)
+    trap 'rm -rf "$dir"' EXIT
+    printf '#!/bin/bash\nexec sleep 60\n' > "$dir/adb"
+    chmod +x "$dir/adb"
+    export PATH="$dir:$PATH"
+    sleep 60 &
+    emulator_pid=$!
+    cleanup
+    if kill -0 "$emulator_pid" 2>/dev/null; then kill -KILL "$emulator_pid"; exit 1; fi
+  `,
+    ],
+    { encoding: "utf8", timeout: 13000 },
+  );
+  assert.ifError(run.error);
+  assert.equal(run.status, 0);
+});
