@@ -98,6 +98,7 @@ const menuStyles = StyleSheet.create({
  */
 export function MenuPicker({
   label,
+  testID,
   choices,
   value,
   placeholder,
@@ -109,6 +110,7 @@ export function MenuPicker({
   disabled = false,
 }: {
   label: string;
+  testID?: string;
   choices: readonly MenuPickerChoice[];
   value: string;
   placeholder?: string;
@@ -125,6 +127,7 @@ export function MenuPicker({
   const current =
     choices.find((choice) => choice.key === value)?.label ?? placeholder ?? choices[0]?.label ?? "";
   const row = {
+    testID,
     accessibilityLabel: label,
     accessibilityRole: "button",
     accessibilityValue: { text: current },

@@ -243,12 +243,10 @@ tags:
 # The picker shows the effective model rather than a separate Space default row.
 - scrollUntilVisible:
     element:
-      text: "Model"
-      index: 1
+      id: "bot-model-picker"
     direction: DOWN
 - tapOn:
-    text: "Model"
-    index: 1
+    id: "bot-model-picker"
 - extendedWaitUntil:
     visible: ".*[Hh]aiku.5[.-]5.*"
     timeout: 10000

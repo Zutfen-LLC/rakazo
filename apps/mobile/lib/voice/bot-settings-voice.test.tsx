@@ -153,6 +153,7 @@ vi.mock("react-native", () => {
     accessibilityLabel,
     accessibilityRole,
     accessibilityValue,
+    testID,
     onLayout,
   }: {
     children?: ReactNode;
@@ -160,6 +161,7 @@ vi.mock("react-native", () => {
     accessibilityLabel?: string;
     accessibilityRole?: string;
     accessibilityValue?: { text: string };
+    testID?: string;
     onLayout?: (event: { nativeEvent: { layout: { width: number } } }) => void;
   }) =>
     createElement(
@@ -169,6 +171,7 @@ vi.mock("react-native", () => {
         "aria-label": accessibilityLabel,
         role: accessibilityRole,
         "aria-valuetext": accessibilityValue?.text,
+        "data-testid": testID,
         ref: (element: HTMLElement | null) => {
           if (element && onLayout) mocks.layouts.set(element, onLayout);
         },
@@ -475,7 +478,9 @@ describe("bot settings device voice menu", () => {
       expect([...model.querySelectorAll("span")].some((node) => node.textContent === "Model")).toBe(
         false,
       );
-      expect(model.querySelector('[aria-label="Model"]')).not.toBeNull();
+      expect(
+        model.querySelector('[aria-label="Model"][data-testid="bot-model-picker"]'),
+      ).not.toBeNull();
       await expand();
       expect(trigger.getAttribute("aria-expanded")).toBe("false");
     },

@@ -560,6 +560,7 @@ function BotSettings() {
               <MenuPicker
                 choices={modelChoices}
                 label={t`Model`}
+                testID="bot-model-picker"
                 showLabel={false}
                 onChange={selectModel}
                 onPress={
