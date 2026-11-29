@@ -15,6 +15,22 @@ const commandKinds = [
   ["evalScriptCommand", "evaluate script"],
 ] as const;
 
+const assertionLabels = new Map<string, string>([
+  ["Main model", "main-model"],
+  ["Approval model", "approval-model"],
+  ["Provider", "voice-provider-picker"],
+  ["Scripted", "scripted-voice-option"],
+  ["Search apps", "integration-search-field"],
+]);
+
+function assertionLabel(command: Record<string, unknown>): string | undefined {
+  const assertion = command.assertConditionCommand as
+    | { condition?: { visible?: { textRegex?: unknown } } }
+    | undefined;
+  const text = assertion?.condition?.visible?.textRegex;
+  return typeof text === "string" ? assertionLabels.get(text) : undefined;
+}
+
 type DebugCommand = {
   command?: Record<string, unknown>;
   metadata?: { status?: unknown; sequenceNumber?: unknown };
@@ -41,10 +57,9 @@ export function summarizeMaestroFailure(value: unknown): string {
     )
       continue;
     if (!first || sequence < first.sequence) {
-      first = {
-        sequence,
-        kind: commandKinds.find(([key]) => Object.hasOwn(command, key))?.[1] ?? "other",
-      };
+      const kind = commandKinds.find(([key]) => Object.hasOwn(command, key))?.[1] ?? "other";
+      const label = assertionLabel(command);
+      first = { sequence, kind: label ? `${kind}: ${label}` : kind };
     }
   }
   return first

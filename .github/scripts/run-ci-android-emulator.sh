@@ -103,10 +103,10 @@ bash .github/scripts/capture-mobile-android-screenshots.sh > "$RUNNER_TEMP/andro
 printf 'Native suite exit: %s\n' "$status" | tee "$report/native-exit.txt"
 # The generic screenshot suite uses synthetic accounts, notifications and images.
 # Do not export its HTML, Maestro debug trees, raw app logs or device logcat.
-if [[ "${R01_NATIVE_QUALIFICATION:-false}" != true ]]; then
-  find test-report/mobile-screenshots -maxdepth 1 -type f -name '*.png' \
+if (( status == 0 )) && [[ "${R01_NATIVE_QUALIFICATION:-false}" != true ]]; then
+  find test-report/mobile-screenshots/screenshots -maxdepth 1 -type f -name '*.png' \
     -exec cp -- '{}' "$report/" \;
-  if (( status == 0 )) && ! compgen -G "$report/*.png" >/dev/null; then
+  if ! compgen -G "$report/*.png" >/dev/null; then
     echo '::error::Native suite succeeded without producing screenshots'
     exit 1
   fi

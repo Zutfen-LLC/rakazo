@@ -115,14 +115,23 @@ tags:
 
 - openLink: "rakazo:///voice"
 - extendedWaitUntil:
-    visible: "Scripted"
+    visible: "Provider"
     timeout: 10000
+# The unconfigured account initially uses the device voice; Scripted is a menu option.
+- tapOn: "Provider"
+- assertVisible: "Scripted"
+- back
 - takeScreenshot: "12-voice"
 
 - openLink: "rakazo:///integrations"
+# Android's native toolbar starts with a collapsed search action, not an EditText.
+- tapOn:
+    id: ".*:id/search_button"
 - extendedWaitUntil:
     visible: "Search apps"
     timeout: 10000
+- tapOn:
+    id: ".*:id/search_close_btn"
 - takeScreenshot: "13-integrations"
 - tapOn: "Add custom"
 - tapOn: "MCP server"

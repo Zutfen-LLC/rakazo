@@ -89,3 +89,32 @@ test("generic Android capture preserves the failed stage and keeps raw output pr
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("generic Android evidence reads only named Maestro screenshot output", () => {
+  const runner = readFileSync(
+    new URL("../../.github/scripts/run-ci-android-emulator.sh", import.meta.url),
+    "utf8",
+  );
+  // Execute the real post-capture publication block without booting a device.
+  const publication = runner.slice(runner.indexOf("# The generic screenshot suite uses"));
+  const dir = mkdtempSync(path.join(tmpdir(), "android-artifacts-"));
+  try {
+    const source = path.join(dir, "test-report/mobile-screenshots");
+    mkdirSync(path.join(source, "screenshots"), { recursive: true });
+    mkdirSync(path.join(source, "debug"));
+    mkdirSync(path.join(dir, "public"));
+    writeFileSync(path.join(source, "screenshots/01-fixture.png"), "synthetic screenshot");
+    writeFileSync(path.join(source, "debug/not-for-upload.png"), marker);
+    writeFileSync(path.join(source, "raw.log"), marker);
+    const run = spawnSync("bash", ["-ec", `status=0; report=public; ${publication}`], {
+      cwd: dir,
+      encoding: "utf8",
+      env: { PATH: process.env.PATH },
+    });
+    assert.ifError(run.error);
+    assert.equal(run.status, 0, run.stdout);
+    assert.deepEqual(readdirSync(path.join(dir, "public")).sort(), ["01-fixture.png", "stage.txt"]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

@@ -56,6 +56,14 @@ it("reports a failed Maestro command without echoing selectors, errors, or hiera
       },
     ]),
   ).toBe("Maestro failed command: assertion (sequence 11)\n");
+  expect(
+    summarizeMaestroFailure([
+      {
+        command: { assertConditionCommand: { condition: { visible: { textRegex: "Scripted" } } } },
+        metadata: { status: "FAILED", sequenceNumber: 12, error: { message: secret } },
+      },
+    ]),
+  ).toBe("Maestro failed command: assertion: scripted-voice-option (sequence 12)\n");
   expect(summarizeMaestroFailure([{ metadata: { status: "COMPLETED" } }])).toBe(
     "Maestro failed command: unavailable\n",
   );

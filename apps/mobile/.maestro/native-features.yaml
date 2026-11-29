@@ -187,6 +187,10 @@ tags:
 - assertTrue: ${output.voice.ok}
 - openLink: "rakazo:///voice"
 - extendedWaitUntil:
+    visible: "Provider"
+    timeout: 15000
+- tapOn: "Provider"
+- extendedWaitUntil:
     visible: "Scripted"
     timeout: 15000
 - tapOn: "Scripted"
