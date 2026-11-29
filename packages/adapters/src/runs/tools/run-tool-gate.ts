@@ -14,6 +14,7 @@ import {
   outsideRunToolRequiresApproval,
   ownComputerActionNeedsReview,
   planActionGate,
+  redactSecrets,
   repeatsDeniedAction,
   resolveActionApprovalForTools,
   SITE_SENDING_TOOLS,
@@ -28,6 +29,7 @@ import type { ApprovalCardOptions } from "../../approvals/approval-ask.js";
 import {
   approvalActionName,
   buildApprovalAskBlock,
+  MAX_APPROVAL_DETAIL_LENGTH,
   MAX_FETCH_URL_LENGTH,
 } from "../../approvals/approval-ask.js";
 import {
@@ -133,6 +135,42 @@ export async function gateToolCall(
     request;
   const { replayEffectToolName } = request;
   let { args, effectRequest } = request;
+  const memorySave = name === "save_memory" ? ctx.memory?.semantic : null;
+  const deliberateSave = memorySave?.describe().capabilities.nonRetainingQueries === true;
+  if (deliberateSave) {
+    if (
+      !ctx.source.ownerStartedRun ||
+      ctx.source.messagingChannelRun ||
+      ctx.thread.groupId ||
+      ctx.thread.externalConversationId ||
+      run.userId !== ctx.bot.userId ||
+      (run.trigger !== "user" && run.trigger !== "follow_up")
+    ) {
+      return {
+        result: refusal("memory_save_not_authorized", "Save memory from the owner's direct chat."),
+      };
+    }
+    const content = typeof args.content === "string" ? args.content.trim() : "";
+    if (
+      !content ||
+      content.length > MAX_APPROVAL_DETAIL_LENGTH - 100 ||
+      redactSecrets(content, ctx.secrets ?? []) !== content ||
+      !memorySave?.connectionIdentity ||
+      !ctx.memory.scope
+    ) {
+      return {
+        result: refusal(
+          "memory_save_invalid",
+          "Provide a short memory without secrets to approve.",
+        ),
+      };
+    }
+    effectRequest = {
+      content,
+      memoryTargetGeneration: memorySave.connectionIdentity,
+      memoryTargetScope: ctx.memory.scope,
+    };
+  }
   const viaConnector = !BUILTIN_AGENT_TOOL_NAMES.has(name);
   // Declared effect of the operation this call dispatches (installed API method and
   // flag). Install config is immutable per route resource, so it cannot drift before
@@ -269,6 +307,14 @@ export async function gateToolCall(
   const pageUrl = typeof pageTarget === "string" ? normalizedHttpUrl(pageTarget) : undefined;
   const pageSite = pageUrl ? urlSite(pageUrl) : undefined;
   const mode = approvalModeFromPreference(await ctx.trust.loadAutoReviewPreference());
+  if (deliberateSave && mode === "never" && nextApprovedTool !== name) {
+    return {
+      result: refusal(
+        "memory_save_approval_required",
+        "Saving to this memory provider requires one-time approval.",
+      ),
+    };
+  }
   // Only the approval model reads this, so only Auto looks for outside content here.
   const ownComputerActionReviewed = await ownComputerActionNeedsReview(name, args, {
     tainted: async () => mode === "auto" && (await isRunTainted(ctx)),
@@ -301,6 +347,7 @@ export async function gateToolCall(
   // Saved logins that ask first require the owner on every use, like saved cards.
   const paying = Boolean(purchase) || Boolean(cardUse) || Boolean(loginUse);
   const requiresApprovalByDefault =
+    deliberateSave ||
     request.heldForApproval ||
     paying ||
     unattendedWatch ||
@@ -316,7 +363,8 @@ export async function gateToolCall(
   // A reviewed call still fails closed when its review errors, and keeps its approval key.
   const gated = requiresApprovalByDefault || reviewOnly;
   // In Ask and Auto these ask a person every time, whatever started the run.
-  const mandatoryInAnyRun = paying || unattendedWatch || toolRequiresExplicitApproval(name);
+  const mandatoryInAnyRun =
+    deliberateSave || paying || unattendedWatch || toolRequiresExplicitApproval(name);
   // Outside text may have asked for these, so an Always allow rule saved for calls the owner asked
   // for does not skip them; they still go through the approval mode.
   const ignoresAllowRules = routineWrittenAfterOutside || request.ignoresAllowRules;
@@ -586,9 +634,19 @@ export async function gateToolCall(
   });
   const card = {
     reviewReason,
-    summary: request.fleetSummary,
+    summary: deliberateSave
+      ? {
+          title: "Save this fact to external memory?",
+          lines: [
+            ctx.memory.scope === "shared"
+              ? "Requested destination: shared memory"
+              : "Requested destination: private memory",
+            String(args.content).trim(),
+          ],
+        }
+      : request.fleetSummary,
     batch: connectorTool?.batch,
-    onceOnly: asksEveryTime,
+    onceOnly: deliberateSave || asksEveryTime,
     outgoingDraft: connectorTool?.outgoingDraft,
     allowOutgoingDraft:
       Boolean(connectorTool?.outgoingDraft || connectorTool?.batch?.outgoingDrafts) &&

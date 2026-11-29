@@ -85,7 +85,8 @@ export function MemorySettingsOverlay({
   // A server from before this call has no providers to describe: nothing can be connected or
   // edited. Any other failure is a load to retry, not an empty list.
   const olderServer = errorCode(providersQuery.error) === "NOT_FOUND";
-  const providers = providersQuery.data ?? (olderServer ? [] : undefined);
+  const providers =
+    providersQuery.data?.filter(({ botOnly }) => !botOnly) ?? (olderServer ? [] : undefined);
   const [selectedProvider, setSelectedProvider] = useState(config?.provider);
   const [defaultScope, setDefaultScope] = useState<MemoryScope>(
     config?.defaultMemoryScope ?? "isolated",

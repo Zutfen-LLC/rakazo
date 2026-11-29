@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type {
   AdapterContext,
   DurableMemoryScope,
@@ -46,6 +47,7 @@ export interface ConfiguredMemoryProvider {
 
 export interface MemoryProviderResolver {
   resolve(spaceId: string, botId: string): Promise<ConfiguredMemoryProvider | null>;
+  hasNonRetainingProfile?(spaceId: string, botId: string): Promise<boolean>;
   removeRetiredHistory?(
     context: AdapterContext,
     target: HistoryCleanupTarget,
@@ -59,19 +61,39 @@ function memoryProviderAdapter(provider: string): MemoryProviderDefinition {
 }
 
 /** Every provider's settings form, in the order a Space picks from; the first is offered first. */
-export function memoryProviderDescriptors(): MemoryProviderDescriptor[] {
-  return Object.entries(memoryProviders).map(
+export function memoryProviderDescriptors(
+  scope: "space" | "bot" = "bot",
+): MemoryProviderDescriptor[] {
+  return Object.entries<MemoryProviderDefinition>(memoryProviders).flatMap(
     ([
       id,
       {
+        botOnly,
         settings: { displayName, fields },
       },
-    ]) => ({
-      id,
-      displayName,
-      fields,
-    }),
+    ]) =>
+      scope === "space" && botOnly
+        ? []
+        : [{ id, displayName, fields, ...(botOnly ? { botOnly } : {}) }],
   );
+}
+
+export function memoryProviderIsBotOnly(provider: string): boolean {
+  return knownMemoryProvider(provider)?.botOnly === true;
+}
+
+/** Global uniqueness is independent of Rakazo Space and remote origin aliases. */
+export function memoryProviderPrincipalBinding(
+  provider: string,
+  preparedSettings: Record<string, string>,
+): string | undefined {
+  const adapter = memoryProviderAdapter(provider);
+  if (!adapter.botOnly) return undefined;
+  const binding = adapter.principalBinding?.(preparedSettings);
+  if (!binding) throw new Error("The memory provider principal could not be bound.");
+  return createHash("sha256")
+    .update(JSON.stringify([provider, binding]))
+    .digest("hex");
 }
 
 /** One line naming a saved connection, or nothing for a provider this build does not have. */
@@ -226,6 +248,21 @@ export class SpaceMemoryProviderResolver implements MemoryProviderResolver {
     );
   }
 
+  async hasNonRetainingProfile(spaceId: string, botId: string): Promise<boolean> {
+    const configured = await this.prisma.botMemoryConnection?.findUnique({
+      where: { botId_spaceId: { botId, spaceId } },
+      select: { mode: true, provider: true, principalBinding: true },
+    });
+    return (
+      configured?.mode === "CUSTOM" &&
+      Boolean(
+        configured.provider &&
+          configured.principalBinding &&
+          knownMemoryProvider(configured.provider)?.nonRetainingQueries,
+      )
+    );
+  }
+
   async resolve(spaceId: string, botId: string): Promise<ConfiguredMemoryProvider | null> {
     if (!botId) return null;
     if (!this.prisma.bot || !this.prisma.botMemoryConnection) return null;
@@ -253,6 +290,7 @@ export class SpaceMemoryProviderResolver implements MemoryProviderResolver {
           provider: selection.provider,
           settings: selection.settings,
           defaultMemoryScope: selection.defaultMemoryScope,
+          principalBinding: selection.principalBinding,
           secret,
         },
         selection.revision,
@@ -286,6 +324,7 @@ export class SpaceMemoryProviderResolver implements MemoryProviderResolver {
       provider: string;
       settings: unknown;
       defaultMemoryScope: string;
+      principalBinding?: string | null;
       secret: { id: string; ciphertext: string };
     },
     overrideRevision?: string,
@@ -297,6 +336,10 @@ export class SpaceMemoryProviderResolver implements MemoryProviderResolver {
       const adapter = knownMemoryProvider(config.provider);
       if (
         !adapter ||
+        (adapter.botOnly &&
+          (mode !== "CUSTOM" ||
+            config.principalBinding !==
+              memoryProviderPrincipalBinding(config.provider, settings))) ||
         (adapter.requiresPrivateEndpoint(settings) &&
           process.env.MCP_ALLOW_PRIVATE_ENDPOINT !== "true")
       )

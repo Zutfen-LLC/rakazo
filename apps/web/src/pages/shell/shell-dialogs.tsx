@@ -1,5 +1,6 @@
-import { Trans } from "@lingui/react/macro";
+import { Trans, useLingui } from "@lingui/react/macro";
 import type { Bot, BotAvatarSet, BotSection, Group } from "@rakazo/contracts";
+import { toast } from "@rakazo/ui-web";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import type { ComponentProps, RefObject } from "react";
 import { useDeferredValue, useState } from "react";
@@ -97,6 +98,7 @@ export function ShellDialogs({
   deleteRoutineDialogProps: ComponentProps<typeof DeleteItemDialog> | null;
   paletteActions: CommandPaletteAction[];
 }) {
+  const { t } = useLingui();
   const {
     deleteTarget,
     setDeleteTarget,
@@ -267,7 +269,7 @@ export function ShellDialogs({
           bot={clearTarget.chat}
           onCancel={() => setClearTarget(null)}
           onConfirm={async () => {
-            await rpc.threads.clear(
+            const cleared = await rpc.threads.clear(
               clearTarget.kind === "bot"
                 ? { botId: clearTarget.chat.id }
                 : { groupId: clearTarget.chat.id },
@@ -279,6 +281,14 @@ export function ShellDialogs({
               clearOpenThread();
             }
             setClearTarget(null);
+            if (cleared.memoryHistory) {
+              toast.success(t`Conversation cleared`, {
+                description:
+                  cleared.memoryHistory.priorProviderCleanup === "not_confirmed"
+                    ? t`Saved facts and audit records remain. Cleanup from a previous provider could not be confirmed.`
+                    : t`This provider did not store conversation history, so nothing was purged there. Saved facts and audit records remain.`,
+              });
+            }
             await refreshBots();
           }}
         />

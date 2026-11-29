@@ -39,7 +39,7 @@ import {
   routineTestRunNonce,
   routineTestTarget,
 } from "../routines/routines.js";
-import { purgeClearedThreadMemory } from "../threads/thread-memory.js";
+import { clearedThreadMemoryReport, purgeClearedThreadMemory } from "../threads/thread-memory.js";
 import {
   isBackgroundRun,
   isPeerRun,
@@ -319,8 +319,9 @@ export function threadsRoutes(ctx: RouterContext) {
             deps.artifacts.remove(storageKey, removal).catch(() => undefined),
           ),
         );
-        await purgeClearedThreadMemory(deps, context.actor, target);
-        return { ok: true as const };
+        const outcome = await purgeClearedThreadMemory(deps, context.actor, target);
+        const memoryHistory = await clearedThreadMemoryReport(deps, context.actor, target, outcome);
+        return { ok: true as const, ...(memoryHistory ? { memoryHistory } : {}) };
       }),
       followUp: authed.threads.followUp.handler(async ({ context, input }) => {
         const target = await resolveThreadTarget(deps.prisma, context.actor, input);

@@ -1,3 +1,4 @@
+import { engramMemory } from "../providers/memory/engram/engram-memory.js";
 import { hindsightMemory } from "../providers/memory/hindsight/hindsight-memory.js";
 import { honchoMemory } from "../providers/memory/honcho/honcho-memory.js";
 import { mnemoverseMemory } from "../providers/memory/mnemoverse/mnemoverse-memory.js";
@@ -15,6 +16,7 @@ export const memoryProviders = {
   honcho: honchoMemory,
   hindsight: hindsightMemory,
   mnemoverse: mnemoverseMemory,
+  engram: engramMemory,
 } satisfies Record<string, MemoryProviderDefinition>;
 
 /** An id this build has a memory provider for. Outside adapters a provider id is an opaque string. */

@@ -79,6 +79,29 @@ Once connected, **Default scope** decides what bots share in the provider:
 Each bot's settings also gain a **Memory scope** under **Advanced**, so one bot can differ from the
 default.
 
+## Engram (per bot)
+
+An operator can enable Engram for individual bots. It is not a Space default. In the bot's settings,
+choose **Bot memory provider → Custom → Engram**, enter the approved service origin and the bot's
+own API key, and save. The key is write-only. Rotate it by supplying a new key for the same Engram
+principal. **Disabled** disconnects the bot; it does not transfer that principal to another bot.
+
+Engram recalls relevant eligible memories in the bot owner's direct chat using sealed queries. It
+never learns the conversation, extracts facts automatically, or uploads a history summary. An
+explicit save requires one-time confirmation of the fact and destination. A successful save means the
+service accepted the durable operation, not that the fact was reviewed, verified, or will be recalled.
+
+Shared mode does not make Space members members of an Engram team. Collaboration requires explicit
+provider settings and live Engram grants. No bot can publish memories to a team or the tenant from
+this connection. Reflection, individual forgetting, correction and conversation purge aren't supported.
+
+Clearing a chat clears the local conversation. This provider does not write a remote conversation or
+summary, so it does not perform a remote conversation purge. Deliberately saved durable memories and
+Engram's authorized audit metadata remain. Any recorded cleanup obligation from a previous provider
+is handled separately using its original connection and authority.
+
+See [Engram operator setup](./engram-memory-provider.md) for deployment requirements and audit limits.
+
 ### Knowledge provenance (version 1)
 
 Learning and instruction authority are separate. A bot may learn from people, other bots and

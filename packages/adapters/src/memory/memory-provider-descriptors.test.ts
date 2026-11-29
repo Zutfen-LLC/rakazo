@@ -16,7 +16,7 @@ import {
   memoryProviderDescriptors,
 } from "./memory-provider-factory.js";
 
-const descriptors = memoryProviderDescriptors();
+const descriptors = memoryProviderDescriptors("space");
 
 function descriptor(id: string): MemoryProviderDescriptor {
   const found = descriptors.find((entry) => entry.id === id);
@@ -61,45 +61,56 @@ describe("memory provider descriptors", () => {
     ]);
   });
 
-  it.each(descriptors)("$id sends only public, well-formed metadata", (entry) => {
-    expect(MemoryProviderDescriptorSchema.strict().safeParse(entry).success).toBe(true);
-    for (const field of entry.fields) {
-      const controller = field.visibleWhen
-        ? entry.fields.find((candidate) => candidate.key === field.visibleWhen?.key)
-        : undefined;
-      if (field.visibleWhen) {
-        expect(controller, field.key).toBeDefined();
-        expect(controller?.visibleWhen, field.key).toBeUndefined();
-      }
-      if (field.visibleWhen?.equals !== undefined) {
-        expect(controller?.options?.map((option) => option.value)).toContain(
-          field.visibleWhen.equals,
-        );
-      }
-      if (field.kind === "select") {
-        expect(field.options?.map((option) => option.value)).toContain(field.default);
-      }
-      if (field.kind === "toggle") expect(["true", "false"]).toContain(field.default);
-      if (field.kind === "secret") {
-        expect(field.minLength).toBe(8);
-        expect(field.scopesSecrets).toBeUndefined();
-      }
-      for (const check of field.checks ?? []) expect(() => new RegExp(check.pattern)).not.toThrow();
-    }
-    // Fields that share a key are variants: exactly one shows, whatever the other one holds.
-    const repeated = entry.fields.filter(
-      (field) => entry.fields.filter((other) => other.key === field.key).length > 1,
+  it("offers principal-bound providers to bots only", () => {
+    expect(memoryProviderDescriptors("bot")).toContainEqual(
+      expect.objectContaining({ id: "engram", botOnly: true }),
     );
-    for (const field of repeated) {
-      const variants = repeated.filter((other) => other.key === field.key);
-      expect(new Set(variants.map((variant) => variant.visibleWhen?.key)).size).toBe(1);
-      const equals = variants.map((variant) => variant.visibleWhen?.equals);
-      expect(equals).not.toContain(undefined);
-      expect(new Set(equals).size).toBe(variants.length);
-    }
-    // Every saved connection has something to say beside "Connected".
-    expect(memoryProviderConnectionLabel(entry.id, {})).toEqual(expect.any(String));
+    expect(memoryProviderDescriptors("space").map(({ id }) => id)).not.toContain("engram");
   });
+
+  it.each(memoryProviderDescriptors("bot"))(
+    "$id sends only public, well-formed metadata",
+    (entry) => {
+      expect(MemoryProviderDescriptorSchema.strict().safeParse(entry).success).toBe(true);
+      for (const field of entry.fields) {
+        const controller = field.visibleWhen
+          ? entry.fields.find((candidate) => candidate.key === field.visibleWhen?.key)
+          : undefined;
+        if (field.visibleWhen) {
+          expect(controller, field.key).toBeDefined();
+          expect(controller?.visibleWhen, field.key).toBeUndefined();
+        }
+        if (field.visibleWhen?.equals !== undefined) {
+          expect(controller?.options?.map((option) => option.value)).toContain(
+            field.visibleWhen.equals,
+          );
+        }
+        if (field.kind === "select") {
+          expect(field.options?.map((option) => option.value)).toContain(field.default);
+        }
+        if (field.kind === "toggle") expect(["true", "false"]).toContain(field.default);
+        if (field.kind === "secret") {
+          expect(field.minLength).toBe(8);
+          expect(field.scopesSecrets).toBeUndefined();
+        }
+        for (const check of field.checks ?? [])
+          expect(() => new RegExp(check.pattern)).not.toThrow();
+      }
+      // Fields that share a key are variants: exactly one shows, whatever the other one holds.
+      const repeated = entry.fields.filter(
+        (field) => entry.fields.filter((other) => other.key === field.key).length > 1,
+      );
+      for (const field of repeated) {
+        const variants = repeated.filter((other) => other.key === field.key);
+        expect(new Set(variants.map((variant) => variant.visibleWhen?.key)).size).toBe(1);
+        const equals = variants.map((variant) => variant.visibleWhen?.equals);
+        expect(equals).not.toContain(undefined);
+        expect(new Set(equals).size).toBe(variants.length);
+      }
+      // Every saved connection has something to say beside "Connected".
+      expect(memoryProviderConnectionLabel(entry.id, {})).toEqual(expect.any(String));
+    },
+  );
 
   it("names a saved connection", () => {
     const label = memoryProviderConnectionLabel;

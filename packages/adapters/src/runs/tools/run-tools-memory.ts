@@ -207,10 +207,35 @@ export const memoryTools: ToolHandlers = {
   async save_memory(ctx, call) {
     const { bot, context } = ctx;
     const { args } = call;
+    const semantic = ctx.memory.semantic;
+    if (!semantic)
+      return call.finish({ ok: false, error: "The memory connection is unavailable." });
+    const strict = semantic.describe().capabilities.nonRetainingQueries === true;
+    const approved = call.applied?.effect.request;
+    const bound = approved && typeof approved === "object" && "memoryTargetGeneration" in approved;
+    const content = String(args.content ?? "");
+    if (strict || bound) {
+      if (
+        !strict ||
+        !bound ||
+        call.nextApprovedTool !== "save_memory" ||
+        !call.claimedEffect ||
+        approved.memoryTargetGeneration !== semantic.connectionIdentity ||
+        !("memoryTargetScope" in approved) ||
+        approved.memoryTargetScope !== ctx.memory.scope ||
+        !("content" in approved) ||
+        approved.content !== content.trim()
+      ) {
+        return call.finish({
+          ok: false,
+          error: "This memory save needs approval for the current connection and scope.",
+        });
+      }
+    }
     return call.finish(
-      await ctx.memory.semantic!.save(
+      await semantic.save(
         {
-          content: String(args.content ?? ""),
+          content: strict ? content.trim() : content,
           scope: ctx.memory.scope!,
           botId: bot.id,
           source: { kind: "durable" },

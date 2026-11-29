@@ -10,6 +10,8 @@ export const exclude = [
   "**/*{.,-}test-support.*",
   "**/testing/**",
   "packages/core/src/primitives/{async,retry,retry-policy}.ts",
+  // Preserve the source-pinned SDK (see its NOTICE); Rakazo does not invoke this retry path.
+  "packages/adapters/src/providers/memory/engram/sdk/errors.ts",
 ];
 
 const ANY_MENTION = /retry-?after/i;

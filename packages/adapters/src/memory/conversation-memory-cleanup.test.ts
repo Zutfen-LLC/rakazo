@@ -36,7 +36,7 @@ describe("purgeClearedConversationMemory", () => {
         context,
         target,
       ),
-    ).resolves.toBeUndefined();
+    ).resolves.toBe("retry");
     expect(removeRetiredHistory).toHaveBeenCalledExactlyOnceWith(context, target);
     expect(resolve).not.toHaveBeenCalled();
   });

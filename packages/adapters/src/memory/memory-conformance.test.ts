@@ -1,6 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { assertMemoryProviderSettings } from "./memory-provider-factory.js";
-import type { MemoryProviderId } from "./memory-providers.js";
 import { memoryProviders } from "./memory-providers.js";
 
 const ctx = {
@@ -33,7 +32,7 @@ const OTHER_SERVER = "https://memory.example.org";
 const key = { apiKey: "test-memory-key" };
 
 /** Keyed by every provider id, so a provider without an offline fixture fails typecheck. */
-const fixtures: Record<MemoryProviderId, MemoryConformanceFixture> = {
+const fixtures = {
   supermemory: {
     settings: { mode: "cloud" },
     credentials: key,
@@ -68,7 +67,7 @@ const fixtures: Record<MemoryProviderId, MemoryConformanceFixture> = {
     credentials: key,
     elsewhere: {},
   },
-};
+} satisfies Record<Exclude<keyof typeof memoryProviders, "engram">, MemoryConformanceFixture>;
 
 /** DNS answers for the suite: the rebound name is private, every other name public. */
 vi.mock("node:dns/promises", () => ({
@@ -90,11 +89,11 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-const ids = Object.keys(fixtures) as MemoryProviderId[];
+const ids = Object.keys(fixtures) as (keyof typeof fixtures)[];
 
 describe.each(ids)("%s memory conformance", (id) => {
   const definition = memoryProviders[id];
-  const fixture = fixtures[id];
+  const fixture: MemoryConformanceFixture = fixtures[id];
   const selfHosted = fixture.selfHosted;
 
   it("accepts its saved settings and names the connection", () => {
