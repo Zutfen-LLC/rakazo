@@ -90,22 +90,27 @@ tags:
     timeout: 10000
 - tapOn: "Work"
 - extendedWaitUntil:
+    visible:
+      id: "organization-menu"
+      text: "Work"
+    timeout: 15000
+- extendedWaitUntil:
     notVisible: "Researcher"
     timeout: 15000
 
-# Deleting Work leaves the fixture with its one organization again.
+# Account opens at the top again; the organization row is below the viewport.
 - openLink: "rakazo:///account"
-- extendedWaitUntil:
-    visible: "Organization"
-    timeout: 10000
-- extendedWaitUntil:
-    visible: "Work"
-    timeout: 10000
+- scrollUntilVisible:
+    element: "Organization"
+    direction: DOWN
 - tapOn: "Organization"
 - extendedWaitUntil:
     visible: "Organization settings"
     timeout: 10000
 - tapOn: "Organization settings"
+- extendedWaitUntil:
+    visible: "Work"
+    timeout: 10000
 - extendedWaitUntil:
     visible: "Delete organization"
     timeout: 10000
