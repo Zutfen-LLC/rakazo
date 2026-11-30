@@ -8,6 +8,7 @@ import {
   MemoryProviderPrivateEndpointRequiredError,
   memoryProviderConnectionLabel,
   memoryProviderCredentialTarget,
+  memoryProviderIsBotOnly,
   memoryProviderRequiresPrivateEndpoint,
   prepareMemoryProviderConnection,
   toStringRecord,
@@ -61,6 +62,7 @@ export async function updateMemoryProviderConfig(
     include: { secret: true },
   });
   if (!existing) throw new ORPCError("NOT_FOUND");
+  requireSpaceProvider(existing.provider);
   let movesCredentials: boolean;
   try {
     movesCredentials =
@@ -118,6 +120,15 @@ export async function updateMemoryProviderConfig(
   );
 }
 
+function requireSpaceProvider(provider: string) {
+  if (memoryProviderIsBotOnly(provider)) {
+    throw new ClientError(
+      "BAD_REQUEST",
+      "This provider can only be connected to an individual bot.",
+    );
+  }
+}
+
 function sameCredentials(a: Record<string, string>, b: Record<string, string>) {
   const canonical = (value: Record<string, string>) =>
     JSON.stringify(Object.entries(value).sort(([x], [y]) => x.localeCompare(y)));
@@ -148,6 +159,7 @@ async function saveMemoryProviderConnection(
         storedCredentials: Record<string, string> | null;
       },
 ) {
+  requireSpaceProvider(input.provider);
   let prepared: Awaited<ReturnType<typeof prepareMemoryProviderConnection>>;
   try {
     assertMemoryProviderSettings(input.provider, input.settings);

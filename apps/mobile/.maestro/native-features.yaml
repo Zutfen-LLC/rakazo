@@ -98,13 +98,19 @@ tags:
     timeout: 15000
 - takeScreenshot: "45-sent-attachments"
 
-# Native PDF viewer (rakazo-pdf-view): Share appears only after the file loaded.
+# The PDF viewer enables More only once artifact content has loaded; Share lives in that sheet.
 - tapOn: ".*rakazo-fixture.pdf"
 - extendedWaitUntil:
-    visible: "Share"
+    visible: "More"
     timeout: 20000
 - assertNotVisible: "Could not open this PDF."
 - assertNotVisible: "Could not load this artifact."
+- tapOn: "More"
+- extendedWaitUntil:
+    visible: "Share"
+    timeout: 10000
+- back
+- assertNotVisible: "Could not open this PDF."
 - takeScreenshot: "46-pdf-viewer"
 - back
 - extendedWaitUntil:
@@ -186,6 +192,10 @@ tags:
 - evalScript: ${output.voice = http.get(RAKAZO_DEVICE_CONTROL_URL + '/connect-voice')}
 - assertTrue: ${output.voice.ok}
 - openLink: "rakazo:///voice"
+- extendedWaitUntil:
+    visible: "Provider"
+    timeout: 15000
+- tapOn: "Provider"
 - extendedWaitUntil:
     visible: "Scripted"
     timeout: 15000

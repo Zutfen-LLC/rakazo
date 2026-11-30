@@ -1,0 +1,61 @@
+# Configure a per-bot Engram connection
+
+Supported source: Engram commit `c80441029e27aa43b747a9e3ceee25209eaa1bc7`.
+TypeScript Core SDK: `@engram/core` `0.1.0`, source tree
+`15ed70c05736d88cd24d3bdd715ea1f4fd14a6b0`. A package release with different bytes or a server with
+ordinary semantic recall alone is not a supported substitute.
+
+## Capabilities
+
+| Operation                                                       | Behavior                                                                                                                     |
+| --------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| Automatic semantic recall                                       | Fresh authenticated sealed capability discovery and a single sealed request. Bot owner's direct Rakazo chat only.            |
+| Deliberate durable save                                         | One-time approval of the content and destination. Persistence does not imply review, truth, or later eligibility.            |
+| Collaboration                                                   | Explicit provider settings plus current Engram workspace and team grants. No Space-derived grants or tenant-wide visibility. |
+| Automatic retention, extraction, compaction-summary save        | Unsupported. No remote conversation-history origin is created.                                                               |
+| Reflection, conversation purge, forget, correction, publication | Unsupported. No substitute mutations.                                                                                        |
+| Context Ledger                                                  | Correlate the exact receipt if enabled. An audit parent remains even when Ledger is off.                                     |
+
+## Operator steps
+
+1. Follow the accepted Engram private semantic recall deployment contract, including compatible
+   schemas and receipt readers. Use an operator-controlled Unix-domain embedding sidecar matching the
+   exact active profile, model ID and dimensions. No external or TCP fallback embedding provider is
+   qualified for the private query path.
+2. Verify the actual serving database role has `log_parameter_max_length=0`,
+   `log_parameter_max_length_on_error=0`, and `temp_file_limit=0`. Qualify database extensions,
+   diagnostics, sidecar storage, proxy/ingress request capture, process dumps and swap separately.
+   Ensure sealed discovery and execution reach the same worker, and prohibit request-body, header,
+   and exception-local logging. A key rotation or worker mismatch can refuse a request safely.
+3. Set `SEMANTIC_MEMORY_TRUSTED_ORIGINS` on the Rakazo API and workers to the comma-separated exact
+   verified origins (for example, `https://memory.example.test`). Require HTTPS except for explicit
+   loopback development fixtures. Private endpoints also need the existing private-egress opt-in.
+   Maintain ordinary TLS verification. No path, query, credentials, or fragment belongs in an origin.
+4. Use the existing per-bot memory activation fence before configuring the new capability. Provision
+   one ordinary Engram agent principal and a least-privilege READ/WRITE key per bot. Do not use an
+   administrator, service client, delegated credential or shared key. Provision any required Agent
+   domain through Engram's normal operator workflow, never through Rakazo recall. Configure narrowly
+   scoped workspace membership and team grants in Engram before enabling any collaboration here.
+5. Configure the individual bot through the usual **Custom** connection form. Connection setup
+   checks what the offered key actually authenticates as and checks sealed recall discovery. Reading
+   the saved configuration does not assert live readiness. Every attempted recall rechecks capability
+   using the current bound credential. Rotate to a separate key for the same principal and revoke
+   the old key in Engram when the cutover is complete.
+
+No lookup failure triggers a plaintext request, another provider, a redirect, or a transparent retry.
+A lost response can leave an Engram audit or durable memory even when Rakazo could not confirm it.
+Use authorized Engram inspection, not an automatic replay, to investigate these outcomes.
+
+## Auditing and clearing chat
+
+Authorized Rakazo audit viewers can identify the audit parent and, when enabled, the exact receipt
+for the sealed recall. Inspect and verify that receipt in Engram using an appropriately scoped
+credential, never a credential exposed by Rakazo. Verification attests Engram's stored receipt
+integrity and its parent binding. It does not prove query identity, ranking correctness, model use,
+response delivery, factual truth, deletion, or what an infrastructure component retained. Rakazo can
+select a narrower context than Engram's served packet; do not equate the receipt with model input.
+
+A history clear is local. No automatic external history or summary is written under this profile,
+so it has nothing to purge. Deliberate saves and authorized audit metadata remain governed by Engram.
+R01 historical origins, including pending or ambiguous writes, remain assigned to their original
+cleanup authority regardless of the current bot connection.

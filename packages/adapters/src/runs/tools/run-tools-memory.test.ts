@@ -61,6 +61,68 @@ it.each(["Provider-generated context", ""])(
   },
 );
 
+describe("deliberate external memory writes", () => {
+  function saveMemory(input: { generation: string; scope: string; confirmed: boolean }) {
+    const content = "Mail the original receipt.";
+    const save = vi.fn(async () => ({
+      ok: false,
+      failureKind: "uncertain",
+      error: "The provider outcome is unknown.",
+    }));
+    const ctx = {
+      bot: { id: "bot-1" },
+      context: {},
+      memory: {
+        scope: "isolated",
+        semantic: {
+          describe: () => ({ capabilities: { nonRetainingQueries: true } }),
+          connectionIdentity: "connection-current",
+          save,
+        },
+      },
+    };
+    const result = memoryTools.save_memory!(
+      ctx as never,
+      {
+        args: { content },
+        claimedEffect: input.confirmed,
+        nextApprovedTool: input.confirmed ? "save_memory" : undefined,
+        applied: {
+          effect: {
+            request: {
+              content,
+              memoryTargetGeneration: input.generation,
+              memoryTargetScope: input.scope,
+            },
+          },
+        },
+        finish: (value: unknown) => value,
+      } as never,
+    );
+    return { result, save };
+  }
+
+  it.each([
+    { generation: "connection-current", scope: "isolated", confirmed: false },
+    { generation: "connection-replaced", scope: "isolated", confirmed: true },
+    { generation: "connection-current", scope: "shared", confirmed: true },
+  ])("refuses when approval does not bind the present connection and scope: %j", async (input) => {
+    const { result, save } = saveMemory(input);
+    await expect(result).resolves.toMatchObject({ ok: false });
+    expect(save).not.toHaveBeenCalled();
+  });
+
+  it("makes one admitted call and preserves an unknown outcome without retrying", async () => {
+    const { result, save } = saveMemory({
+      generation: "connection-current",
+      scope: "isolated",
+      confirmed: true,
+    });
+    await expect(result).resolves.toMatchObject({ ok: false, failureKind: "uncertain" });
+    expect(save).toHaveBeenCalledOnce();
+  });
+});
+
 describe("deleting a shared memory document", () => {
   const del = (path: string, documents: Array<{ id: string; path: string }>, removed = true) => {
     const memory = {

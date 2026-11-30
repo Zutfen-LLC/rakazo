@@ -1,7 +1,7 @@
 import type { AdapterContext, BackgroundJobPayloads } from "@rakazo/adapter-kit";
 import type { PrismaClient } from "@rakazo/db";
 import { getLogger } from "@rakazo/logging";
-import type { HistoryCleanupTarget } from "./memory-history-origin.js";
+import type { HistoryCleanupResult, HistoryCleanupTarget } from "./memory-history-origin.js";
 import type { MemoryProviderResolver } from "./memory-provider-factory.js";
 
 /** After a clear commits, try the retirement directly. The committed origin and backup job
@@ -10,14 +10,16 @@ export async function purgeClearedConversationMemory(
   deps: { memoryProviders: MemoryProviderResolver },
   context: AdapterContext,
   target: Exclude<HistoryCleanupTarget, { kind: "origin" }>,
-): Promise<void> {
+): Promise<HistoryCleanupResult> {
   try {
     const outcome =
       (await deps.memoryProviders.removeRetiredHistory?.(context, target)) ?? "unknown";
-    if (outcome !== "removed")
+    if (outcome !== "removed" && outcome !== "no_origin")
       getLogger().warn("Retired semantic history was not confirmed removed", { outcome });
+    return outcome;
   } catch {
     getLogger().warn("Retired semantic history was not confirmed removed", { outcome: "retry" });
+    return "retry";
   }
 }
 

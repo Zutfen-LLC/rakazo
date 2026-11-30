@@ -6,6 +6,7 @@ import {
   MemoryProviderPrivateEndpointRequiredError,
   memoryProviderCredentialTarget,
   memoryProviderDescriptors,
+  memoryProviderPrincipalBinding,
   memoryProviderRequiresPrivateEndpoint,
   prepareMemoryProviderConnection,
   toStringRecord,
@@ -13,7 +14,13 @@ import {
 import type { Actor } from "@rakazo/contracts";
 import { ClientError } from "@rakazo/core";
 import type { PrismaClient } from "@rakazo/db";
-import { IsolationError, Prisma, requireSpaceOwner, withTransactionRetry } from "@rakazo/db";
+import {
+  IsolationError,
+  isUniqueViolation,
+  Prisma,
+  requireSpaceOwner,
+  withTransactionRetry,
+} from "@rakazo/db";
 import { getLogger } from "@rakazo/logging";
 import type { MemoryProviderConfigDeps } from "./memory-provider-config.js";
 
@@ -196,11 +203,12 @@ async function prepareBotConnection(
         "This deployment does not allow private memory endpoints.",
       );
     }
+    const principalBinding = memoryProviderPrincipalBinding(prepared.provider, prepared.settings);
     const unchanged =
       reuse &&
       Object.keys(prepared.credentials).length === Object.keys(credentials).length &&
       Object.entries(credentials).every(([key, value]) => prepared.credentials[key] === value);
-    return { ...prepared, reusedSecretId: unchanged ? secret.id : undefined };
+    return { ...prepared, principalBinding, reusedSecretId: unchanged ? secret.id : undefined };
   } catch (error) {
     if (error instanceof ClientError) throw error;
     if (error instanceof MemoryProviderPrivateEndpointRequiredError) {
@@ -313,6 +321,16 @@ export async function saveBotMemoryProviderConfig(
               "The memory credential changed. Open its settings again.",
             );
           }
+          if (
+            prepared?.principalBinding &&
+            current?.principalBinding &&
+            current.principalBinding !== prepared.principalBinding
+          ) {
+            throw new ClientError(
+              "CONFLICT",
+              "The credential does not belong to this bot's bound principal.",
+            );
+          }
           if (stored) {
             await tx.secret.create({
               data: {
@@ -329,6 +347,8 @@ export async function saveBotMemoryProviderConfig(
             revision: randomUUID(),
             provider: prepared?.provider ?? null,
             settings: prepared?.settings ?? Prisma.DbNull,
+            // Keep the reservation across disconnect, inheritance and provider changes.
+            ...(prepared?.principalBinding ? { principalBinding: prepared.principalBinding } : {}),
             secretId: selectedSecretId,
             defaultMemoryScope: input.mode === "CUSTOM" ? input.defaultMemoryScope : "isolated",
           };
@@ -355,6 +375,12 @@ export async function saveBotMemoryProviderConfig(
     );
   } catch (error) {
     if (stored) await removeRemote(stored);
+    if (prepared?.principalBinding && isUniqueViolation(error)) {
+      throw new ClientError(
+        "CONFLICT",
+        "The memory principal is already bound or the connection changed.",
+      );
+    }
     throw error;
   }
   if (committed.replaced) await removeRemote(committed.replaced);

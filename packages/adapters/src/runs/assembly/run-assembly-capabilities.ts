@@ -743,6 +743,7 @@ export async function selectRunTools(
       groupId: conversationThread.groupId,
       trigger: run.trigger,
       semanticMemoryEnabled,
+      semanticMemoryDeliberateSave: semanticMemory?.describe().capabilities.nonRetainingQueries,
       semanticMemoryForgets: Boolean(semanticMemory?.forget),
       semanticMemoryReflects: Boolean(semanticMemory?.reflect),
       mediaImagesEnabled: Boolean(deps.artifacts && parts.media.image),

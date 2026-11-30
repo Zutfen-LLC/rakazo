@@ -15,7 +15,10 @@ import { selectMemoryTools } from "../../memory/memory-tools.js";
 import { filterImageReturningComputerTools } from "../../models/model-vision.js";
 import { agentConnectionTools, builtinAgentTools } from "../../tools/builtin.tool-definition.js";
 import { shellDescription } from "../../tools/builtin-computer.tool-definition.js";
-import { searchHistoryThisChat } from "../../tools/builtin-memory.tool-definition.js";
+import {
+  deliberateMemorySaveDescription,
+  searchHistoryThisChat,
+} from "../../tools/builtin-memory.tool-definition.js";
 import {
   filterBuiltinToolsForRun,
   filterBuiltinToolsForThread,
@@ -155,6 +158,7 @@ export function selectBuiltinToolsForRun(options: {
   groupId: string | null;
   trigger: string;
   semanticMemoryEnabled: boolean;
+  semanticMemoryDeliberateSave?: boolean;
   /** The configured provider can forget individual facts. */
   semanticMemoryForgets?: boolean;
   /** The configured provider can answer a question from many memories. */
@@ -283,7 +287,15 @@ export function selectBuiltinToolsForRun(options: {
           !tool.name.startsWith("scratchpad_") &&
           !tool.name.startsWith("ticket_"))),
   );
-  return withShellScreenTool(offered);
+  return withShellScreenTool(
+    options.semanticMemoryDeliberateSave
+      ? offered.map((tool) =>
+          tool.name === "save_memory"
+            ? { ...tool, description: deliberateMemorySaveDescription }
+            : tool,
+        )
+      : offered,
+  );
 }
 
 /** Tools that open this bot's own screen, in the order the shell names them. */

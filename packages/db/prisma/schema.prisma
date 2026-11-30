@@ -2413,6 +2413,7 @@ model BotMemoryConnection {
   defaultMemoryScope String   @default("isolated")
   provider           String?
   settings           Json?
+  principalBinding   String?  @unique
   secretId           String?  @unique
   secret             Secret?  @relation(fields: [secretId], references: [id], onDelete: SetNull)
   createdAt          DateTime @default(now())

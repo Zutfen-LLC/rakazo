@@ -45,7 +45,8 @@ name: Android live working status demonstration
 - hideKeyboard
 - tapOn: "Send"
 - extendedWaitUntil:
-    visible: "Stop"
+    visible:
+      id: "thread-working-status"
     timeout: 30000
 - pressKey: HOME
 # Status-bar swipe is flaky on API 34 emulators; expand via host adb helper instead.
@@ -64,11 +65,20 @@ name: Android live working status demonstration
 - takeScreenshot: "30-live-working-notification"
 - tapOn: "Researcher is working"
 - extendedWaitUntil:
-    visible: "Stop"
+    visible:
+      id: "thread-working-status"
     timeout: 10000
-- tapOn: "Stop"
+# The composer stops active work by sending the bare stop command.
+- tapOn: "Message Researcher"
+- inputText: "stop"
+- hideKeyboard
+- tapOn: "Send"
 - extendedWaitUntil:
-    notVisible: "Stop"
+    visible: "Stopped. Anything already done stays done."
+    timeout: 30000
+- extendedWaitUntil:
+    notVisible:
+      id: "thread-working-status"
     timeout: 30000
 - openLink: "rakazo:///general"
 - scrollUntilVisible:

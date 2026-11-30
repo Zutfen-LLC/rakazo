@@ -1,6 +1,6 @@
 import { execFile, execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { access, mkdir, rm, writeFile } from "node:fs/promises";
+import { access, appendFile, mkdir, rm, writeFile } from "node:fs/promises";
 import type { Server } from "node:http";
 import { createServer } from "node:http";
 import path from "node:path";
@@ -21,6 +21,7 @@ import { runProcess } from "../cli/process.js";
 import { sessionCookieHeader } from "../index.js";
 import { pinLocalSecretStore } from "../pin-secret-store.js";
 import { ensureMcpServer } from "./mcp-server-fixture.js";
+import { maestroFailureReceipt } from "./mobile-maestro-diagnostics.js";
 import {
   activateR01,
   R01_BOT_KEY,
@@ -71,9 +72,17 @@ async function recordR01Progress(stage: string) {
   await writeFile(path.join(R01_REPORT_DIR, "progress.txt"), `${stage}\n`);
 }
 
+async function recordAndroidProgress(stage: string) {
+  const report = process.env.MOBILE_ANDROID_PROGRESS;
+  if (report && process.env.R01_NATIVE_QUALIFICATION !== "true") {
+    await writeFile(report, `${stage}\n`);
+  }
+}
+
 /** Capture app screenshots and the notification demo against an isolated, disposable backend. */
 async function main() {
   process.chdir(ROOT);
+  await recordAndroidProgress("configure-fixture");
   configureEnvironment();
   await rm(REPORT_DIR, { recursive: true, force: true });
   await rm(DATA_DIR, { recursive: true, force: true });
@@ -98,12 +107,14 @@ async function main() {
     await activateR01(admin);
     await recordR01Progress("api-initialization");
   } else {
+    await recordAndroidProgress("database-migration");
     execFileSync("pnpm", ["--filter", "@rakazo/db", "exec", "prisma", "migrate", "deploy"], {
       cwd: path.join(ROOT, "packages", "db"),
       env: process.env,
       stdio: "inherit",
     });
   }
+  await recordAndroidProgress("api-initialization");
   const thirdParties = new ThirdPartyConnectorEmulator();
   const pipedream = new PipedreamConnector(
     {
@@ -135,6 +146,7 @@ async function main() {
     : undefined;
   const seedDb = fixtureDb?.prisma ?? handles.prisma;
   if (r01) await recordR01Progress("seed-fixture");
+  await recordAndroidProgress("seed-fixture");
   const fixture = await seedFixture(handles.app, seedDb);
   const server = serve({
     fetch: handles.app.fetch,
@@ -151,7 +163,9 @@ async function main() {
       : {};
     deviceControl = startDeviceControlServer(handles.app, seedDb, fixture, r01Routes);
     if (r01) await recordR01Progress("api-health-and-picker");
+    await recordAndroidProgress("api-health");
     await waitForHealth(`${HOST_API_URL}/health`, 15_000);
+    await recordAndroidProgress("prepare-picker");
     await pushPickerFiles();
     for (const { name: flow, window } of process.env.MOBILE_KEYBOARD_ONLY === "true"
       ? [{ name: "keyboard-lifecycle", window: undefined }]
@@ -163,9 +177,11 @@ async function main() {
       let flowError: unknown;
       try {
         if (r01) await recordR01Progress(`prepare:${flow}`);
+        await recordAndroidProgress(`prepare:${flow}`);
         await settleApp();
         if (window) resizeEmulator(window.size, window.density);
         if (r01) await recordR01Progress(`maestro:${flow}`);
+        await recordAndroidProgress(`maestro:${flow}`);
         await runFlow(flow, fixture);
       } catch (error) {
         flowFailed = true;
@@ -221,6 +237,7 @@ function resizeEmulator(size: string, density: string) {
 }
 
 async function runFlow(flow: string, fixture: Awaited<ReturnType<typeof seedFixture>>) {
+  const debugDir = path.join(REPORT_DIR, "debug", flow);
   await runProcess(
     "maestro",
     [
@@ -228,7 +245,7 @@ async function runFlow(flow: string, fixture: Awaited<ReturnType<typeof seedFixt
       "--no-ansi",
       "--flatten-debug-output",
       "--debug-output",
-      path.join(REPORT_DIR, "debug", flow),
+      debugDir,
       "--test-output-dir",
       REPORT_DIR,
       "--format",
@@ -270,7 +287,14 @@ async function runFlow(flow: string, fixture: Awaited<ReturnType<typeof seedFixt
       path.join(FLOW_DIR, `${flow}.yaml`),
     ],
     process.env,
-  );
+  ).catch(async (error: unknown) => {
+    const report = process.env.MOBILE_ANDROID_PROGRESS;
+    if (report && process.env.R01_NATIVE_QUALIFICATION !== "true") {
+      // Diagnostic I/O must not replace the native test error or change its exit status.
+      await appendFile(report, await maestroFailureReceipt(debugDir)).catch(() => undefined);
+    }
+    throw error;
+  });
 }
 
 /**

@@ -259,3 +259,7 @@ export const memoryTools: ConnectorTool[] = [
     },
   },
 ];
+
+/** This profile never writes candidate facts on its own. */
+export const deliberateMemorySaveDescription =
+  "Save one fact to external memory only when the user explicitly asks. The exact fact and destination require one-time approval. Do not retry an unknown outcome.";

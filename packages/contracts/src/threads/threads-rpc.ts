@@ -153,7 +153,21 @@ export const threadsRpc = {
         }),
       )
       .output(z.object({ ok: z.literal(true) })),
-    clear: oc.input(threadTarget).output(z.object({ ok: z.literal(true) })),
+    clear: oc.input(threadTarget).output(
+      z.object({
+        ok: z.literal(true),
+        memoryHistory: z
+          .object({
+            profile: z.literal("non_retaining_queries"),
+            automaticRemoteHistoryWritten: z.literal(false),
+            deliberateMemoriesRetained: z.literal(true),
+            auditMetadataRetained: z.literal(true),
+            remotePurgePerformed: z.literal(false),
+            priorProviderCleanup: z.enum(["no_recorded_origin", "confirmed", "not_confirmed"]),
+          })
+          .optional(),
+      }),
+    ),
     answer: oc
       .input(
         threadTarget

@@ -1,5 +1,5 @@
 import { botMessageAllowsSilence, userTurnMessageForRun } from "@rakazo/core";
-import { isPartialReplyClientNonce, storedMessageBlocks } from "@rakazo/db";
+import { isPartialReplyClientNonce, recordAuditEvent, storedMessageBlocks } from "@rakazo/db";
 import { getLogger } from "@rakazo/logging";
 import { loadAgentMemoryContext } from "../../memory/memory-context.js";
 import { latestEndedDate } from "../../memory/memory-expiry.js";
@@ -224,10 +224,19 @@ export async function loadTurnContext(
     : undefined;
   const capabilities = semanticMemory?.describe().capabilities;
   const recallsEachRun = capabilities?.recallEachRun === true;
+  const privateRecallAllowed =
+    capabilities?.nonRetainingQueries !== true ||
+    (!savedContextHidden &&
+      !thread.groupId &&
+      !thread.externalConversationId &&
+      !messagingChannelRun &&
+      run.userId === bot.userId &&
+      (run.trigger === "user" || run.trigger === "follow_up"));
   const compacted = thread.historyCompactedUpToSeq != null;
   const recallPromise =
     threadContext.includeSemanticRecall &&
     !ownerComputerRoutine &&
+    privateRecallAllowed &&
     semanticMemory &&
     memoryScope &&
     capabilities?.recallOnRequestOnly !== true &&
@@ -267,10 +276,29 @@ export async function loadTurnContext(
           }),
       recallPromise,
     ]);
-  const semanticMemoryEnabled = Boolean(semanticMemory) && !savedContextHidden;
+  const semanticMemoryEnabled =
+    Boolean(semanticMemory) && !savedContextHidden && privateRecallAllowed;
   let recalledMemory = "";
   let recallSucceeded = false;
   if (recalled) {
+    if (capabilities?.nonRetainingQueries === true) {
+      const audit = recalled.ok ? recalled.recallAudit : undefined;
+      await recordAuditEvent({
+        action: "memory.recall",
+        actor: { type: "bot", id: bot.id, label: bot.name },
+        spaceId: run.spaceId,
+        threadId: thread.id,
+        runId,
+        outcome: recalled.ok ? "success" : recalled.failureKind === "denied" ? "denied" : "failure",
+        metadata: audit
+          ? {
+              recallLogId: audit.recallLogId,
+              ledgerStatus: audit.receipt.status,
+              receiptId: audit.receipt.status === "recorded" ? audit.receipt.id : undefined,
+            }
+          : { result: recalled.ok ? "no_audit" : (recalled.failureKind ?? "unavailable") },
+      });
+    }
     if (recalled.ok) {
       const stored = recalled.value.filter((memory) => !memory.external);
       recallSucceeded = stored.length > 0;

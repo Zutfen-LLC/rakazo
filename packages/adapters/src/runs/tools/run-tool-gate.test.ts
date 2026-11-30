@@ -44,46 +44,59 @@ function gate(options: {
   neverAsk?: boolean;
   rule?: "always_allow" | "deny";
   asks?: boolean;
+  privateSave?: boolean;
 }) {
-  const args = { actions: [{ kind: "fill_secret", ref: "e1", secret: "work", field: "Password" }] };
+  const name = options.privateSave ? "save_memory" : "browser_act";
+  const args = options.privateSave
+    ? { content: "The fixture owner wants paper receipts." }
+    : { actions: [{ kind: "fill_secret", ref: "e1", secret: "work", field: "Password" }] };
   const executionId = JSON.stringify(["pi-tool", "main", "call-1"]);
   const request: ToolRequest = {
-    name: "browser_act",
+    name,
     args,
     executionId,
-    connectorCall: { tool: "browser_act", args, executionId, route: undefined },
+    connectorCall: { tool: name, args, executionId, route: undefined },
     effectRequest: args,
     resolvedTool: undefined,
     catalogRemapped: false,
     nextApprovedTool: undefined,
     approvedEffectKey: undefined,
-    replayEffectToolName: "browser_act",
+    replayEffectToolName: name,
     fleetSummary: undefined,
     heldForApproval: false,
     settingsChange: false,
     ignoresAllowRules: false,
     purchase: undefined,
     cardUse: undefined,
-    loginUse: options.asks === false ? undefined : loginUse,
+    loginUse: options.asks === false || options.privateSave ? undefined : loginUse,
   };
   const ctx = {
     deps: { prisma: {} },
     run: { id: "run-1", userId: "user-1", spaceId: "space-1", trigger: options.trigger ?? "user" },
     runId: "run-1",
-    bot: { id: "bot-1", name: "Helper" },
+    bot: { id: "bot-1", name: "Helper", userId: "user-1" },
     thread: { id: "thread-1" },
     context: { signal: new AbortController().signal },
     source: { ownerStartedRun: true },
+    memory: options.privateSave
+      ? {
+          scope: "isolated",
+          semantic: {
+            connectionIdentity: "generation-1",
+            describe: () => ({ capabilities: { nonRetainingQueries: true } }),
+          },
+        }
+      : undefined,
     tools: { connector: new Map(), connectedPlugins: [] },
     state: {
+      earlierAttempt: Promise.resolve(false),
       tainted: false,
       effects: { consumedIds: new Set(), counts: new Map(), occurrences: [] },
     },
     trust: {
+      receivedOutsideMessage: async () => false,
       loadApprovalRules: async () =>
-        options.rule
-          ? [{ effect: options.rule, matchKind: "tool", matchValue: "browser_act" }]
-          : [],
+        options.rule ? [{ effect: options.rule, matchKind: "tool", matchValue: name }] : [],
       loadAutoReviewPreference: async () => ({
         enabled: false,
         skipApprovals: Boolean(options.neverAsk),
@@ -95,6 +108,20 @@ function gate(options: {
     (error: Error) => error.message,
   );
 }
+
+describe("gateToolCall: deliberate external memory saves", () => {
+  it("uses one-time human confirmation even with an Always allow rule", async () => {
+    plans.length = 0;
+    expect(await gate({ privateSave: true, rule: "always_allow" })).toBe("asks the user");
+    expect(plans).toEqual(["ask"]);
+  });
+
+  it("refuses instead of persisting when approvals are disabled", async () => {
+    expect(await gate({ privateSave: true, neverAsk: true })).toMatchObject({
+      result: expect.objectContaining({ error: expect.stringContaining("approval") }),
+    });
+  });
+});
 
 describe("gateToolCall: a login that asks first", () => {
   beforeEach(() => {

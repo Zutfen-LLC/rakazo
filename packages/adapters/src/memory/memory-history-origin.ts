@@ -13,7 +13,7 @@ export type HistoryCleanupTarget =
   | { kind: "bot" | "group-member"; botId: string; threadId: string }
   | { kind: "group"; memberBotIds: string[]; threadId: string };
 
-export type HistoryCleanupResult = "removed" | "blocked" | "unknown" | "retry";
+export type HistoryCleanupResult = "removed" | "blocked" | "unknown" | "retry" | "no_origin";
 
 type OriginDb = Pick<PrismaClient, "$transaction">;
 
@@ -43,7 +43,7 @@ export async function removeRetiredMemoryHistory(
       orderBy: { id: "asc" },
     }),
   );
-  if (!items.length) return "unknown";
+  if (!items.length) return target.kind === "origin" ? "unknown" : "no_origin";
   let blocked = false;
   let retry = false;
   for (const item of items) {

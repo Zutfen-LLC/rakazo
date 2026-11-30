@@ -25,7 +25,21 @@ export interface BotMemoryGeneration {
   ciphertext: string;
 }
 
-const unavailable = { ok: false, error: "The memory connection is unavailable." } as const;
+const unavailable = {
+  ok: false,
+  error: "The memory connection is unavailable.",
+} as const;
+const unavailablePrivate = { ...unavailable, failureKind: "unavailable" } as const;
+const uncertainPrivate = {
+  ok: false,
+  error: "The provider outcome is unknown. The request was not retried.",
+  failureKind: "uncertain",
+} as const;
+const unsupportedPurge = {
+  ok: false,
+  error: "This memory provider does not support conversation history purge.",
+  failureKind: "unsupported",
+} as const;
 
 function sameSettings(left: Record<string, string>, right: Record<string, string>) {
   return (
@@ -53,6 +67,9 @@ export function guardBotMemoryProvider(
   provider: SemanticMemoryProvider,
   credentials: Record<string, string>,
 ): SemanticMemoryProvider {
+  const capabilities = provider.describe().capabilities;
+  const privateQueries = capabilities.nonRetainingQueries === true;
+  const refused = privateQueries ? unavailablePrivate : unavailable;
   const protectedValues = Object.values(credentials)
     .filter(Boolean)
     .flatMap((value) => [value, encodeURIComponent(value), Buffer.from(value).toString("base64")]);
@@ -78,8 +95,9 @@ export function guardBotMemoryProvider(
     requestScope?: DurableMemoryScope,
   ): Promise<SemanticMemoryResponse<T>> {
     if (context.spaceId !== bound.spaceId || context.botId !== bound.botId || botId !== bound.botId)
-      return unavailable;
+      return refused;
     const signal = deadlineSignal(30_000, context.signal);
+    let invoked = false;
     try {
       async function run<V>(onAuthorized: (tx: Prisma.TransactionClient) => Promise<V>) {
         return prisma.$transaction(
@@ -89,7 +107,7 @@ export function guardBotMemoryProvider(
         `;
             // A restricted (or widened) bot scope must not admit an operation that resolved
             // under the previous scope: refuse so the retry re-resolves the narrowed authority.
-            if (!bot || bot.memoryScope !== bound.memoryScope) return unavailable;
+            if (!bot || bot.memoryScope !== bound.memoryScope) return refused;
             const [override] = await tx.$queryRaw<
               Array<{
                 mode: string;
@@ -107,7 +125,7 @@ export function guardBotMemoryProvider(
               (override?.mode ?? "INHERIT") !== bound.mode ||
               (override?.revision ?? null) !== bound.overrideRevision
             )
-              return unavailable;
+              return refused;
             const [config] =
               bound.mode === "CUSTOM"
                 ? [{ ...override, id: override?.revision }]
@@ -132,14 +150,13 @@ export function guardBotMemoryProvider(
               !config.settings ||
               !sameSettings(config.settings, bound.settings)
             )
-              return unavailable;
+              return refused;
             const [secret] = await tx.$queryRaw<Array<{ ciphertext: string }>>`
           SELECT ciphertext FROM secrets WHERE id = ${bound.secretId} AND "spaceId" = ${bound.spaceId}
           AND kind = ${bound.mode === "CUSTOM" ? "bot-memory-provider" : "memory-provider"}
           AND "memoryCleanupUntil" IS NULL FOR SHARE
         `;
-            if (!secret || secret.ciphertext !== bound.ciphertext || signal.aborted)
-              return unavailable;
+            if (!secret || secret.ciphertext !== bound.ciphertext || signal.aborted) return refused;
             if (requestScope === "shared") {
               // The request's own scope is a claim, never authorization: the effective scope of
               // the rows this admission holds under lock decides. A shared request while the
@@ -149,7 +166,7 @@ export function guardBotMemoryProvider(
                 bot.memoryScope,
                 config.defaultMemoryScope,
               );
-              if (authorizedScope !== "shared") return unavailable;
+              if (authorizedScope !== "shared") return refused;
             }
             if (history) {
               const [thread] = await tx.$queryRaw<Array<{ id: string }>>`
@@ -157,9 +174,9 @@ export function guardBotMemoryProvider(
                 AND "historyCompactionGeneration" = ${history.generation}
                 AND (${history.direct} = false OR "botId" = ${bound.botId}) FOR SHARE
             `;
-              if (!thread) return unavailable;
+              if (!thread) return refused;
             }
-            if (signal.aborted) return unavailable;
+            if (signal.aborted) return refused;
             return onAuthorized(tx);
           },
           { timeout: 45_000 },
@@ -185,11 +202,17 @@ export function guardBotMemoryProvider(
           });
           return { ok: true } as const;
         });
-        if (!recorded.ok) return unavailable;
+        if (!recorded.ok) return refused;
       }
       return await run(async (tx) => {
+        invoked = true;
         const result = await effect({ ...context, signal });
-        if (!result.ok || containsCredential(result.value)) return unavailable;
+        if (!result.ok) {
+          return privateQueries && result.failureKind && !containsCredential(result)
+            ? result
+            : refused;
+        }
+        if (containsCredential(result)) return privateQueries ? uncertainPrivate : refused;
         if (id) {
           const receipt = pendingReceipt?.(result.value);
           await tx.memoryHistoryWrite.update({
@@ -200,7 +223,7 @@ export function guardBotMemoryProvider(
         return result;
       });
     } catch {
-      return unavailable;
+      return privateQueries && invoked ? uncertainPrivate : refused;
     }
   }
   const forget = provider.forget?.bind(provider);
@@ -248,7 +271,7 @@ export function guardBotMemoryProvider(
       );
     },
     // Runtime connections must never delete historical data. Only a retired origin grants that.
-    purgeHistory: async () => unavailable,
+    purgeHistory: async () => (capabilities.purgeHistory ? unavailable : unsupportedPurge),
     ...(forget
       ? {
           forget: (request, context) =>

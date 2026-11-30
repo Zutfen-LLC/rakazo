@@ -20,6 +20,7 @@ export function ThreadWorkingFooter({
   if (bots.length === 0) return null;
   return (
     <View
+      testID="thread-working-status"
       accessibilityLabel={
         bots.length === 1
           ? t`${ph({ name: bots[0]?.name ?? t`Agent` })} is working`

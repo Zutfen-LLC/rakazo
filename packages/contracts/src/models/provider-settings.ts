@@ -39,5 +39,6 @@ export const MemoryProviderDescriptorSchema = z.object({
   id: z.string(),
   displayName: z.string(),
   fields: z.array(ProviderSettingsFieldSchema),
+  botOnly: z.literal(true).optional(),
 });
 export type MemoryProviderDescriptor = z.infer<typeof MemoryProviderDescriptorSchema>;

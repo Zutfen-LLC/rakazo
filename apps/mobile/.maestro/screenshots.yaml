@@ -115,13 +115,38 @@ tags:
 
 - openLink: "rakazo:///voice"
 - extendedWaitUntil:
-    visible: "Scripted"
+    visible: "Provider"
     timeout: 10000
+# The unconfigured account initially uses the device voice; Scripted is a menu option.
+- tapOn: "Provider"
+- assertVisible: "Scripted"
+- back
 - takeScreenshot: "12-voice"
 
 - openLink: "rakazo:///integrations"
+# Android's native toolbar starts with a collapsed search action, not an EditText.
+- tapOn:
+    id: ".*:id/search_button"
+# UIAutomator exposes the native input's resource ID, not its placeholder text.
 - extendedWaitUntil:
-    visible: "Search apps"
+    visible:
+      id: ".*:id/search_src_text"
+    timeout: 10000
+- tapOn:
+    id: ".*:id/search_src_text"
+- inputText: "Issue tracker"
+- extendedWaitUntil:
+    visible:
+      id: "registered-mcp-server"
+    timeout: 10000
+- assertNotVisible:
+    id: "open-bot-templates"
+- eraseText
+- tapOn:
+    id: ".*:id/search_close_btn"
+- extendedWaitUntil:
+    visible:
+      id: "open-bot-templates"
     timeout: 10000
 - takeScreenshot: "13-integrations"
 - tapOn: "Add custom"
@@ -215,8 +240,17 @@ tags:
 - assertVisible: "Advanced"
 - tapOn: "Advanced"
 - assertVisible: "Model"
-# Label includes the resolved space model, e.g. "Space default (OpenAI: …)".
-- assertVisible: "Space default.*"
+# The picker shows the effective model rather than a separate Space default row.
+- scrollUntilVisible:
+    element:
+      id: "bot-model-picker"
+    direction: DOWN
+- tapOn:
+    id: "bot-model-picker"
+- extendedWaitUntil:
+    visible: ".*[Hh]aiku.5[.-]5.*"
+    timeout: 10000
+- back
 - takeScreenshot: "17-bot-settings"
 
 - openLink: "rakazo:///computer?botId=${RAKAZO_SCREENSHOT_BOT_ID}&name=Researcher"

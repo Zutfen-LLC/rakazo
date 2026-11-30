@@ -127,7 +127,16 @@ export function confirmClearConversation(botId: string) {
         style: "destructive",
         onPress: () =>
           void rpc("threads/clear", { botId })
-            .then(() => notifyConversationCleared(botId))
+            .then((cleared) => {
+              notifyConversationCleared(botId);
+              if (!cleared.memoryHistory) return;
+              Alert.alert(
+                t`Conversation cleared`,
+                cleared.memoryHistory.priorProviderCleanup === "not_confirmed"
+                  ? t`Saved facts and audit records remain. Cleanup from a previous provider could not be confirmed.`
+                  : t`This provider did not store conversation history, so nothing was purged there. Saved facts and audit records remain.`,
+              );
+            })
             .catch((error: unknown) =>
               Alert.alert(t`Could not clear conversation`, errorText(error, t`Try again.`)),
             ),

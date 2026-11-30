@@ -4,7 +4,7 @@ import type { ReactNode } from "react";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vitest";
-import { LoadEarlierButton } from "./thread-list-controls";
+import { LoadEarlierButton, ThreadWorkingFooter } from "./thread-list-controls";
 
 vi.mock("@lingui/react/macro", () => ({ useLingui: () => ({ t: String.raw }) }));
 vi.mock("../../lib/appearance/appearance", () => ({
@@ -32,7 +32,9 @@ vi.mock("react-native", () => ({
     </button>
   ),
   Text: ({ children }: { children: ReactNode }) => <span>{children}</span>,
-  View: ({ children }: { children: ReactNode }) => <div>{children}</div>,
+  View: ({ children, testID }: { children: ReactNode; testID?: string }) => (
+    <div data-testid={testID}>{children}</div>
+  ),
 }));
 
 it.each([false, true])("keeps button semantics and behavior with loading=%s", async (loading) => {
@@ -53,6 +55,31 @@ it.each([false, true])("keeps button semantics and behavior with loading=%s", as
 
     await act(async () => button?.click());
     expect(onPress).toHaveBeenCalledTimes(loading ? 0 : 1);
+  } finally {
+    await act(async () => root.unmount());
+    host.remove();
+    vi.unstubAllGlobals();
+  }
+});
+
+it("offers a native selector only while a bot is working", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const host = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(host);
+  try {
+    const selector = '[data-testid="thread-working-status"]';
+    await act(async () => root.render(<ThreadWorkingFooter bots={[]} atBottom label="Thinking" />));
+    expect(host.querySelector(selector)).toBeNull();
+    await act(async () =>
+      root.render(
+        <ThreadWorkingFooter
+          bots={[{ id: "bot", color: "#777", name: "Researcher" }]}
+          atBottom
+          label="Thinking"
+        />,
+      ),
+    );
+    expect(host.querySelector(selector)).not.toBeNull();
   } finally {
     await act(async () => root.unmount());
     host.remove();

@@ -502,7 +502,9 @@ export type DurableMemoryScope = "isolated" | "shared";
 export interface SemanticMemoryCapabilities {
   recall: true;
   save: true;
-  purgeHistory: true;
+  purgeHistory: boolean;
+  /** Conversation-derived recall queries are not retained as history. */
+  nonRetainingQueries?: true;
   sharedScope: true;
   /** Recall before every run, not only once thread history is compacted. */
   recallEachRun?: true;
@@ -539,8 +541,24 @@ export interface SemanticMemoryForgetRequest {
 }
 
 export type SemanticMemoryResponse<T = void> =
-  | { ok: true; value: T }
-  | { ok: false; error: string };
+  | {
+      ok: true;
+      value: T;
+      recallAudit?: {
+        recallLogId: string;
+        receipt: { status: "recorded"; id: string } | { status: "disabled" };
+      };
+      durableWrite?: {
+        itemId: string;
+        status: "created" | "deduped" | "superseded";
+        supersededId?: string;
+      };
+    }
+  | {
+      ok: false;
+      error: string;
+      failureKind?: "unsupported" | "unavailable" | "denied" | "invalid" | "uncertain";
+    };
 
 export interface SemanticMemoryRecallRequest {
   query: string;

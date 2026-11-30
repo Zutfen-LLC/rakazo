@@ -4,6 +4,7 @@ import {
   readBotMemoryProviderConfig,
   saveBotMemoryProviderConfig,
 } from "./bot-memory-provider-config.js";
+import { persistMemoryProviderConfig } from "./memory-provider-config.js";
 
 const actor = { userId: "owner", spaceId: "space-a" } as Actor;
 
@@ -20,6 +21,30 @@ function fixture(role: string, bot: { id: string } | null) {
       readBotMemoryProviderConfig(args[0] as never, args[1], args[2]),
   };
 }
+
+describe("bot-only memory providers", () => {
+  it("rejects a Space default before processing credentials or making a probe", async () => {
+    const { prisma } = fixture("owner", { id: "bot-a" });
+    const classifySettings = vi.fn();
+    const prepareConnection = vi.fn();
+    const secrets = { load: vi.fn(), put: vi.fn(), delete: vi.fn() };
+    await expect(
+      persistMemoryProviderConfig(
+        { prisma: prisma as never, secrets, classifySettings, prepareConnection },
+        actor,
+        {
+          provider: "engram",
+          settings: { baseUrl: "https://memory.example.test" },
+          credentials: { apiKey: "synthetic-never-sent" },
+          defaultMemoryScope: "isolated",
+        },
+      ),
+    ).rejects.toThrow("only be connected to an individual bot");
+    expect(classifySettings).not.toHaveBeenCalled();
+    expect(prepareConnection).not.toHaveBeenCalled();
+    expect(secrets.put).not.toHaveBeenCalled();
+  });
+});
 
 describe("readBotMemoryProviderConfig", () => {
   it("does not echo credential fields from stored provider settings", async () => {
