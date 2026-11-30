@@ -1,9 +1,14 @@
 # Configure a per-bot Engram connection
 
-Supported source: Engram commit `c80441029e27aa43b747a9e3ceee25209eaa1bc7`.
-TypeScript Core SDK: `@engram/core` `0.1.0`, source tree
-`15ed70c05736d88cd24d3bdd715ea1f4fd14a6b0`. A package release with different bytes or a server with
-ordinary semantic recall alone is not a supported substitute.
+Supported integration contract: [Engram `docs/private-semantic-recall.md` at
+`667ea9ec50802009e29c242d0b15d1112e8f18c9`](https://github.com/Zutfen-LLC/engram/blob/667ea9ec50802009e29c242d0b15d1112e8f18c9/docs/private-semantic-recall.md).
+Verify that the deployed Engram server and its compatible receipt readers implement that contract.
+This integration does not require a particular embedding provider, local inference, Unix socket,
+sidecar, or hosting topology. Private recall means Engram-controlled query non-retention, not
+local-only processing. Engram may send the query to its operator-configured embedding provider,
+with no silent fallback. Do not assume that an external provider deletes the query or never discloses it.
+Zutfen-hosted Engram must disclose hosted processing through the applicable signup agreement and
+data handling terms.
 
 ## Capabilities
 
@@ -18,15 +23,19 @@ ordinary semantic recall alone is not a supported substitute.
 
 ## Operator steps
 
-1. Follow the accepted Engram private semantic recall deployment contract, including compatible
-   schemas and receipt readers. Use an operator-controlled Unix-domain embedding sidecar matching the
-   exact active profile, model ID and dimensions. No external or TCP fallback embedding provider is
-   qualified for the private query path.
-2. Verify the actual serving database role has `log_parameter_max_length=0`,
-   `log_parameter_max_length_on_error=0`, and `temp_file_limit=0`. Qualify database extensions,
-   diagnostics, sidecar storage, proxy/ingress request capture, process dumps and swap separately.
-   Ensure sealed discovery and execution reach the same worker, and prohibit request-body, header,
-   and exception-local logging. A key rotation or worker mismatch can refuse a request safely.
+1. Verify that the deployed Engram service implements the private sealed-recall contract and that
+   its receipt readers are compatible. Engram operators control inference and hosting configuration;
+   qualify the controls and obligations applicable to that environment. Rakazo does not require a
+   local model, UDS, sidecar, or particular embedding provider.
+2. Verify the effective settings on a live PostgreSQL connection using the actual serving role: that
+   role's `current_setting('log_parameter_max_length')`,
+   `current_setting('log_parameter_max_length_on_error')`, and
+   `current_setting('temp_file_limit')` must each be `0`. Configuration-file values alone do not
+   establish effective settings. Verify sealed capability discovery and sealed execution are issued
+   by the same worker; reaching a merely compatible replica is not sufficient. Review diagnostics,
+   ingress capture, process dumps and swap with the Engram operator. Prohibit request-body, header,
+   and exception-local logging where operationally controlled. A key rotation or worker mismatch can
+   refuse a request safely.
 3. Set `SEMANTIC_MEMORY_TRUSTED_ORIGINS` on the Rakazo API and workers to the comma-separated exact
    verified origins (for example, `https://memory.example.test`). Require HTTPS except for explicit
    loopback development fixtures. Private endpoints also need the existing private-egress opt-in.
