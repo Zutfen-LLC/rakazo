@@ -6,7 +6,7 @@ import type {
   SemanticMemoryResult,
   SemanticMemorySaveRequest,
 } from "@rakazo/adapter-kit";
-import { byteLength, deadlineSignal } from "@rakazo/core";
+import { byteLength, deadlineSignal, withAbort } from "@rakazo/core";
 import { z } from "zod";
 import type { LocalServiceTrust } from "../../../network/local-service-endpoint.js";
 import { estimateTextTokens } from "../../../runtime/context/context-selection.js";
@@ -14,7 +14,13 @@ import {
   formatRecalledMemory,
   MAX_RECALLED_MEMORIES,
 } from "../../../runtime/context/history-compaction.prompt.js";
-import { EngramFailure, engramSession, pinEngramOrigin } from "./engram-client.js";
+import type { SealedRecallDeadline } from "./engram-client.js";
+import {
+  EngramFailure,
+  engramSession,
+  pinEngramOrigin,
+  sealedRecallDeadline,
+} from "./engram-client.js";
 
 export type EngramConfig = {
   baseUrl: string;
@@ -28,6 +34,10 @@ export type EngramConfig = {
 const MAX_BYTES = 8192;
 const MAX_TOKENS = 2048;
 const MAX_QUERY_BYTES = 16_384;
+// Provider objects are recreated at resolution; admit across all of them in this process.
+// No waiting query queue and no capacity reserved for a request that was refused.
+const MAX_ACTIVE_SEALED_RECALLS = 8;
+let activeSealedRecalls = 0;
 const itemSchema = z.object({
   id: z.uuid(),
   content: z.string(),
@@ -68,16 +78,19 @@ export class EngramMemoryProvider implements SemanticMemoryProvider {
     } as const;
   }
 
-  private async authorized(context: AdapterContext) {
-    const signal = deadlineSignal(12_000, context.signal);
+  private async authorized(context: AdapterContext, recallDeadline?: SealedRecallDeadline) {
+    const signal = recallDeadline?.signal ?? deadlineSignal(12_000, context.signal);
+    signal.throwIfAborted();
     const config = this.config;
     const pin = await pinEngramOrigin(config.baseUrl, {
       trust: config.trust,
       signal,
       allowPrivateEndpoint: process.env.MCP_ALLOW_PRIVATE_ENDPOINT === "true",
     });
-    const session = engramSession({ ...config, pin, signal });
-    const identity = await session.identity();
+    const session = engramSession({ ...config, pin, signal, recallDeadline });
+    const identity = recallDeadline
+      ? await withAbort(session.identity(), signal)
+      : await session.identity();
     if (
       identity.tenant_id !== config.bindingTenant ||
       identity.principal_id !== config.bindingPrincipal
@@ -101,9 +114,13 @@ export class EngramMemoryProvider implements SemanticMemoryProvider {
     const shared = request.scope === "shared";
     if (shared && !this.config.workspace && !this.config.teamId)
       return failed(new EngramFailure("denied"));
+    const deadline = sealedRecallDeadline(context.signal);
+    if (deadline.expired() || activeSealedRecalls >= MAX_ACTIVE_SEALED_RECALLS)
+      return failed(new EngramFailure("unavailable"));
+    activeSealedRecalls += 1;
     try {
       const limit = Math.min(request.limit, MAX_RECALLED_MEMORIES);
-      const session = await this.authorized(context);
+      const session = await withAbort(this.authorized(context, deadline), deadline.signal);
       const packet = await session.recall(query, {
         workspace: shared ? this.config.workspace : undefined,
         byte_budget: MAX_BYTES,
@@ -153,6 +170,7 @@ export class EngramMemoryProvider implements SemanticMemoryProvider {
         packet.receipt_status === "recorded" && packet.receipt_id
           ? { status: "recorded" as const, id: packet.receipt_id }
           : { status: "disabled" as const };
+      if (deadline.expired()) return failed(new EngramFailure("uncertain"));
       return {
         ok: true,
         value: results,
@@ -160,6 +178,8 @@ export class EngramMemoryProvider implements SemanticMemoryProvider {
       };
     } catch (error) {
       return failed(error);
+    } finally {
+      activeSealedRecalls -= 1;
     }
   }
 

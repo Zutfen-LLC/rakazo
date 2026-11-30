@@ -1,5 +1,5 @@
 import { createPublicKey } from "node:crypto";
-import { cancelResponseBody, deadlineSignal, readResponseWithin } from "@rakazo/core";
+import { cancelResponseBody, deadlineSignal, readResponseWithin, withAbort } from "@rakazo/core";
 import { z } from "zod";
 import type {
   LocalServicePin,
@@ -20,6 +20,16 @@ const REMEMBER = "/v1/remember";
 const WHOAMI = "/whoami";
 const LOOPS = new Set(["127.0.0.1", "[::1]"]);
 const REQUEST_TIMEOUT = 8_000;
+
+export function sealedRecallDeadline(parent: AbortSignal) {
+  const expires = performance.now() + REQUEST_TIMEOUT;
+  const signal = deadlineSignal(REQUEST_TIMEOUT, parent);
+  // A timer callback can be delayed by a busy JS event loop. The check at the
+  // submission and delivery boundaries must still honor elapsed wall time.
+  return { signal, expired: () => signal.aborted || performance.now() >= expires };
+}
+
+export type SealedRecallDeadline = ReturnType<typeof sealedRecallDeadline>;
 const RESPONSE_LIMIT = 256 * 1024;
 
 type FailureKind = "unsupported" | "unavailable" | "denied" | "invalid" | "uncertain";
@@ -96,17 +106,21 @@ export function engramSession({
   pin,
   signal: parent,
   fetch: transport,
+  recallDeadline,
 }: {
   baseUrl: string;
   apiKey: string;
   pin: LocalServicePin;
   signal?: AbortSignal;
   fetch?: typeof fetch;
+  recallDeadline?: SealedRecallDeadline;
 }) {
   const origin = normalizeOrigin(baseUrl);
-  const deadline = deadlineSignal(REQUEST_TIMEOUT, parent);
+  const deadline = recallDeadline?.signal ?? deadlineSignal(REQUEST_TIMEOUT, parent);
+  const expired = () => recallDeadline?.expired() ?? deadline.aborted;
   let status: number | undefined;
   let posted = false;
+  let recalling = false;
   const safeFetch = async (input: string, init: RequestInit = {}): Promise<Response> => {
     requireOrigin(origin);
     const target = new URL(input);
@@ -125,7 +139,10 @@ export function engramSession({
       target.password
     )
       throw new EngramFailure("denied");
-    const signal = init.signal ? AbortSignal.any([deadline, init.signal]) : deadline;
+    const recallExchange = recalling || recallDeadline !== undefined;
+    const signal =
+      !recallExchange && init.signal ? AbortSignal.any([deadline, init.signal]) : deadline;
+    if (recallExchange && expired()) throw new EngramFailure("unavailable");
     signal.throwIfAborted();
     const headers = new Headers(init.headers);
     headers.set("cache-control", "no-store");
@@ -138,6 +155,10 @@ export function engramSession({
       redirect: "error",
       credentials: "omit",
     });
+    if (recallExchange && expired()) {
+      cancelResponseBody(response);
+      throw new EngramFailure(posted ? "uncertain" : "unavailable");
+    }
     status = response.status;
     if (response.redirected || (response.url && response.url !== input)) {
       cancelResponseBody(response);
@@ -192,12 +213,19 @@ export function engramSession({
       }
     },
     async recall(query: string, options: PrivacyRecallOptions) {
+      if (recalling || expired()) throw new EngramFailure("unavailable");
+      recalling = true;
       posted = false;
       status = undefined;
       try {
-        return await client.privacyRecall(query, options);
+        const result = await withAbort(client.privacyRecall(query, options), deadline);
+        if (expired()) throw new EngramFailure("uncertain");
+        return result;
       } catch {
+        if (expired()) throw new EngramFailure(posted ? "uncertain" : "unavailable");
         throw new EngramFailure(status === 200 && !posted ? "invalid" : outcome(status, posted));
+      } finally {
+        recalling = false;
       }
     },
     async remember(content: string, options: Parameters<typeof client.remember>[1]) {

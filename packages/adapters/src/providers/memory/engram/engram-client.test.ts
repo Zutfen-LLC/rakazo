@@ -1,6 +1,8 @@
 import { generateKeyPairSync, randomUUID } from "node:crypto";
+import { deferred } from "@rakazo/core/test-async";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { engramSession, normalizeOrigin } from "./engram-client.js";
+import { EngramMemoryProvider } from "./engram-memory-provider.js";
 
 const baseUrl = "http://127.0.0.1:1";
 const apiKey = "eng_fixture_secret";
@@ -24,7 +26,10 @@ const packet = () =>
     items: [],
   });
 
-function session(handler: (path: string, init: RequestInit) => Response | Promise<Response>) {
+function session(
+  handler: (path: string, init: RequestInit) => Response | Promise<Response>,
+  signal?: AbortSignal,
+) {
   vi.stubEnv("SEMANTIC_MEMORY_TRUSTED_ORIGINS", baseUrl);
   const calls: string[] = [];
   const fetch = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
@@ -38,13 +43,16 @@ function session(handler: (path: string, init: RequestInit) => Response | Promis
     return handler(path, init);
   });
   return {
-    client: engramSession({ baseUrl, apiKey, pin: { trust: "private" }, fetch }),
+    client: engramSession({ baseUrl, apiKey, pin: { trust: "private" }, fetch, signal }),
     calls,
     fetch,
   };
 }
 
-afterEach(() => vi.unstubAllEnvs());
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
+});
 
 describe("native sealed SDK transport", () => {
   it("discovers for each call and never places the conversation query outside the sealed envelope", async () => {
@@ -122,4 +130,141 @@ describe("native sealed SDK transport", () => {
     await expect(client.identity()).rejects.toMatchObject({ kind: "denied" });
     expect(fetch).not.toHaveBeenCalled();
   });
+});
+
+it.each([false, true])(
+  "settles caller cancellation at the submission boundary (%s)",
+  async (posted) => {
+    const stop = new AbortController();
+    const arrived = deferred<void>();
+    const release = deferred<Response>();
+    const { client, calls } = session((path) => {
+      if (posted && path.endsWith("privacy-capability")) return capability();
+      arrived.resolve();
+      return release.promise;
+    }, stop.signal);
+    const pending = client.recall(canary, {});
+    await arrived.promise;
+    stop.abort();
+    try {
+      await expect(pending).rejects.toMatchObject({ kind: posted ? "uncertain" : "unavailable" });
+    } finally {
+      release.resolve(posted ? packet() : capability());
+      await pending.catch(() => undefined);
+    }
+    expect(calls.filter((path) => path.endsWith("/privacy/v1"))).toHaveLength(posted ? 1 : 0);
+  },
+  1000,
+);
+
+it("caps concurrent admitted recalls without queuing and releases admission", async () => {
+  const tenant = randomUUID();
+  const principal = randomUUID();
+  const hold = deferred<void>();
+  const admitted = deferred<void>();
+  const posts: string[] = [];
+  let starts = 0;
+  vi.stubEnv("SEMANTIC_MEMORY_TRUSTED_ORIGINS", baseUrl);
+  vi.stubEnv("MCP_ALLOW_PRIVATE_ENDPOINT", "true");
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (url: string) => {
+      const path = new URL(url).pathname;
+      if (path === "/whoami") {
+        if (++starts === 8) admitted.resolve();
+        await hold.promise;
+        return Response.json({
+          tenant_id: tenant,
+          principal_id: principal,
+          principal_type: "agent",
+          api_key_id: randomUUID(),
+          scopes: ["read", "write"],
+        });
+      }
+      if (path.endsWith("privacy-capability")) return capability();
+      posts.push(path);
+      return packet();
+    }),
+  );
+  const recall = () =>
+    new EngramMemoryProvider({
+      baseUrl,
+      apiKey,
+      trust: "private",
+      bindingTenant: tenant,
+      bindingPrincipal: principal,
+    }).recall(
+      { query: canary, scope: "isolated", limit: 1, botId: randomUUID() },
+      {
+        signal: new AbortController().signal,
+        operationId: randomUUID(),
+        traceId: randomUUID(),
+        spaceId: randomUUID(),
+        userId: randomUUID(),
+      },
+    );
+  const first = Array.from({ length: 8 }, recall);
+  await admitted.promise;
+  const overflow = recall();
+  hold.resolve();
+  expect(await overflow).toMatchObject({ ok: false, failureKind: "unavailable" });
+  expect((await Promise.all(first)).every((result) => result.ok)).toBe(true);
+  expect(posts).toHaveLength(8);
+  expect((await recall()).ok).toBe(true);
+  expect(posts).toHaveLength(9);
+});
+
+it("propagates one deadline through identity, capability and a slow POST body", async () => {
+  const tenant = randomUUID();
+  const principal = randomUUID();
+  const stop = new AbortController();
+  const readStarted = deferred<void>();
+  const signals: Array<AbortSignal | null | undefined> = [];
+  const paths: string[] = [];
+  const cancelled = vi.fn();
+  vi.stubEnv("SEMANTIC_MEMORY_TRUSTED_ORIGINS", baseUrl);
+  vi.stubEnv("MCP_ALLOW_PRIVATE_ENDPOINT", "true");
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (url: string, init: RequestInit) => {
+      signals.push(init.signal);
+      const path = new URL(url).pathname;
+      paths.push(path);
+      if (path === "/whoami")
+        return Response.json({
+          tenant_id: tenant,
+          principal_id: principal,
+          principal_type: "agent",
+          api_key_id: randomUUID(),
+          scopes: ["read", "write"],
+        });
+      if (path.endsWith("privacy-capability")) return capability();
+      return new Response(
+        new ReadableStream({ pull: () => readStarted.resolve(), cancel: cancelled }),
+      );
+    }),
+  );
+  const pending = new EngramMemoryProvider({
+    baseUrl,
+    apiKey,
+    trust: "private",
+    bindingTenant: tenant,
+    bindingPrincipal: principal,
+  }).recall(
+    { query: canary, scope: "isolated", limit: 1, botId: randomUUID() },
+    {
+      signal: stop.signal,
+      operationId: randomUUID(),
+      traceId: randomUUID(),
+      spaceId: randomUUID(),
+      userId: randomUUID(),
+    },
+  );
+  await readStarted.promise;
+  stop.abort(new DOMException("Synthetic deadline expired", "TimeoutError"));
+  expect(await pending).toMatchObject({ ok: false, failureKind: "uncertain" });
+  expect(paths).toEqual(["/whoami", "/v1/recall/privacy-capability", "/v1/recall/privacy/v1"]);
+  expect(signals[0]?.aborted).toBe(true);
+  expect(signals.every((signal) => signal === signals[0])).toBe(true);
+  expect(cancelled).toHaveBeenCalledTimes(1);
 });
