@@ -85,12 +85,12 @@ export class EngramMemoryProvider implements SemanticMemoryProvider {
     const pin = await pinEngramOrigin(config.baseUrl, {
       trust: config.trust,
       signal,
+      awaitLookup: recallDeadline !== undefined,
       allowPrivateEndpoint: process.env.MCP_ALLOW_PRIVATE_ENDPOINT === "true",
     });
+    if (recallDeadline?.expired()) throw recallDeadline.failure();
     const session = engramSession({ ...config, pin, signal, recallDeadline });
-    const identity = recallDeadline
-      ? await withAbort(session.identity(), signal)
-      : await session.identity();
+    const identity = await session.identity();
     if (
       identity.tenant_id !== config.bindingTenant ||
       identity.principal_id !== config.bindingPrincipal
@@ -114,13 +114,35 @@ export class EngramMemoryProvider implements SemanticMemoryProvider {
     const shared = request.scope === "shared";
     if (shared && !this.config.workspace && !this.config.teamId)
       return failed(new EngramFailure("denied"));
-    const deadline = sealedRecallDeadline(context.signal);
-    if (deadline.expired() || activeSealedRecalls >= MAX_ACTIVE_SEALED_RECALLS)
+    if (context.signal.aborted || activeSealedRecalls >= MAX_ACTIVE_SEALED_RECALLS)
       return failed(new EngramFailure("unavailable"));
+    const deadline = sealedRecallDeadline(context.signal);
     activeSealedRecalls += 1;
+    // The slot belongs to the operation, not the caller's deadline race. In particular,
+    // cancelling the caller cannot stop an outstanding DNS lookup or WebCrypto operation.
+    const operation = this.recallWithin(request, context, deadline, query, shared).finally(() => {
+      activeSealedRecalls -= 1;
+    });
+    try {
+      const result = await withAbort(operation, deadline.signal);
+      return deadline.expired() ? failed(deadline.failure()) : result;
+    } catch (error) {
+      return failed(deadline.expired() ? deadline.failure() : error);
+    } finally {
+      deadline.dispose();
+    }
+  }
+
+  private async recallWithin(
+    request: SemanticMemoryRecallRequest,
+    context: AdapterContext,
+    deadline: SealedRecallDeadline,
+    query: string,
+    shared: boolean,
+  ): Promise<SemanticMemoryResponse<SemanticMemoryResult[]>> {
     try {
       const limit = Math.min(request.limit, MAX_RECALLED_MEMORIES);
-      const session = await withAbort(this.authorized(context, deadline), deadline.signal);
+      const session = await this.authorized(context, deadline);
       const packet = await session.recall(query, {
         workspace: shared ? this.config.workspace : undefined,
         byte_budget: MAX_BYTES,
@@ -170,7 +192,6 @@ export class EngramMemoryProvider implements SemanticMemoryProvider {
         packet.receipt_status === "recorded" && packet.receipt_id
           ? { status: "recorded" as const, id: packet.receipt_id }
           : { status: "disabled" as const };
-      if (deadline.expired()) return failed(new EngramFailure("uncertain"));
       return {
         ok: true,
         value: results,
@@ -178,8 +199,6 @@ export class EngramMemoryProvider implements SemanticMemoryProvider {
       };
     } catch (error) {
       return failed(error);
-    } finally {
-      activeSealedRecalls -= 1;
     }
   }
 

@@ -22,7 +22,7 @@ import {
   MCP_APP_READ_TIMEOUT_MS,
   normalizeHost,
 } from "@rakazo/contracts";
-import { cancelResponseBody } from "@rakazo/core";
+import { cancelResponseBody, cancelResponseBodyAndWait } from "@rakazo/core";
 import { Agent } from "undici";
 import { sensitiveQueryParameter } from "../integrations/connector-http.js";
 import { combineSignals } from "../integrations/connector-safety.js";
@@ -33,7 +33,11 @@ import {
   withPinnedDnsLookup,
 } from "../network/network-address.js";
 import { createCheckedProxyDispatcher } from "../network/proxy-dispatcher.js";
-import { dispatcherFetch, fetchPairedWithDispatcher } from "../network/undici-fetch.js";
+import {
+  dispatcherFetch,
+  fetchPairedWithDispatcher,
+  withDispatchGuard,
+} from "../network/undici-fetch.js";
 import { composioMcpToolFields } from "../providers/integration/composio/composio-batch.js";
 import { credentialDigest } from "../secrets/credential-digest.js";
 import { mcpToolAppResourceUri, mcpToolVisibleToModel } from "./mcp-app.js";
@@ -680,6 +684,7 @@ export function createSafeRemoteFetch(
   beforeSend?: () => void,
   /** The HTTP client's waits for headers and between body chunks; its defaults otherwise. */
   responseTimeouts?: { headersTimeout: number; bodyTimeout: number },
+  dispatchGuard?: () => void,
 ): SafeRemoteFetch {
   const dispatcher = createCheckedProxyDispatcher(
     resolve,
@@ -702,8 +707,8 @@ export function createSafeRemoteFetch(
       response = usePackageFetch
         ? await dispatcherFetch(url, {
             ...requestInit,
-            dispatcher,
-          } as RequestInit & { dispatcher: Agent })
+            dispatcher: withDispatchGuard(dispatcher, dispatchGuard),
+          } as RequestInit)
         : await withPinnedDnsLookup(url.hostname, addresses, () =>
             baseFetch!(url, requestInitWithHost(url, requestInit)),
           );
@@ -711,7 +716,7 @@ export function createSafeRemoteFetch(
       throw transportFailure(url, error);
     }
     if (response.status >= 300 && response.status < 400) {
-      cancelResponseBody(response);
+      await (dispatchGuard ? cancelResponseBodyAndWait(response) : cancelResponseBody(response));
       throw new ConnectorRedirectError();
     }
     return response;
@@ -747,6 +752,7 @@ export function createPrivateNetworkFetch(
   resolve: ResolveHostname = resolveHostname,
   /** As for `createSafeRemoteFetch`. */
   beforeSend?: () => void,
+  dispatchGuard?: () => void,
 ): SafeRemoteFetch {
   const dispatcher = new Agent({
     connect: { lookup: createAddressCheckedLookup(resolve, assertPrivateAddresses) },
@@ -769,8 +775,8 @@ export function createPrivateNetworkFetch(
       response = usePackageFetch
         ? await dispatcherFetch(url, {
             ...requestInit,
-            dispatcher,
-          } as RequestInit & { dispatcher: Agent })
+            dispatcher: withDispatchGuard(dispatcher, dispatchGuard),
+          } as RequestInit)
         : await withPinnedDnsLookup(url.hostname, addresses, () =>
             baseFetch!(url, requestInitWithHost(url, requestInit)),
           );
@@ -778,7 +784,7 @@ export function createPrivateNetworkFetch(
       throw transportFailure(url, error);
     }
     if (response.status >= 300 && response.status < 400) {
-      cancelResponseBody(response);
+      await (dispatchGuard ? cancelResponseBodyAndWait(response) : cancelResponseBody(response));
       throw new RemoteRequestSentError("Private fetch redirects are not allowed");
     }
     return response;

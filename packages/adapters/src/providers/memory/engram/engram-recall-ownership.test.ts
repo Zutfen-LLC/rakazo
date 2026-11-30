@@ -1,6 +1,9 @@
 import { generateKeyPairSync, randomUUID } from "node:crypto";
+import { once } from "node:events";
+import { createServer } from "node:http";
 import { setImmediate } from "node:timers/promises";
 import { deferred } from "@rakazo/core/test-async";
+import { Agent } from "undici";
 import { afterEach, expect, it, vi } from "vitest";
 import { EngramMemoryProvider } from "./engram-memory-provider.js";
 
@@ -27,24 +30,15 @@ function fixture(
   ) => Response | Promise<Response>,
   baseUrl = "http://127.0.0.1:1",
 ) {
-  const tenant = randomUUID();
-  const principal = randomUUID();
+  const { start, batch, identity } = providerFixture(baseUrl);
   const paths: string[] = [];
-  vi.stubEnv("SEMANTIC_MEMORY_TRUSTED_ORIGINS", baseUrl);
-  vi.stubEnv("MCP_ALLOW_PRIVATE_ENDPOINT", "true");
   vi.stubGlobal("fetch", async (url: string | URL, init: RequestInit) => {
     const path = new URL(url).pathname;
     paths.push(path);
     let response: Response;
     switch (path) {
       case identityPath:
-        response = Response.json({
-          tenant_id: tenant,
-          principal_id: principal,
-          principal_type: "agent",
-          api_key_id: randomUUID(),
-          scopes: ["read", "write"],
-        });
+        response = Response.json(identity);
         break;
       case discoveryPath:
         response = Response.json({
@@ -71,6 +65,21 @@ function fixture(
     if (!init.signal) throw new Error("missing request signal");
     return intercept?.(path, response, init.signal) ?? response;
   });
+  return { start, batch, paths };
+}
+
+function providerFixture(baseUrl: string) {
+  const tenant = randomUUID();
+  const principal = randomUUID();
+  const identity = {
+    tenant_id: tenant,
+    principal_id: principal,
+    principal_type: "agent",
+    api_key_id: randomUUID(),
+    scopes: ["read", "write"],
+  };
+  vi.stubEnv("SEMANTIC_MEMORY_TRUSTED_ORIGINS", baseUrl);
+  vi.stubEnv("MCP_ALLOW_PRIVATE_ENDPOINT", "true");
   const start = (stop = new AbortController()) => ({
     stop,
     result: new EngramMemoryProvider({
@@ -91,7 +100,7 @@ function fixture(
     ),
   });
   const batch = (size = 8) => Array.from({ length: size }, () => start());
-  return { start, batch, paths };
+  return { start, batch, identity };
 }
 
 const unavailable = { ok: false, failureKind: "unavailable" };
@@ -257,11 +266,22 @@ it("holds admission until asynchronous POST response-body cancellation finishes"
   const gate = deferred<void>();
   const entered = deferred<void>();
   let posts = 0;
+  let reads = 0;
   const cancel = vi.fn(() => gate.promise);
   const { batch, start, paths } = fixture((path, response) => {
     if (path !== postPath || ++posts > 8) return response;
-    if (posts === 8) entered.resolve();
-    return new Response(new ReadableStream({ cancel }));
+    return new Response(
+      new ReadableStream(
+        {
+          pull() {
+            if (++reads === 8) entered.resolve();
+            return gate.promise;
+          },
+          cancel,
+        },
+        { highWaterMark: 0 },
+      ),
+    );
   });
   const first = batch();
   await entered.promise;
@@ -281,4 +301,119 @@ it("holds admission until asynchronous POST response-body cancellation finishes"
   expect(posts).toBe(8);
   await expect(start().result).resolves.toMatchObject({ ok: true });
   expect(posts).toBe(9);
+});
+
+it.each(["parent cancellation", "elapsed deadline before timer dispatch"])(
+  "does not submit a successfully sealed query after %s",
+  async (condition) => {
+    const gate = deferred<void>();
+    const entered = deferred<void>();
+    const encrypt = crypto.subtle.encrypt.bind(crypto.subtle);
+    vi.spyOn(crypto.subtle, "encrypt").mockImplementation(async (...args) => {
+      const encrypted = await encrypt(...args);
+      if (typeof args[0] === "object" && args[0].name === "AES-GCM") {
+        entered.resolve();
+        await gate.promise;
+      }
+      return encrypted;
+    });
+    const { start, paths } = fixture();
+    const call = start();
+    await entered.promise;
+    try {
+      if (condition === "parent cancellation") {
+        call.stop.abort();
+        await expect(call.result).resolves.toMatchObject(unavailable);
+      } else {
+        vi.spyOn(performance, "now").mockReturnValue(performance.now() + 8_000);
+      }
+    } finally {
+      gate.resolve();
+      await setImmediate();
+    }
+    await expect(call.result).resolves.toMatchObject(unavailable);
+    expect(paths).toEqual([identityPath, discoveryPath]);
+  },
+);
+
+it("does not re-dispatch a sealed POST when real Fetch receives HTTP 421", async () => {
+  const paths: string[] = [];
+  const server = createServer((request, reply) => {
+    const path = request.url ?? "";
+    paths.push(path);
+    request.resume();
+    reply.setHeader("content-type", "application/json");
+    if (path === identityPath) {
+      reply.end(JSON.stringify(identity));
+    } else if (path === discoveryPath) {
+      reply.end(
+        JSON.stringify({
+          contract: "semantic-recall-sealed-v1",
+          ready: true,
+          public_key: publicKey,
+        }),
+      );
+    } else {
+      reply.writeHead(421).end("{}");
+    }
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const address = server.address();
+  if (!address || typeof address === "string") throw new Error("expected an IP socket");
+  const { start, identity } = providerFixture(`http://127.0.0.1:${address.port}`);
+  try {
+    await expect(start().result).resolves.toMatchObject(uncertain);
+    expect(paths).toEqual([identityPath, discoveryPath, postPath]);
+  } finally {
+    server.closeAllConnections();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+it("awaits the real HTTP dispatcher's cleanup before reusing admission", async () => {
+  const gate = deferred<void>();
+  const entered = deferred<void>();
+  let closes = 0;
+  let requests = 0;
+  const originalClose = Agent.prototype.close;
+  const close = vi.spyOn(Agent.prototype, "close");
+  Reflect.apply(close.mockImplementation, close, [
+    async function (this: Agent) {
+      await new Promise<void>((resolve, reject) => {
+        Reflect.apply(originalClose, this, [
+          (error?: Error) => (error ? reject(error) : resolve()),
+        ]);
+      });
+      if (++closes === 8) entered.resolve();
+      await gate.promise;
+    },
+  ]);
+  const server = createServer((_request, reply) => {
+    requests += 1;
+    reply.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(identity));
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const address = server.address();
+  if (!address || typeof address === "string") throw new Error("expected an IP socket");
+  const { start, batch, identity } = providerFixture(`http://127.0.0.1:${address.port}`);
+  const first = batch();
+  try {
+    await entered.promise;
+    for (const call of first) call.stop.abort();
+    await Promise.all(
+      first.map(({ result }) => expect(result).resolves.toMatchObject(unavailable)),
+    );
+    await expect(start().result).resolves.toMatchObject(unavailable);
+    expect(requests).toBe(8);
+    gate.resolve();
+    await setImmediate();
+    await expect(start().result).resolves.toMatchObject({ ok: false });
+    expect(requests).toBe(10); // A fresh identity and discovery, but no valid capability or POST.
+  } finally {
+    gate.resolve();
+    server.closeAllConnections();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
 });
