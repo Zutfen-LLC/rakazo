@@ -1,11 +1,12 @@
 # Configure a per-bot Engram connection
 
-Supported integration contract: the Engram private sealed-recall API and receipt contract. Verify
-that the deployed Engram server and its compatible receipt readers implement that contract. This
-integration does not require a particular embedding provider, local inference, Unix socket, sidecar,
-or hosting topology. Private recall means Engram-controlled query non-retention, not local-only
-processing. Engram may send the query to its operator-configured embedding provider, with no
-silent fallback. Do not assume that an external provider deletes the query or never discloses it.
+Supported integration contract: [Engram `docs/private-semantic-recall.md` at
+`667ea9ec50802009e29c242d0b15d1112e8f18c9`](https://github.com/Zutfen-LLC/engram/blob/667ea9ec50802009e29c242d0b15d1112e8f18c9/docs/private-semantic-recall.md).
+Verify that the deployed Engram server and its compatible receipt readers implement that contract.
+This integration does not require a particular embedding provider, local inference, Unix socket,
+sidecar, or hosting topology. Private recall means Engram-controlled query non-retention, not
+local-only processing. Engram may send the query to its operator-configured embedding provider,
+with no silent fallback. Do not assume that an external provider deletes the query or never discloses it.
 Zutfen-hosted Engram must disclose hosted processing through the applicable signup agreement and
 data handling terms.
 
@@ -26,10 +27,15 @@ data handling terms.
    its receipt readers are compatible. Engram operators control inference and hosting configuration;
    qualify the controls and obligations applicable to that environment. Rakazo does not require a
    local model, UDS, sidecar, or particular embedding provider.
-2. Review applicable database logging and temporary-storage settings, diagnostics, ingress capture,
-   process dumps and swap with the Engram operator. Ensure sealed discovery and execution reach a
-   compatible service instance. Prohibit request-body, header, and exception-local logging where
-   operationally controlled. A key rotation or incompatible worker can refuse a request safely.
+2. Verify the effective settings on a live PostgreSQL connection using the actual serving role: that
+   role's `current_setting('log_parameter_max_length')`,
+   `current_setting('log_parameter_max_length_on_error')`, and
+   `current_setting('temp_file_limit')` must each be `0`. Configuration-file values alone do not
+   establish effective settings. Verify sealed capability discovery and sealed execution are issued
+   by the same worker; reaching a merely compatible replica is not sufficient. Review diagnostics,
+   ingress capture, process dumps and swap with the Engram operator. Prohibit request-body, header,
+   and exception-local logging where operationally controlled. A key rotation or worker mismatch can
+   refuse a request safely.
 3. Set `SEMANTIC_MEMORY_TRUSTED_ORIGINS` on the Rakazo API and workers to the comma-separated exact
    verified origins (for example, `https://memory.example.test`). Require HTTPS except for explicit
    loopback development fixtures. Private endpoints also need the existing private-egress opt-in.
