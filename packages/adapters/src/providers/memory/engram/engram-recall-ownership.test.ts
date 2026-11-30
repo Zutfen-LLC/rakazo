@@ -5,6 +5,7 @@ import { setImmediate } from "node:timers/promises";
 import { deferred } from "@rakazo/core/test-async";
 import { Agent } from "undici";
 import { afterEach, expect, it, vi } from "vitest";
+import * as undiciTransport from "../../../network/undici-fetch.js";
 import { EngramMemoryProvider } from "./engram-memory-provider.js";
 
 const lookup = vi.hoisted(() => vi.fn());
@@ -288,11 +289,13 @@ it("holds admission until asynchronous POST response-body cancellation finishes"
   try {
     for (const call of first) call.stop.abort();
     await Promise.all(first.map(({ result }) => expect(result).resolves.toMatchObject(uncertain)));
+    // Drain the aborted read's rejection continuations while stream cancellation stays pending.
+    await setImmediate();
+    expect(cancel).toHaveBeenCalledTimes(8);
     const next = start();
     await setImmediate();
     next.stop.abort();
     await expect(next.result).resolves.toMatchObject(unavailable);
-    expect(cancel).toHaveBeenCalledTimes(8);
     expect(paths.filter((path) => path === identityPath)).toHaveLength(8);
   } finally {
     gate.resolve();
@@ -336,40 +339,55 @@ it.each(["parent cancellation", "elapsed deadline before timer dispatch"])(
   },
 );
 
-it("does not re-dispatch a sealed POST when real Fetch receives HTTP 421", async () => {
-  const paths: string[] = [];
-  const server = createServer((request, reply) => {
-    const path = request.url ?? "";
-    paths.push(path);
-    request.resume();
-    reply.setHeader("content-type", "application/json");
-    if (path === identityPath) {
-      reply.end(JSON.stringify(identity));
-    } else if (path === discoveryPath) {
-      reply.end(
-        JSON.stringify({
-          contract: "semantic-recall-sealed-v1",
-          ready: true,
-          public_key: publicKey,
-        }),
-      );
-    } else {
-      reply.writeHead(421).end("{}");
+it.each(["HTTP 421", "forced second dispatch"])(
+  "sends only one sealed POST on %s",
+  async (mode) => {
+    const paths: string[] = [];
+    if (mode === "forced second dispatch") {
+      const fetch = undiciTransport.dispatcherFetch;
+      vi.spyOn(undiciTransport, "dispatcherFetch").mockImplementation(async (input, init) => {
+        const response = await fetch(input, init);
+        if (init?.method !== "POST") return response;
+        await response.arrayBuffer();
+        // Drive the same per-request dispatcher twice, without a second SDK call or discovery.
+        return fetch(input, init);
+      });
     }
-  });
-  server.listen(0, "127.0.0.1");
-  await once(server, "listening");
-  const address = server.address();
-  if (!address || typeof address === "string") throw new Error("expected an IP socket");
-  const { start, identity } = providerFixture(`http://127.0.0.1:${address.port}`);
-  try {
-    await expect(start().result).resolves.toMatchObject(uncertain);
-    expect(paths).toEqual([identityPath, discoveryPath, postPath]);
-  } finally {
-    server.closeAllConnections();
-    await new Promise<void>((resolve) => server.close(() => resolve()));
-  }
-});
+    const server = createServer((request, reply) => {
+      const path = request.url ?? "";
+      paths.push(path);
+      request.resume();
+      reply.setHeader("content-type", "application/json");
+      if (path === identityPath) {
+        reply.end(JSON.stringify(identity));
+      } else if (path === discoveryPath) {
+        reply.end(
+          JSON.stringify({
+            contract: "semantic-recall-sealed-v1",
+            ready: true,
+            public_key: publicKey,
+          }),
+        );
+      } else {
+        // The peer has already received the entire POST, including the sealed envelope.
+        request.on("end", () => reply.writeHead(mode === "HTTP 421" ? 421 : 200).end("{}"));
+      }
+    });
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    const address = server.address();
+    if (!address || typeof address === "string") throw new Error("expected an IP socket");
+    const { start, identity } = providerFixture(`http://127.0.0.1:${address.port}`);
+    try {
+      const result = await start().result;
+      expect(paths).toEqual([identityPath, discoveryPath, postPath]);
+      expect(result).toMatchObject(uncertain);
+    } finally {
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  },
+);
 
 it("awaits the real HTTP dispatcher's cleanup before reusing admission", async () => {
   const gate = deferred<void>();
