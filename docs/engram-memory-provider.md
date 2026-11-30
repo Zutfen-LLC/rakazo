@@ -3,8 +3,11 @@
 Supported integration contract: the Engram private sealed-recall API and receipt contract. Verify
 that the deployed Engram server and its compatible receipt readers implement that contract. This
 integration does not require a particular embedding provider, local inference, Unix socket, sidecar,
-or hosting topology. The Engram operator controls inference configuration; hosted-service privacy,
-retention, and logging obligations must be disclosed and qualified by that operator.
+or hosting topology. Private recall means Engram-controlled query non-retention, not local-only
+processing. Engram may send the query to its operator-configured embedding provider, with no
+silent fallback. Do not assume that an external provider deletes the query or never discloses it.
+Zutfen-hosted Engram must disclose hosted processing through the applicable signup agreement and
+data handling terms.
 
 ## Capabilities
 
