@@ -1,5 +1,5 @@
 import { deadlineSignal, withAbort } from "./async.js";
-import { cancelResponseBody } from "./http-response.js";
+import { cancelResponseBody, cancelResponseBodyAndWait } from "./http-response.js";
 
 /** A response refused for being over its byte budget. The message says whose response it was. */
 export class ResponseTooLargeError extends Error {
@@ -9,7 +9,7 @@ export class ResponseTooLargeError extends Error {
   }
 }
 
-/** Read a response within a byte budget, releasing failed streams without waiting for cancellation.
+/** Read a response within a byte budget, releasing failed streams without waiting by default.
  * Callers own header validation and wrap lazy read operations in their request deadline.
  */
 export async function readBoundedResponseBytes(
@@ -18,6 +18,7 @@ export async function readBoundedResponseBytes(
     maxBytes: number;
     tooLargeMessage: string;
     read: <T>(operation: () => Promise<T>) => Promise<T>;
+    awaitCancellation?: boolean;
   },
 ): Promise<Uint8Array> {
   const { maxBytes, tooLargeMessage, read } = options;
@@ -41,7 +42,8 @@ export async function readBoundedResponseBytes(
     }
   } catch (error) {
     try {
-      void Promise.resolve(reader.cancel()).catch(() => undefined);
+      const cancelled = Promise.resolve(reader.cancel()).catch(() => undefined);
+      if (options.awaitCancellation) await cancelled;
     } catch {
       // Best-effort release, including injected streams that throw synchronously.
     }
@@ -63,7 +65,13 @@ export async function readBoundedResponseBytes(
   return bytes;
 }
 
-type ReadWithinOptions = { maxBytes: number; tooLargeMessage: string; signal?: AbortSignal };
+type ReadWithinOptions = {
+  maxBytes: number;
+  tooLargeMessage: string;
+  signal?: AbortSignal;
+  /** The caller owns a separate deadline race; hold its operation through stream cleanup. */
+  awaitCancellation?: boolean;
+};
 
 /**
  * Read a response within a byte budget, refusing an oversized declared length before reading and
@@ -76,12 +84,14 @@ export async function readResponseWithin(
   const { maxBytes, tooLargeMessage, signal } = options;
   const declared = Number(response.headers.get("content-length") ?? 0);
   if (Number.isFinite(declared) && declared > maxBytes) {
-    cancelResponseBody(response);
+    if (options.awaitCancellation) await cancelResponseBodyAndWait(response);
+    else cancelResponseBody(response);
     throw new ResponseTooLargeError(tooLargeMessage);
   }
   return readBoundedResponseBytes(response, {
     maxBytes,
     tooLargeMessage,
+    awaitCancellation: options.awaitCancellation,
     read: signal ? (operation) => withAbort(operation(), signal) : (operation) => operation(),
   });
 }

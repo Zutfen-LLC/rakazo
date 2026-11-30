@@ -68,3 +68,18 @@ A history clear is local. No automatic external history or summary is written un
 so it has nothing to purge. Deliberate saves and authorized audit metadata remain governed by Engram.
 R01 historical origins, including pending or ambiguous writes, remain assigned to their original
 cleanup authority regardless of the current bot connection.
+
+## Rakazo client concurrency
+
+Each Rakazo process admits at most eight outstanding sealed recalls across all Engram provider
+instances. Excess calls fail immediately; there is no waiting queue. Rakazo stops waiting at the
+caller's earlier cancellation or deadline, or after eight seconds at most. The operation keeps its
+slot until local work settles, including any outstanding DNS lookup or sealing work, response-body
+cleanup, and dispatcher closure. Non-cancellable local work can therefore hold a slot after the
+caller has already received a failure.
+
+Cancellation before possible submission is unavailable. Once the HTTP client may have submitted the
+sealed POST, a cancelled or timed-out outcome is uncertain; a late result is discarded. Rakazo does
+not resend the query. Closing the client connection does not prove that Engram or its inference
+provider stopped processing it. This limit is per Rakazo process, not an Engram worker, remote
+inference provider, or fleet-wide execution limit.

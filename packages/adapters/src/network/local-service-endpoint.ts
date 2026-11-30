@@ -8,6 +8,7 @@ import {
   isNonPublicAddress,
   normalizeHost,
 } from "@rakazo/contracts";
+import { Agent } from "undici";
 import type { SafeRemoteFetch } from "../mcp/remote-mcp.js";
 import {
   createPrivateNetworkFetch,
@@ -18,6 +19,12 @@ import { MemoryProviderPrivateEndpointRequiredError } from "../providers/memory/
 import { withAbort } from "../web/web-ssrf.js";
 import type { ResolvedAddress, ResolveHostname } from "./network-address.js";
 import { egressRefused } from "./network-address.js";
+import {
+  dispatcherFetch,
+  fetchPairedWithDispatcher,
+  isNodeFetch,
+  withDispatchGuard,
+} from "./undici-fetch.js";
 
 /**
  * Self-hosted ("local") memory services. Hostnames are resolved once, classified by the
@@ -108,10 +115,16 @@ async function resolveAddresses(
   host: string,
   resolve: ResolveHostname,
   signal: AbortSignal | undefined,
+  awaitLookup: boolean | undefined,
 ): Promise<ResolvedAddress[]> {
   let addresses: ResolvedAddress[];
   try {
-    addresses = await withAbort(resolve(host), signal ?? AbortSignal.timeout(LOCAL_DNS_TIMEOUT_MS));
+    signal?.throwIfAborted();
+    const lookup = resolve(host);
+    addresses = await (awaitLookup
+      ? lookup
+      : withAbort(lookup, signal ?? AbortSignal.timeout(LOCAL_DNS_TIMEOUT_MS)));
+    signal?.throwIfAborted();
   } catch {
     throw new Error(UNRESOLVED_ERROR);
   }
@@ -127,7 +140,7 @@ async function resolveAddresses(
  */
 async function classifyLocalServiceHost(
   baseUrl: string,
-  options: { resolveHostname?: ResolveHostname; signal?: AbortSignal },
+  options: { resolveHostname?: ResolveHostname; signal?: AbortSignal; awaitLookup?: boolean },
 ): Promise<LocalServicePin> {
   assertLocalServiceBaseUrlSync(baseUrl);
   const url = parseServiceBaseUrl(baseUrl);
@@ -141,6 +154,7 @@ async function classifyLocalServiceHost(
           host,
           options.resolveHostname ?? defaultResolveHostname,
           options.signal,
+          options.awaitLookup,
         );
   if (addresses.some((entry) => isAlwaysBlockedAddress(entry.address))) {
     throw egressRefused(host, new Error(BLOCKED_TARGET_ERROR));
@@ -172,6 +186,8 @@ export async function pinLocalServiceHost(
     resolveHostname?: ResolveHostname;
     signal?: AbortSignal;
     trust?: LocalServiceTrust;
+    /** A caller with its own deadline race can retain ownership of uncancellable DNS work. */
+    awaitLookup?: boolean;
   } = {},
 ): Promise<LocalServicePin> {
   const pin = await classifyLocalServiceHost(baseUrl, options);
@@ -259,6 +275,51 @@ export async function fetchLocalService(
   } catch (error) {
     await safe.close().catch(() => undefined);
     throw error;
+  }
+}
+
+/** Scoped transport for callers that must own the exchange through body and dispatcher cleanup.
+ * `consume` must drain or cancel the body before returning. The guard runs after pin checks. */
+export async function withLocalServiceResponse<T>(
+  connection: LocalServiceConnection,
+  url: string,
+  init: RequestInit,
+  dispatchGuard: () => void,
+  consume: (response: Response) => Promise<T>,
+): Promise<T> {
+  const transport = connection.fetch ?? fetch;
+  const beforeSend =
+    fetchPairedWithDispatcher(transport) === dispatcherFetch ? undefined : dispatchGuard;
+  const safe =
+    connection.trust === "public"
+      ? createSafeRemoteFetch(
+          transport,
+          resolverFor(connection),
+          {},
+          beforeSend,
+          undefined,
+          dispatchGuard,
+        )
+      : pinsPrivateDns(connection.baseUrl)
+        ? createPrivateNetworkFetch(transport, resolverFor(connection), beforeSend, dispatchGuard)
+        : undefined;
+  if (safe) {
+    try {
+      return await consume(await safe(url, init));
+    } finally {
+      await safe.close();
+    }
+  }
+  if (!isNodeFetch(transport)) {
+    dispatchGuard();
+    return consume(await transport(url, init));
+  }
+  const dispatcher = new Agent();
+  try {
+    const ownedInit = { ...init, dispatcher: withDispatchGuard(dispatcher, dispatchGuard) };
+    return await consume(await dispatcherFetch(url, ownedInit));
+  } finally {
+    await dispatcher.close();
   }
 }
 

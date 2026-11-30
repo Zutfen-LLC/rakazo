@@ -88,6 +88,15 @@ export function cancelResponseBody(response: Response): void {
   }
 }
 
+/** Wait for stream cancellation to settle; its error must not replace the sanitized outcome. */
+export async function cancelResponseBodyAndWait(response: Response): Promise<void> {
+  try {
+    await response.body?.cancel();
+  } catch {
+    // A failed or already closed stream may reject cancellation. The transport still owns cleanup.
+  }
+}
+
 function cancelReader(reader: ReadableStreamDefaultReader<Uint8Array>): void {
   try {
     void Promise.resolve(reader.cancel()).catch(() => undefined);

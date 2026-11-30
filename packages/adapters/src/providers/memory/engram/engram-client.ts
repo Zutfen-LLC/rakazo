@@ -1,5 +1,12 @@
 import { createPublicKey } from "node:crypto";
-import { cancelResponseBody, deadlineSignal, readResponseWithin } from "@rakazo/core";
+import {
+  cancelResponseBody,
+  cancelResponseBodyAndWait,
+  deadlineSignal,
+  readResponseWithin,
+  requestDeadline,
+  withAbort,
+} from "@rakazo/core";
 import { z } from "zod";
 import type {
   LocalServicePin,
@@ -9,6 +16,7 @@ import {
   fetchLocalService,
   parseServiceBaseUrl,
   pinLocalServiceHost,
+  withLocalServiceResponse,
 } from "../../../network/local-service-endpoint.js";
 import type { PrivacyRecallOptions } from "./sdk/client.js";
 import { EngramClient } from "./sdk/client.js";
@@ -20,6 +28,25 @@ const REMEMBER = "/v1/remember";
 const WHOAMI = "/whoami";
 const LOOPS = new Set(["127.0.0.1", "[::1]"]);
 const REQUEST_TIMEOUT = 8_000;
+
+export function sealedRecallDeadline(parent: AbortSignal) {
+  const expires = performance.now() + REQUEST_TIMEOUT;
+  const { signal, dispose } = requestDeadline(REQUEST_TIMEOUT, "Sealed recall expired.", parent);
+  let submitted = false;
+  // A timer callback can be delayed by a busy JS event loop. The check at the
+  // submission and delivery boundaries must still honor elapsed wall time.
+  return {
+    signal,
+    dispose,
+    expired: () => signal.aborted || performance.now() >= expires,
+    markSubmitted: () => {
+      submitted = true;
+    },
+    failure: () => new EngramFailure(submitted ? "uncertain" : "unavailable"),
+  };
+}
+
+export type SealedRecallDeadline = ReturnType<typeof sealedRecallDeadline>;
 const RESPONSE_LIMIT = 256 * 1024;
 
 type FailureKind = "unsupported" | "unavailable" | "denied" | "invalid" | "uncertain";
@@ -51,7 +78,12 @@ function requireOrigin(origin: string) {
 
 export async function pinEngramOrigin(
   baseUrl: string,
-  options: { allowPrivateEndpoint: boolean; trust?: LocalServiceTrust; signal?: AbortSignal },
+  options: {
+    allowPrivateEndpoint: boolean;
+    trust?: LocalServiceTrust;
+    signal?: AbortSignal;
+    awaitLookup?: boolean;
+  },
 ) {
   requireOrigin(baseUrl);
   return pinLocalServiceHost(baseUrl, options);
@@ -96,17 +128,21 @@ export function engramSession({
   pin,
   signal: parent,
   fetch: transport,
+  recallDeadline,
 }: {
   baseUrl: string;
   apiKey: string;
   pin: LocalServicePin;
   signal?: AbortSignal;
   fetch?: typeof fetch;
+  recallDeadline?: SealedRecallDeadline;
 }) {
   const origin = normalizeOrigin(baseUrl);
-  const deadline = deadlineSignal(REQUEST_TIMEOUT, parent);
+  const deadline = recallDeadline?.signal ?? deadlineSignal(REQUEST_TIMEOUT, parent);
+  const expired = () => recallDeadline?.expired() ?? deadline.aborted;
   let status: number | undefined;
   let posted = false;
+  let recalling = false;
   const safeFetch = async (input: string, init: RequestInit = {}): Promise<Response> => {
     requireOrigin(origin);
     const target = new URL(input);
@@ -125,35 +161,66 @@ export function engramSession({
       target.password
     )
       throw new EngramFailure("denied");
-    const signal = init.signal ? AbortSignal.any([deadline, init.signal]) : deadline;
+    const recallExchange = recalling || recallDeadline !== undefined;
+    const signal =
+      !recallExchange && init.signal ? AbortSignal.any([deadline, init.signal]) : deadline;
+    if (recallExchange && expired()) throw new EngramFailure("unavailable");
     signal.throwIfAborted();
     const headers = new Headers(init.headers);
     headers.set("cache-control", "no-store");
     status = undefined;
-    posted = method === "POST";
-    const response = await fetchLocalService({ baseUrl: origin, ...pin, fetch: transport }, input, {
+    const connection = { baseUrl: origin, ...pin, fetch: transport };
+    const request: RequestInit = {
       ...init,
       headers,
       signal,
       redirect: "error",
       credentials: "omit",
-    });
-    status = response.status;
-    if (response.redirected || (response.url && response.url !== input)) {
-      cancelResponseBody(response);
-      throw new EngramFailure(posted ? "uncertain" : "invalid");
+    };
+    const discard = async (response: Response) => {
+      if (recallExchange) await cancelResponseBodyAndWait(response);
+      else cancelResponseBody(response);
+    };
+    const consume = async (response: Response) => {
+      if (recallExchange && expired()) {
+        await discard(response);
+        throw new EngramFailure(posted ? "uncertain" : "unavailable");
+      }
+      status = response.status;
+      if (response.redirected || (response.url && response.url !== input)) {
+        await discard(response);
+        throw new EngramFailure(posted ? "uncertain" : "invalid");
+      }
+      if (status !== 200 && !(path === REMEMBER && status === 201)) {
+        await discard(response);
+        // The SDK needs the status, not server or intermediary diagnostics.
+        return new Response(null, { status });
+      }
+      const bytes = await readResponseWithin(response, {
+        maxBytes: RESPONSE_LIMIT,
+        signal,
+        awaitCancellation: recallExchange,
+        tooLargeMessage: "Memory service response is too large.",
+      });
+      return new Response(new Uint8Array(bytes), { status });
+    };
+    if (!recallExchange) {
+      posted = method === "POST";
+      return consume(await fetchLocalService(connection, input, request));
     }
-    if (status !== 200 && !(path === REMEMBER && status === 201)) {
-      cancelResponseBody(response);
-      // The SDK needs the status, not server or intermediary diagnostics.
-      return new Response(null, { status });
-    }
-    const bytes = await readResponseWithin(response, {
-      maxBytes: RESPONSE_LIMIT,
-      signal,
-      tooLargeMessage: "Memory service response is too large.",
-    });
-    return new Response(new Uint8Array(bytes), { status });
+    return withLocalServiceResponse(
+      connection,
+      input,
+      request,
+      () => {
+        if (expired() || posted) throw new EngramFailure("unavailable");
+        if (method === "POST") {
+          posted = true;
+          recallDeadline?.markSubmitted();
+        }
+      },
+      consume,
+    );
   };
   const client = new EngramClient(origin, apiKey, {
     fetchImpl: safeFetch,
@@ -192,13 +259,28 @@ export function engramSession({
       }
     },
     async recall(query: string, options: PrivacyRecallOptions) {
+      if (recalling || expired()) throw new EngramFailure("unavailable");
+      recalling = true;
       posted = false;
       status = undefined;
-      try {
-        return await client.privacyRecall(query, options);
-      } catch {
-        throw new EngramFailure(status === 200 && !posted ? "invalid" : outcome(status, posted));
-      }
+      const operation = (async () => {
+        try {
+          const result = await client.privacyRecall(query, options);
+          if (expired()) throw new EngramFailure("uncertain");
+          return result;
+        } catch {
+          if (expired()) throw new EngramFailure(posted ? "uncertain" : "unavailable");
+          throw new EngramFailure(status === 200 && !posted ? "invalid" : outcome(status, posted));
+        } finally {
+          recalling = false;
+        }
+      })();
+      // Provider recalls already have an outer caller race; expose real settlement to that owner.
+      if (recallDeadline) return operation;
+      return withAbort(operation, deadline).catch((error: unknown) => {
+        if (expired()) throw new EngramFailure(posted ? "uncertain" : "unavailable");
+        throw error;
+      });
     },
     async remember(content: string, options: Parameters<typeof client.remember>[1]) {
       posted = false;
