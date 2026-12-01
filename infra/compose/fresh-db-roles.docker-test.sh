@@ -31,15 +31,15 @@ read_roles() {
   "${compose[@]}" exec -T postgres psql -X -At -v ON_ERROR_STOP=1 -U fixture_owner -d fixture_rakazo <<'SQL'
 SELECT rolname, rolcanlogin, rolsuper, rolbypassrls, rolcreaterole
 FROM pg_roles WHERE rolname IN ('fixture_owner', 'rakazo_app', 'rakazo_runtime') ORDER BY rolname;
-SELECT rolname, unnest(setconfig)
-FROM pg_db_role_setting s JOIN pg_roles r ON r.oid = s.setrole
+SELECT unnest(setconfig)
+FROM pg_db_role_setting s
 JOIN pg_database d ON d.oid = s.setdatabase
-WHERE d.datname = current_database() AND r.rolname = 'rakazo_app';
+WHERE d.datname = current_database() AND s.setrole = 0;
 SQL
 }
 
 start
-fresh=$'fixture_owner|t|t|t|t\nrakazo_app|f|f|f|f\nrakazo_app|rakazo.bot_memory_fresh_runtime_role=rakazo_runtime'
+fresh=$'fixture_owner|t|t|t|t\nrakazo_app|f|f|f|f\nrakazo.bot_memory_fresh_runtime_role=rakazo_runtime'
 [[ "$(read_roles)" == "$fresh" ]]
 "${compose[@]}" up -d --force-recreate --wait --wait-timeout 90 postgres
 [[ "$(read_roles)" == "$fresh" ]]

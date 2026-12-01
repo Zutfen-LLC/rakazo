@@ -61,6 +61,7 @@ export { applyStableUpdate } from "./schedule.js";
 import type { UpdaterConfig } from "./updater-logic.js";
 import {
   missingSecretAssignments,
+  readEnvAssignment,
   readTagState,
   resolveUpdaterConfig,
   scheduledImageEnvironment,
@@ -703,6 +704,18 @@ export function createUpdaterApp(
     steps: ComposeUpdateStep[];
     restartAdvice: string;
   }): Promise<ServerUpdateRun> {
+    const role = readEnvAssignment(await readEnvFile(), "POSTGRES_APP_USER");
+    async function compatibleCompose() {
+      if (!role || role === "rakazo_app") return true;
+      for (const file of config.composeFiles) {
+        const source = await readFile(path.join(config.deployDir, file), "utf8");
+        if (source.includes("exec pnpm db:deploy:compose-runtime")) return true;
+      }
+      return false;
+    }
+    const incompatible =
+      "The Compose file does not support the designated database runtime. Use a compatible release.";
+    if (!(await compatibleCompose())) throw new UpdateRefused(incompatible);
     const preserveComputerHistory =
       input.computerTags?.sourceAvailable === false ||
       (input.computerTags?.fromTag === input.computerTags?.toTag && input.fromTag === input.toTag);
@@ -767,6 +780,12 @@ export function createUpdaterApp(
       for (const step of gitSteps) {
         if (step.id === "checkout" || step.id === "merge") checkoutNeedsRestore = true;
         if (!(await runStep(record, step))) return record;
+      }
+
+      if (gitSteps.length > 0 && !(await compatibleCompose())) {
+        record.error = incompatible;
+        record.restartAdvice = incompatible;
+        return record;
       }
 
       // The build path only knows its tag after the fast-forward, because the tag is the commit.

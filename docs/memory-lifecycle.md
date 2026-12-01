@@ -33,7 +33,7 @@ The database operator can inspect `memory_history_writes` by Space, thread, bot 
 Start with a new, dedicated PostgreSQL volume, a compatible Rakazo release, and
 `POSTGRES_APP_USER=rakazo_runtime`. Postgres runs the Compose SQL only during `initdb`,
 before it accepts network connections. It creates `rakazo_app` as NOLOGIN and stores
-`rakazo.bot_memory_fresh_runtime_role=rakazo_runtime` on that grants role **for this database**.
+`rakazo.bot_memory_fresh_runtime_role=rakazo_runtime` as a database-wide default writable only by the database owner.
 The migration job requires that catalog record (or a completed existing-install cutover),
 then provisions the runtime, queue grants and password-derived system-scope key. The API
 requires the designated session login, effective grants and a non-login grants role with

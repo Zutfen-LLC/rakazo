@@ -35,6 +35,16 @@ describeDisposable("bot memory database cutover", () => {
     try {
       await admin.query(`CREATE ROLE ${next} LOGIN PASSWORD '${password}' NOINHERIT`);
       await admin.query(`CREATE ROLE ${legacy} LOGIN PASSWORD '${password}' NOINHERIT`);
+      // Historical login defaults are writable by that login, not provenance.
+      await admin.query(
+        "ALTER ROLE rakazo_app IN DATABASE r01_activation_fixture " +
+          "SET rakazo.bot_memory_fresh_runtime_role TO 'rakazo_runtime'",
+      );
+      await expect(botMemoryActivationStatus(newer.prisma)).resolves.toBe("cutover-required");
+      await admin.query(
+        "ALTER ROLE rakazo_app IN DATABASE r01_activation_fixture " +
+          "RESET rakazo.bot_memory_fresh_runtime_role",
+      );
       await expect(databaseActivationReady(newer.prisma)).resolves.toBe(false);
       await older.query("SELECT 1");
       await admin.query(
@@ -56,8 +66,15 @@ describeDisposable("bot memory database cutover", () => {
       await older.end();
       olderClosed = true;
       await expect(databaseActivationReady(newer.prisma)).resolves.toBe(true);
+      const queryPasswordUrl = new URL(url(next));
+      queryPasswordUrl.searchParams.set("password", queryPasswordUrl.password);
+      queryPasswordUrl.password = "";
       await expect(
-        checkBotMemoryRuntimeBeforeMigration(disposableUrl!, url(next), next),
+        checkBotMemoryRuntimeBeforeMigration(disposableUrl!, queryPasswordUrl.href, next),
+      ).resolves.toBeUndefined();
+      // Older cutovers may select their role in a DATABASE_URL override rather than the new setting.
+      await expect(
+        checkBotMemoryRuntimeBeforeMigration(disposableUrl!, queryPasswordUrl.href, "rakazo_app"),
       ).resolves.toBeUndefined();
       await expect(provisionRuntimeRole(disposableUrl!, url(legacy))).rejects.toThrow(
         "differs from the database's designated runtime",

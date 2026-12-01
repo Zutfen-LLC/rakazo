@@ -289,6 +289,18 @@ describe("production deploy script", () => {
     ]);
   });
 
+  it("refuses a designated runtime when a deploy revision lacks the migration gate", () => {
+    const deploy = fixture();
+    write(
+      path.join(deploy.checkout, ".env"),
+      "RAKAZO_HOST=app.example.test\nPOSTGRES_APP_USER=rakazo_runtime\n",
+    );
+    const result = deploy.run();
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain("does not support the designated database runtime");
+    expect(rollout(deploy.commands())).toEqual([]);
+  });
+
   it("deploys when the checkout matches but that revision was never recorded", () => {
     const deploy = fixture();
     const result = deploy.run();

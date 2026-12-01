@@ -55,6 +55,12 @@ again="$(run_install)" || fail "second run failed: $again"
 [[ "$again" != *"$key"* ]] || fail "the installer printed the key on rerun"
 [[ "$(sed -n 's/^RAKAZO_UPDATER_TOKEN=//p' "$tmp/cwd/.env")" == "$updater_token" ]] || fail "existing updater token changed"
 
+# A stale pinned Compose file must not restart a deployment with the wrong role.
+sed -i.bak '/exec pnpm db:deploy:compose-runtime/d' "$tmp/cwd/docker-compose.images.yml"
+refused="$(run_install)" && fail "an incompatible Compose file was accepted"
+[[ "$refused" == *"does not support the designated database runtime"* ]] || fail "unexpected refusal"
+cp "$root/docker-compose.images.yml" "$tmp/cwd/"
+
 # A template that already carries a key is not a newly generated one.
 rm "$tmp/cwd/.env"
 sed -i.bak 's/^ENCRYPTION_KEY=$/ENCRYPTION_KEY=operator-supplied-key-value-0123456789abcdef/' \

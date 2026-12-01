@@ -349,6 +349,18 @@ git fetch --quiet --prune origin main
 # The launcher pins the commit its copy of this script came from.
 target_revision="$(git rev-parse --verify "${RAKAZO_DEPLOY_REVISION:-origin/main}^{commit}")"
 
+# The rollback can restore older Compose bytes as well as an older image.
+# Do not arm it when either source revision predates the designated runtime gate.
+runtime_login=$(sed -nE "s/^[[:space:]]*(export[[:space:]]+)?POSTGRES_APP_USER[[:space:]]*=[[:space:]]*[\"']?([^\"'#[:space:]]*).*/\2/p" .env | tail -n 1)
+if [[ -n "${runtime_login}" && "${runtime_login}" != rakazo_app ]]; then
+  for revision in "${previous_revision}" "${target_revision}"; do
+    if ! git grep -Fq 'exec pnpm db:deploy:compose-runtime' "${revision}" -- "${COMPOSE_FILE}"; then
+      echo "A deploy or rollback revision does not support the designated database runtime. Use compatible revisions." >&2
+      exit 1
+    fi
+  done
+fi
+
 # Written only after a healthy rollout. A reset can make HEAD match before containers change.
 deployed_revision=""
 if [[ -r "${APP_DIR}/.last-deployed-revision" ]]; then

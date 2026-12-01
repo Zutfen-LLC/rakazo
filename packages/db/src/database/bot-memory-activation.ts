@@ -1,6 +1,7 @@
 import { Client } from "pg";
 import type { PrismaClient } from "../generated/prisma/client.js";
 import { Prisma } from "../generated/prisma/client.js";
+import { databaseConnectionCredentials } from "./row-security.js";
 
 // Read only owner-written catalog settings. Session, connection and role-wide
 // GUCs are not deployment attestations. NULL requests the actual session login.
@@ -11,12 +12,11 @@ const activationSql = (runtime: string | null) => Prisma.sql`
         AND split_part(setting, '=', 1) = 'rakazo.bot_memory_runtime_role') AS cutover,
       max(split_part(setting, '=', 2)) FILTER (WHERE defaults.setrole = 0
         AND split_part(setting, '=', 1) = 'rakazo.bot_memory_legacy_roles') AS legacy,
-      max(split_part(setting, '=', 2)) FILTER (WHERE defaults.setrole = grants.oid
+      max(split_part(setting, '=', 2)) FILTER (WHERE defaults.setrole = 0
         AND split_part(setting, '=', 1) = 'rakazo.bot_memory_fresh_runtime_role') AS fresh
     FROM pg_catalog.pg_database db
     JOIN pg_catalog.pg_db_role_setting defaults ON defaults.setdatabase = db.oid
     CROSS JOIN LATERAL unnest(defaults.setconfig) entry(setting)
-    LEFT JOIN pg_catalog.pg_roles grants ON grants.rolname = 'rakazo_app'
     WHERE db.datname = current_database()
   ), retired AS (
     SELECT trim(raw) AS login FROM deployment, unnest(string_to_array(legacy, ',')) role(raw)
@@ -89,19 +89,18 @@ export async function assertBotMemoryRuntime(
   runtimeUrl: string,
   composeRuntime?: string,
 ) {
-  const target = new URL(runtimeUrl);
-  const login = decodeURIComponent(target.username);
+  const { user: login, password } = databaseConnectionCredentials(runtimeUrl);
   if (composeRuntime !== undefined && !/^[a-z_][a-z0-9_]{0,62}$/.test(composeRuntime)) {
     throw new Error("POSTGRES_APP_USER must be a lower-case SQL login name.");
   }
-  if (composeRuntime !== undefined && login !== composeRuntime) {
+  const requiresAttestation = composeRuntime !== undefined && composeRuntime !== "rakazo_app";
+  if (requiresAttestation && login !== composeRuntime) {
     throw new Error("The Compose runtime setting does not match DATABASE_URL.");
   }
   const sql = activationSql(login);
   const {
     rows: [row],
   } = await owner.query<ActivationRow>(sql.text, sql.values);
-  const requiresAttestation = composeRuntime !== undefined && composeRuntime !== "rakazo_app";
   if (!row?.attested && !requiresAttestation) return false;
   const status = row?.status ?? "cutover-required";
   // A first deployment may create the designated role. A NOLOGIN role, by
@@ -109,8 +108,7 @@ export async function assertBotMemoryRuntime(
   if (status !== "ready" && status !== "runtime-missing") {
     throw new Error(botMemoryActivationMessage(status));
   }
-  if (!target.password)
-    throw new Error("The designated runtime requires a password in DATABASE_URL.");
+  if (!password) throw new Error("The designated runtime requires a password in DATABASE_URL.");
   return true;
 }
 
@@ -123,9 +121,9 @@ export async function checkBotMemoryRuntimeBeforeMigration(
   await owner.connect();
   try {
     if (await assertBotMemoryRuntime(owner, runtimeUrl, composeRuntime)) {
-      const runtime = new URL(runtimeUrl);
-      const migration = new URL(ownerUrl);
-      if (decodeURIComponent(runtime.password) === decodeURIComponent(migration.password)) {
+      const runtime = databaseConnectionCredentials(runtimeUrl);
+      const migration = databaseConnectionCredentials(ownerUrl);
+      if (runtime.password === migration.password) {
         throw new Error("Use different runtime and migration database passwords.");
       }
     }

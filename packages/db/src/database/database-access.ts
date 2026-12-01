@@ -2,7 +2,7 @@ import { createHash, createHmac, pbkdf2Sync, randomBytes } from "node:crypto";
 import { Client, escapeIdentifier, escapeLiteral } from "pg";
 import type { PrismaClient } from "../generated/prisma/client.js";
 import { assertBotMemoryRuntime } from "./bot-memory-activation.js";
-import { rlsBypassKey, runAsSystem } from "./row-security.js";
+import { databaseConnectionCredentials, rlsBypassKey, runAsSystem } from "./row-security.js";
 
 /**
  * NOLOGIN group role created by the row-level security migration. It holds the
@@ -34,9 +34,7 @@ function loginOf(url: string, variable: string): string {
   try {
     const parsed = new URL(url);
     if (parsed.protocol === "postgres:" || parsed.protocol === "postgresql:") {
-      // Validate the password escapes without including the input in an error.
-      decodeURIComponent(parsed.password);
-      return decodeURIComponent(parsed.username);
+      return databaseConnectionCredentials(url).user;
     }
   } catch {
     // Invalid URL errors from Node can carry the original input.
@@ -88,9 +86,7 @@ export async function provisionRuntimeRole(
 }
 
 async function provisionWith(owner: Client, runtimeUrl: string): Promise<{ warning?: string }> {
-  const parsed = new URL(runtimeUrl);
-  const login = decodeURIComponent(parsed.username);
-  const password = decodeURIComponent(parsed.password);
+  const { user: login, password } = databaseConnectionCredentials(runtimeUrl);
   if (!login) throw new Error("DATABASE_URL must name the runtime login");
   // The migration creates the role and grants too; repeating them here covers a
   // restore into a fresh cluster (roles are not in a database dump) and tables

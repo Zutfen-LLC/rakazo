@@ -37,5 +37,14 @@ if [[ -n "${requested}" ]]; then
 else
   revision="$(git rev-parse origin/main)"
 fi
+if [[ -r .env ]]; then
+  runtime_login=$(sed -nE "s/^[[:space:]]*(export[[:space:]]+)?POSTGRES_APP_USER[[:space:]]*=[[:space:]]*[\"']?([^\"'#[:space:]]*).*/\2/p" .env | tail -n 1)
+  if [[ -n "${runtime_login}" && "${runtime_login}" != rakazo_app ]] &&
+    ! git grep -Fq 'exec pnpm db:deploy:compose-runtime' "${revision}" -- infra/compose/docker-compose.prod.yml; then
+    echo "This revision does not support the designated database runtime. Use a compatible release." >&2
+    exit 1
+  fi
+fi
+
 script="$(git show "${revision}:infra/compose/deploy-main.sh")"
 RAKAZO_DEPLOY_REVISION="${revision}" exec bash -c "${script}" rakazo-deploy-main "$@"

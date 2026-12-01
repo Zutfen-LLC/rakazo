@@ -221,6 +221,18 @@ curl_download() {
   return 1
 }
 
+# Keep a designated runtime off Compose files that predate the runtime-aware migration gate.
+require_runtime_aware_compose() {
+  local runtime=${POSTGRES_APP_USER-}
+  if [[ -z ${POSTGRES_APP_USER+x} && -f "$ENV_FILE" ]]; then
+    runtime=$(sed -nE "s/^[[:space:]]*(export[[:space:]]+)?POSTGRES_APP_USER[[:space:]]*=[[:space:]]*[\"']?([^\"'#[:space:]]*).*/\2/p" "$ENV_FILE" | tail -n 1)
+  fi
+  if [[ -n "$runtime" && "$runtime" != rakazo_app ]] &&
+    ! grep -Fq 'exec pnpm db:deploy:compose-runtime' "$1"; then
+    fail "this Compose file does not support the designated database runtime. Use a compatible release."
+  fi
+}
+
 download() {
   local filename="$1"
   local url="${DOWNLOAD_BASE}/${filename}"
@@ -237,6 +249,7 @@ download() {
   if ! curl_download "$url" "$temporary_file"; then
     fail "could not download ${filename} from ${url}. Set HTTP_PROXY/HTTPS_PROXY in the shell or .env (NO_PROXY for localhost), or pre-place the file and use --local / --offline."
   fi
+  [[ "$filename" != "$COMPOSE_FILE" ]] || require_runtime_aware_compose "$temporary_file"
   mv -- "$temporary_file" "$filename"
   temporary_file=""
 }
@@ -418,6 +431,7 @@ else
   create_env
 fi
 
+require_runtime_aware_compose "$COMPOSE_FILE"
 validate_required_secrets
 warn_unpassed_settings
 

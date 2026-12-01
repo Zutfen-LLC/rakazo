@@ -666,6 +666,28 @@ describe("updater orchestration", () => {
     );
   });
 
+  it("refuses to recreate an activated deployment using an old Compose file", async () => {
+    const fixture = await deployment(
+      "POSTGRES_APP_USER=rakazo_runtime\nRAKAZO_IMAGE_TAG=v1.0.0\nRAKAZO_IMAGE_TAG_PREVIOUS=v0.9.0\n",
+    );
+    await mkdir(path.dirname(path.join(fixture.deployDir, fixture.config.composeFiles[0]!)), {
+      recursive: true,
+    });
+    await writeFile(
+      path.join(fixture.deployDir, fixture.config.composeFiles[0]!),
+      "services: {}\n",
+    );
+    const calls: string[][] = [];
+    const run: UpdaterCommandRunner = async (_command, args) => {
+      calls.push(args);
+      return ok();
+    };
+    const response = await request(createUpdaterApp(fixture.config, { run }), "/rollback");
+    const result = await response.json();
+    expect(JSON.stringify(result)).toContain("does not support the designated database runtime");
+    expect(calls.some((args) => args.includes("up"))).toBe(false);
+  });
+
   it("preserves the environment owner and surrounding values with mode 0600", async () => {
     const fixture = await deployment("FAKE_SETTING=kept\nRAKAZO_IMAGE_TAG=v1.0.0\n");
     const envFile = path.join(fixture.deployDir, ".env");

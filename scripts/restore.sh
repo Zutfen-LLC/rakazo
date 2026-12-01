@@ -77,9 +77,8 @@ DO $$ BEGIN
   IF EXISTS (
     SELECT 1 FROM pg_db_role_setting settings
     JOIN pg_database db ON db.oid = settings.setdatabase
-    JOIN pg_roles role ON role.oid = settings.setrole
     CROSS JOIN LATERAL unnest(settings.setconfig) config(value)
-    WHERE db.datname = current_database() AND role.rolname = 'rakazo_app'
+    WHERE db.datname = current_database() AND settings.setrole = 0
       AND split_part(value, '=', 1) = 'rakazo.bot_memory_fresh_runtime_role'
   ) THEN
     RAISE EXCEPTION 'Cannot import a dump into a freshly attested database. See docs/memory-lifecycle.md.';

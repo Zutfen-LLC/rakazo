@@ -371,7 +371,7 @@ configs:
           RAISE EXCEPTION 'Fresh Rakazo roles require a new application database and unused role names';
         END IF;
         CREATE ROLE rakazo_app NOLOGIN NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE NOREPLICATION;
-        EXECUTE format('ALTER ROLE rakazo_app IN DATABASE %I SET rakazo.bot_memory_fresh_runtime_role TO %L',
+        EXECUTE format('ALTER DATABASE %I SET rakazo.bot_memory_fresh_runtime_role TO %L',
                        current_database(), 'rakazo_runtime');
       END
       $$fresh$$;
@@ -516,7 +516,12 @@ services:
       - sh
       - -ec
       - |
-        if [ "$$RAKAZO_COMPOSE_RUNTIME_ROLE" = rakazo_app ]; then exec pnpm db:deploy; fi
+        if [ "$$RAKAZO_COMPOSE_RUNTIME_ROLE" = rakazo_app ]; then
+          case "$$DATABASE_URL" in
+            *\?*) ;;
+            postgres://rakazo_app:*) exec pnpm db:deploy ;;
+          esac
+        fi
         exec pnpm db:deploy:compose-runtime
     restart: "no"
     security_opt:
