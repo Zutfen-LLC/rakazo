@@ -133,10 +133,7 @@ export async function resolveRuntimeAuthority(
   // An empty assignment is unset for Compose's ${POSTGRES_USER:-rakazo} interpolation.
   const ownerLogin = readEnvAssignment(envText, "POSTGRES_USER") || "rakazo";
   const isNonLegacyLogin = (login: string): boolean =>
-    login !== "unknown" &&
-    login !== "unset" &&
-    login !== "unreadable" &&
-    login !== "rakazo_app";
+    login !== "unknown" && login !== "unset" && login !== "unreadable" && login !== "rakazo_app";
   // The runtime DSN never legitimately names the owner: the deployment's own login is a
   // migrated role, and an operator putting the owner login in the runtime DSN has already
   // left the supported configuration — failing closed there cannot be laundered by naming
