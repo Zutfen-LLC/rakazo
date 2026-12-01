@@ -167,6 +167,20 @@ describe("selected runtime path", () => {
     expect(calls.some((args) => args.includes("inspect") || args.includes("run"))).toBe(false);
   });
 
+  it("requires the selected migration image even when every serving image is compatible", async () => {
+    const app = "registry.invalid/serving:compatible";
+    const { run, calls } = fixture(
+      { postgres, migrate, api: { image: app, environment: { DATABASE_URL: legacy } } },
+      "",
+      { [app]: inspect },
+    );
+    expect(await guard.composeSupportsRuntime(run, target, cwd)).toBe(false);
+    expect(calls.some((args) => args.includes("inspect") && args.includes(migrate.image))).toBe(
+      true,
+    );
+    expect(calls.some((args) => args.includes("run") || args.includes("up"))).toBe(false);
+  });
+
   it("refuses an image whose compatibility is unknown", async () => {
     const unknown = "registry.invalid/unknown:target";
     const { run, calls } = fixture(
