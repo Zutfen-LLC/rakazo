@@ -222,15 +222,140 @@ curl_download() {
 }
 
 # Keep a designated runtime off Compose files that predate the runtime-aware migration gate.
+# Keep a designated runtime off Compose files that predate the runtime-aware migration gate.
+# The designation comes from POSTGRES_APP_USER, or — for an override-based deployment that
+# never sets it — from the deployment's effective merged runtime configuration and the
+# database's owner-written activation record (runtime_authority_probe below).
 require_runtime_aware_compose() {
+  local file="$1"
   local runtime=${POSTGRES_APP_USER-}
   if [[ -z ${POSTGRES_APP_USER+x} && -f "$ENV_FILE" ]]; then
     runtime=$(sed -nE "s/^[[:space:]]*(export[[:space:]]+)?POSTGRES_APP_USER[[:space:]]*=[[:space:]]*[\"']?([^\"'#[:space:]]*).*/\2/p" "$ENV_FILE" | tail -n 1)
   fi
-  if [[ -n "$runtime" && "$runtime" != rakazo_app ]] &&
-    ! grep -Fq 'exec pnpm db:deploy:compose-runtime' "$1"; then
+  local designated=no
+  if [[ -n "$runtime" && "$runtime" != rakazo_app ]]; then
+    designated=yes
+  elif [[ -s "$ENV_FILE" ]]; then
+    designated=$(runtime_authority_probe "$file")
+  fi
+  if [[ "$designated" == yes ]] &&
+    ! grep -Fq 'exec pnpm db:deploy:compose-runtime' "$file"; then
     fail "this Compose file does not support the designated database runtime. Use a compatible release."
   fi
+}
+
+# Runs inside the deployment's own migrate image through `docker compose run`, so Compose
+# resolves the effective merged runtime configuration — the base file's interpolation plus the
+# persistent DSN override — into the probe's environment. It reports the runtime login the
+# deployment actually uses, the Compose runtime role, and the database's activation record.
+# It never prints a DSN or a password, only login names and the verdict. The result is cached:
+# it depends on .env, the override and the database, not on which Compose file is validated.
+RUNTIME_AUTHORITY_DESIGNATED=""
+RUNTIME_GUARD_PROBE='
+const { createRequire } = require("module");
+const req = createRequire("/app/packages/db/package.json");
+const { Client } = req("pg");
+const role = process.env.RAKAZO_COMPOSE_RUNTIME_ROLE || "unset";
+let login = "unset";
+try { login = new URL(process.env.DATABASE_URL || "").username || "unset"; }
+catch { if (process.env.DATABASE_URL) login = "unreadable"; }
+let migration = "unset";
+try { migration = new URL(process.env.DATABASE_MIGRATION_URL || "").username || "unset"; }
+catch { if (process.env.DATABASE_MIGRATION_URL) migration = "unreadable"; }
+const report = (activation) =>
+  console.log("login=" + login + " migration=" + migration + " role=" + role + " activation=" + activation);
+const urls = [process.env.DATABASE_MIGRATION_URL, process.env.DATABASE_URL]
+  .filter((url) => /^postgres(ql)?:\/\//.test(url || ""));
+(async () => {
+  for (const url of urls) {
+    const client = new Client({
+      connectionString: url,
+      connectionTimeoutMillis: 5000,
+      statement_timeout: 5000,
+    });
+    try {
+      await client.connect();
+      const result = await client.query(
+        "SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_db_role_setting s" +
+          " JOIN pg_catalog.pg_database d ON d.oid = s.setdatabase" +
+          " WHERE d.datname = current_database() AND s.setrole = 0 AND EXISTS (" +
+          "SELECT 1 FROM unnest(s.setconfig) e" +
+          " WHERE split_part(e, chr(61), 1) = ANY ($1))) AS attested",
+        [["rakazo.bot_memory_fresh_runtime_role",
+          "rakazo.bot_memory_runtime_role",
+          "rakazo.bot_memory_legacy_roles"]]
+      );
+      await client.end();
+      report(result.rows[0].attested ? "activated" : "legacy");
+      process.exit(0);
+    } catch {
+      // Closing an already-failing connection cannot change the verdict.
+      try { await client.end(); } catch { /* best effort */ }
+    }
+  }
+  report("unreachable");
+})();
+'
+runtime_authority_probe() {
+  if [[ -n "$RUNTIME_AUTHORITY_DESIGNATED" ]]; then
+    echo "$RUNTIME_AUTHORITY_DESIGNATED"
+    return
+  fi
+  local files=(-f "$1")
+  [[ -f "$OVERRIDE_FILE" ]] && files+=(-f "$OVERRIDE_FILE")
+  local report="" login="" migration="" role="" activation=""
+  if ! report=$(docker compose --env-file "$ENV_FILE" "${files[@]}" \
+    run --rm -T --no-deps --pull never migrate node -e "$RUNTIME_GUARD_PROBE" 2>/dev/null); then
+    report=""
+  fi
+  if [[ -z "$report" ]]; then
+    # The probe command itself failed — an older Compose that rejects the run flags, a missing
+    # image, a stopped engine — and that state cannot be told apart from a legacy answer by the
+    # probe alone. The merged configuration needs no containers: read the effective runtime
+    # login (the username of DATABASE_URL, the same login the probe itself would report), the
+    # migration login, and the runtime role from it, and treat the failure like an unreachable
+    # database. The interpolated output carries the password, so it is captured here and never
+    # echoed.
+    local merged="" dsn="" mig_dsn="" owner_login=""
+    merged=$(docker compose --env-file "$ENV_FILE" "${files[@]}" config 2>/dev/null || true)
+    dsn=$(printf '%s\n' "$merged" | tr -d '"' |
+      sed -nE 's|^[[:space:]]*DATABASE_URL:[[:space:]]*postgres(ql)?://([^:@/[:space:]]+)[:@/[:space:]].*|\2|p' |
+      grep -vxF rakazo_app | sed -n 1p || true)
+    mig_dsn=$(printf '%s\n' "$merged" | tr -d '"' |
+      sed -nE 's|^[[:space:]]*DATABASE_MIGRATION_URL:[[:space:]]*postgres(ql)?://([^:@/[:space:]]+)[:@/[:space:]].*|\2|p' |
+      grep -vxF rakazo_app | sed -n 1p || true)
+    role=$(printf '%s\n' "$merged" | tr -d '"' |
+      sed -nE 's|^[[:space:]]*RAKAZO_COMPOSE_RUNTIME_ROLE:[[:space:]]*([^[:space:]]+).*|\1|p' |
+      grep -vxF rakazo_app | sed -n 1p || true)
+    [[ -n "$dsn" ]] && { login="$dsn"; activation="unreachable"; }
+    [[ -n "$mig_dsn" ]] && { migration="$mig_dsn"; activation="unreachable"; }
+  else
+    [[ $report =~ login=([^[:space:]]+) ]] && login=${BASH_REMATCH[1]}
+    [[ $report =~ [[:space:]]migration=([^[:space:]]+) ]] && migration=${BASH_REMATCH[1]}
+    [[ $report =~ [[:space:]]role=([^[:space:]]+) ]] && role=${BASH_REMATCH[1]}
+    [[ $report =~ [[:space:]]activation=([^[:space:]]+) ]] && activation=${BASH_REMATCH[1]}
+  fi
+  # The migration DSN legitimately names the database owner (POSTGRES_USER, rakazo by default).
+  # Any other non-legacy login there is the designated credential in the migration path — an old
+  # migration could use it to reopen a retired login — so when the database's legacy status
+  # cannot be proven, it designates too. The owner read accepts export, quoting, inline
+  # comments and duplicate assignments, mirroring Compose's own interpolation.
+  local owner_login=""
+  owner_login=$(sed -nE "s/^[[:space:]]*(export[[:space:]]+)?POSTGRES_USER[[:space:]]*=[[:space:]]*[\"']?([^\"'#[:space:]]*).*/\2/p" "$ENV_FILE" 2>/dev/null | tail -n 1)
+  owner_login="${owner_login:-rakazo}"
+  RUNTIME_AUTHORITY_DESIGNATED=no
+  # The runtime DSN never legitimately names the owner: an operator putting it there has
+  # left the supported configuration, so it designates regardless of POSTGRES_USER.
+  if [[ -n "$role" && "$role" != unset && "$role" != rakazo_app ]] ||
+    [[ "$activation" == activated ]] ||
+    [[ "$activation" == unreachable && -n "$login" && "$login" != unset &&
+      "$login" != unreadable && "$login" != rakazo_app ]] ||
+    [[ "$activation" == unreachable && -n "$migration" && "$migration" != unset &&
+      "$migration" != unreadable && "$migration" != rakazo_app &&
+      "$migration" != "$owner_login" ]]; then
+    RUNTIME_AUTHORITY_DESIGNATED=yes
+  fi
+  echo "$RUNTIME_AUTHORITY_DESIGNATED"
 }
 
 download() {

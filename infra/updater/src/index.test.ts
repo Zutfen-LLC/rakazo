@@ -546,8 +546,11 @@ describe("updater orchestration", () => {
       calls.push({ command, args, env: options.env });
       if (command === "git") return ok(`${targetCommit}\trefs/tags/v1.1.0\n`);
       if (args.includes("pull")) return ok("pulled");
-      upCalls += 1;
-      return upCalls === 1 ? failed("api did not become healthy") : ok("restored");
+      if (args.includes("up")) {
+        upCalls += 1;
+        return upCalls === 1 ? failed("api did not become healthy") : ok("restored");
+      }
+      return ok();
     };
     const subject = createUpdaterApp(fixture.config, { run });
     const response = await request(subject, "/apply", {
@@ -701,6 +704,463 @@ describe("updater orchestration", () => {
       expect(calls.some((args) => args.includes("up"))).toBe(compatible);
     },
   );
+
+  // The compatibility guard must derive protection from the deployment's effective merged
+  // runtime configuration and the database's owner-written activation record, not solely from
+  // a POSTGRES_APP_USER assignment: an override-based cutover never sets that variable.
+  const incompatibleDeployment = async () => {
+    const fixture = await deployment();
+    const [composeFile] = fixture.config.composeFiles;
+    await mkdir(path.dirname(composeFile!), { recursive: true });
+    const source = await readFile(
+      new URL("../../compose/docker-compose.images.yml", import.meta.url),
+      "utf8",
+    );
+    await writeFile(
+      composeFile!,
+      source.replace("exec pnpm db:deploy:compose-runtime", "exec pnpm db:deploy"),
+    );
+    return fixture;
+  };
+
+  it("refuses a rollback for an activated override-based deployment without POSTGRES_APP_USER", async () => {
+    const fixture = await incompatibleDeployment();
+    const calls: string[][] = [];
+    const run: UpdaterCommandRunner = async (_command, args) => {
+      calls.push(args);
+      // The runtime-authority probe runs the deployment's migrate service with its effective
+      // merged environment: the persistent DSN override names the designated login, and the
+      // database reports the owner-written activation record.
+      if (args.includes("run") && args.includes("migrate")) {
+        return ok("login=rakazo_runtime role=rakazo_app activation=activated\n");
+      }
+      return ok();
+    };
+    const response = await request(createUpdaterApp(fixture.config, { run }), "/rollback");
+    const result = await response.json();
+    expect(JSON.stringify(result)).toContain("does not support the designated database runtime");
+    expect(calls.some((args) => args.includes("up"))).toBe(false);
+    expect(calls.some((args) => args.includes("migrate"))).toBe(true);
+  });
+
+  it("refuses a rollback when the database is unreachable and the DSN names the designated runtime", async () => {
+    const fixture = await incompatibleDeployment();
+    const run: UpdaterCommandRunner = async (_command, args) =>
+      args.includes("run") && args.includes("migrate")
+        ? ok("login=rakazo_runtime role=rakazo_app activation=unreachable\n")
+        : ok();
+    const response = await request(createUpdaterApp(fixture.config, { run }), "/rollback");
+    const result = await response.json();
+    expect(JSON.stringify(result)).toContain("does not support the designated database runtime");
+  });
+
+  it("keeps a Compose-declared runtime role designated even when the probe cannot run", async () => {
+    const fixture = await incompatibleDeployment();
+    // role=rakazo_runtime arrives from the merged configuration, not from the database probe.
+    const run: UpdaterCommandRunner = async (_command, args) =>
+      args.includes("run") && args.includes("migrate")
+        ? ok("login=rakazo_app role=rakazo_runtime activation=unreachable\n")
+        : ok();
+    const response = await request(createUpdaterApp(fixture.config, { run }), "/rollback");
+    const result = await response.json();
+    expect(JSON.stringify(result)).toContain("does not support the designated database runtime");
+  });
+
+  it("allows a legacy rollback when the effective configuration stays legacy", async () => {
+    const fixture = await incompatibleDeployment();
+    const calls: string[][] = [];
+    const run: UpdaterCommandRunner = async (_command, args) => {
+      calls.push(args);
+      return args.includes("run") && args.includes("migrate")
+        ? ok("login=rakazo_app role=rakazo_app activation=legacy\n")
+        : ok();
+    };
+    const response = await request(createUpdaterApp(fixture.config, { run }), "/rollback");
+    const result = await response.json();
+    expect(result).toMatchObject({ ok: true });
+    expect(calls.some((args) => args.includes("up"))).toBe(true);
+  });
+
+  it("refuses a rollback when the probe cannot run and the merged configuration names the designated runtime", async () => {
+    const fixture = await incompatibleDeployment();
+    const calls: string[][] = [];
+    const run: UpdaterCommandRunner = async (_command, args) => {
+      calls.push(args);
+      if (args.includes("run") && args.includes("migrate")) {
+        // The probe command itself fails: an old Compose CLI, a missing image, a stopped engine.
+        return { ok: false, exitCode: 1, stdout: "", output: "" };
+      }
+      if (args.includes("config")) {
+        return ok(
+          JSON.stringify({
+            services: {
+              migrate: {
+                environment: {
+                  DATABASE_URL: "postgres://rakazo_runtime:fixture@postgres:5432/rakazo",
+                },
+              },
+            },
+          }),
+        );
+      }
+      return ok();
+    };
+    const response = await request(createUpdaterApp(fixture.config, { run }), "/rollback");
+    const result = await response.json();
+    expect(JSON.stringify(result)).toContain("does not support the designated database runtime");
+    expect(calls.some((args) => args.includes("up"))).toBe(false);
+    expect(calls.some((args) => args.includes("config"))).toBe(true);
+  });
+
+  it("keeps a legacy rollback when the probe cannot run and the merged configuration stays legacy", async () => {
+    const fixture = await incompatibleDeployment();
+    const run: UpdaterCommandRunner = async (_command, args) => {
+      if (args.includes("run") && args.includes("migrate")) {
+        return { ok: false, exitCode: 1, stdout: "", output: "" };
+      }
+      if (args.includes("config")) {
+        return ok(
+          JSON.stringify({
+            services: {
+              migrate: {
+                environment: {
+                  DATABASE_URL: "postgres://rakazo_app:fixture@postgres:5432/rakazo",
+                },
+              },
+            },
+          }),
+        );
+      }
+      return ok();
+    };
+    const response = await request(createUpdaterApp(fixture.config, { run }), "/rollback");
+    const result = await response.json();
+    expect(result).toMatchObject({ ok: true });
+  });
+
+  it("stays open when neither the probe nor the merged configuration can answer", async () => {
+    const fixture = await incompatibleDeployment();
+    const run: UpdaterCommandRunner = async (_command, args) =>
+      args.includes("run") && args.includes("migrate")
+        ? { ok: false, exitCode: 1, stdout: "", output: "" }
+        : args.includes("config")
+          ? { ok: false, exitCode: 1, stdout: "", output: "" }
+          : ok();
+    const response = await request(createUpdaterApp(fixture.config, { run }), "/rollback");
+    const result = await response.json();
+    expect(result).toMatchObject({ ok: true });
+  });
+
+  it("keeps a legacy rollback when the migration DSN names the owner and the runtime DSN stays legacy", async () => {
+    const fixture = await incompatibleDeployment();
+    const run: UpdaterCommandRunner = async (_command, args) => {
+      if (args.includes("run") && args.includes("migrate")) {
+        return { ok: false, exitCode: 1, stdout: "", output: "" };
+      }
+      if (args.includes("config")) {
+        return ok(
+          JSON.stringify({
+            services: {
+              migrate: {
+                environment: {
+                  // The repository's normal legacy shape: the migration DSN runs as the owner,
+                  // the runtime DSN as the legacy login. The owner login is not a designation.
+                  DATABASE_URL: "postgres://rakazo_app:fixture@postgres:5432/rakazo",
+                  DATABASE_MIGRATION_URL: "postgres://rakazo:fixture@postgres:5432/rakazo",
+                },
+              },
+            },
+          }),
+        );
+      }
+      return ok();
+    };
+    const response = await request(createUpdaterApp(fixture.config, { run }), "/rollback");
+    const result = await response.json();
+    expect(result).toMatchObject({ ok: true });
+  });
+
+  it("refuses when the probe cannot run and only a renamed service carries the designated DSN", async () => {
+    const fixture = await incompatibleDeployment();
+    const run: UpdaterCommandRunner = async (_command, args) => {
+      if (args.includes("run") && args.includes("migrate")) {
+        return { ok: false, exitCode: 1, stdout: "", output: "" };
+      }
+      if (args.includes("config")) {
+        return ok(
+          JSON.stringify({
+            services: {
+              app: {
+                environment: {
+                  DATABASE_URL: "postgres://rakazo_runtime:fixture@postgres:5432/rakazo",
+                },
+              },
+            },
+          }),
+        );
+      }
+      return ok();
+    };
+    const response = await request(createUpdaterApp(fixture.config, { run }), "/rollback");
+    const result = await response.json();
+    expect(JSON.stringify(result)).toContain("does not support the designated database runtime");
+  });
+
+  it("falls back to the merged configuration when the probe output is partial", async () => {
+    const fixture = await incompatibleDeployment();
+    const run: UpdaterCommandRunner = async (_command, args) => {
+      if (args.includes("run") && args.includes("migrate")) {
+        // A truncated report is not an answer: no activation verdict is present.
+        return ok("login=rakazo_app\n");
+      }
+      if (args.includes("config")) {
+        return ok(
+          JSON.stringify({
+            services: {
+              migrate: {
+                environment: {
+                  DATABASE_MIGRATION_URL: "postgres://rakazo_runtime:fixture@postgres:5432/rakazo",
+                },
+              },
+            },
+          }),
+        );
+      }
+      return ok();
+    };
+    const response = await request(createUpdaterApp(fixture.config, { run }), "/rollback");
+    const result = await response.json();
+    expect(JSON.stringify(result)).toContain("does not support the designated database runtime");
+  });
+
+  it("refuses when POSTGRES_USER names the runtime login and the runtime DSN matches", async () => {
+    const fixture = await deployment(
+      "RAKAZO_IMAGE_TAG=v1.0.0\nRAKAZO_IMAGE_TAG_PREVIOUS=v0.9.0\nPOSTGRES_USER=rakazo_runtime\n",
+    );
+    const [composeFile] = fixture.config.composeFiles;
+    await mkdir(path.dirname(composeFile!), { recursive: true });
+    const source = await readFile(
+      new URL("../../compose/docker-compose.images.yml", import.meta.url),
+      "utf8",
+    );
+    await writeFile(
+      composeFile!,
+      source.replace("exec pnpm db:deploy:compose-runtime", "exec pnpm db:deploy"),
+    );
+    const run: UpdaterCommandRunner = async (_command, args) => {
+      if (args.includes("run") && args.includes("migrate")) {
+        return { ok: false, exitCode: 1, stdout: "", output: "" };
+      }
+      if (args.includes("config")) {
+        return ok(
+          JSON.stringify({
+            services: {
+              migrate: {
+                environment: {
+                  DATABASE_URL: "postgres://rakazo_runtime:fixture@postgres:5432/rakazo",
+                },
+              },
+            },
+          }),
+        );
+      }
+      return ok();
+    };
+    const response = await request(createUpdaterApp(fixture.config, { run }), "/rollback");
+    const result = await response.json();
+    expect(JSON.stringify(result)).toContain("does not support the designated database runtime");
+  });
+
+  it("keeps a legacy rollback when an empty POSTGRES_USER assignment meets the owner migration login", async () => {
+    const fixture = await deployment(
+      "RAKAZO_IMAGE_TAG=v1.0.0\nRAKAZO_IMAGE_TAG_PREVIOUS=v0.9.0\nPOSTGRES_USER=\n",
+    );
+    const [composeFile] = fixture.config.composeFiles;
+    await mkdir(path.dirname(composeFile!), { recursive: true });
+    const source = await readFile(
+      new URL("../../compose/docker-compose.images.yml", import.meta.url),
+      "utf8",
+    );
+    await writeFile(
+      composeFile!,
+      source.replace("exec pnpm db:deploy:compose-runtime", "exec pnpm db:deploy"),
+    );
+    const run: UpdaterCommandRunner = async (_command, args) => {
+      if (args.includes("run") && args.includes("migrate")) {
+        return { ok: false, exitCode: 1, stdout: "", output: "" };
+      }
+      if (args.includes("config")) {
+        return ok(
+          JSON.stringify({
+            services: {
+              migrate: {
+                environment: {
+                  DATABASE_URL: "postgres://rakazo_app:fixture@postgres:5432/rakazo",
+                  DATABASE_MIGRATION_URL: "postgres://rakazo:fixture@postgres:5432/rakazo",
+                },
+              },
+            },
+          }),
+        );
+      }
+      return ok();
+    };
+    const response = await request(createUpdaterApp(fixture.config, { run }), "/rollback");
+    const result = await response.json();
+    expect(result).toMatchObject({ ok: true });
+  });
+
+  it("refuses when the probe cannot run and only the migration DSN names the designated runtime", async () => {
+    const fixture = await incompatibleDeployment();
+    const run: UpdaterCommandRunner = async (_command, args) => {
+      if (args.includes("run") && args.includes("migrate")) {
+        return { ok: false, exitCode: 1, stdout: "", output: "" };
+      }
+      if (args.includes("config")) {
+        return ok(
+          JSON.stringify({
+            services: {
+              migrate: {
+                environment: {
+                  // No runtime DSN, no declared role: the migration path alone carries the
+                  // designated credential, which an old migration could use on a retired login.
+                  DATABASE_MIGRATION_URL: "postgres://rakazo_runtime:fixture@postgres:5432/rakazo",
+                },
+              },
+            },
+          }),
+        );
+      }
+      return ok();
+    };
+    const response = await request(createUpdaterApp(fixture.config, { run }), "/rollback");
+    const result = await response.json();
+    expect(JSON.stringify(result)).toContain("does not support the designated database runtime");
+  });
+
+  it("keeps a legacy rollback when only the migration DSN names the database owner", async () => {
+    const fixture = await incompatibleDeployment();
+    const run: UpdaterCommandRunner = async (_command, args) => {
+      if (args.includes("run") && args.includes("migrate")) {
+        return { ok: false, exitCode: 1, stdout: "", output: "" };
+      }
+      if (args.includes("config")) {
+        return ok(
+          JSON.stringify({
+            services: {
+              migrate: {
+                environment: {
+                  DATABASE_MIGRATION_URL: "postgres://rakazo:fixture@postgres:5432/rakazo",
+                },
+              },
+            },
+          }),
+        );
+      }
+      return ok();
+    };
+    const response = await request(createUpdaterApp(fixture.config, { run }), "/rollback");
+    const result = await response.json();
+    expect(result).toMatchObject({ ok: true });
+  });
+
+  it("refuses when the probe cannot run and a designated DSN sits beside legacy ones", async () => {
+    const fixture = await incompatibleDeployment();
+    const run: UpdaterCommandRunner = async (_command, args) => {
+      if (args.includes("run") && args.includes("migrate")) {
+        return { ok: false, exitCode: 1, stdout: "", output: "" };
+      }
+      if (args.includes("config")) {
+        return ok(
+          JSON.stringify({
+            services: {
+              migrate: {
+                environment: {
+                  DATABASE_URL: "postgres://rakazo_app:fixture@postgres:5432/rakazo",
+                },
+              },
+              api: {
+                environment: {
+                  DATABASE_URL: "postgres://rakazo_runtime:fixture@postgres:5432/rakazo",
+                },
+              },
+            },
+          }),
+        );
+      }
+      return ok();
+    };
+    const response = await request(createUpdaterApp(fixture.config, { run }), "/rollback");
+    const result = await response.json();
+    expect(JSON.stringify(result)).toContain("does not support the designated database runtime");
+  });
+
+  it("refuses a rollback when the merged configuration declares a Compose runtime role and the probe cannot run", async () => {
+    const fixture = await incompatibleDeployment();
+    const run: UpdaterCommandRunner = async (_command, args) => {
+      if (args.includes("run") && args.includes("migrate")) {
+        return { ok: false, exitCode: 1, stdout: "", output: "" };
+      }
+      if (args.includes("config")) {
+        return ok(
+          JSON.stringify({
+            services: {
+              migrate: {
+                environment: {
+                  DATABASE_URL: "postgres://rakazo_app:fixture@postgres:5432/rakazo",
+                  RAKAZO_COMPOSE_RUNTIME_ROLE: "rakazo_runtime",
+                },
+              },
+            },
+          }),
+        );
+      }
+      return ok();
+    };
+    const response = await request(createUpdaterApp(fixture.config, { run }), "/rollback");
+    const result = await response.json();
+    expect(JSON.stringify(result)).toContain("does not support the designated database runtime");
+  });
+
+  it("resolves the runtime authority through the merged Compose file list, overlays last", async () => {
+    const deployDir = await mkdtemp(path.join(os.tmpdir(), "rakazo-updater-overlay-"));
+    temporaryDirectories.push(deployDir);
+    const config = resolveUpdaterConfig({
+      RAKAZO_DEPLOY_DIR: deployDir,
+      RAKAZO_UPDATER_TOKEN: token,
+      RAKAZO_COMPOSE_FILE: "compose/base.yml:compose/override.yml",
+    });
+    await mkdir(path.join(deployDir, "compose"), { recursive: true });
+    await writeFile(
+      path.join(deployDir, ".env"),
+      "RAKAZO_IMAGE_TAG=v1.0.0\nRAKAZO_IMAGE_TAG_PREVIOUS=v0.9.0\n",
+    );
+    const source = await readFile(
+      new URL("../../compose/docker-compose.images.yml", import.meta.url),
+      "utf8",
+    );
+    for (const file of ["base.yml", "override.yml"]) {
+      await writeFile(
+        path.join(deployDir, "compose", file),
+        source.replace("exec pnpm db:deploy:compose-runtime", "exec pnpm db:deploy"),
+      );
+    }
+    const calls: string[][] = [];
+    const run: UpdaterCommandRunner = async (_command, args) => {
+      calls.push(args);
+      return args.includes("run") && args.includes("migrate")
+        ? ok("login=rakazo_runtime role=rakazo_app activation=activated\n")
+        : ok();
+    };
+    const response = await request(createUpdaterApp(config, { run }), "/rollback");
+    const result = await response.json();
+    expect(JSON.stringify(result)).toContain("does not support the designated database runtime");
+    const probe = calls.find((args) => args.includes("run") && args.includes("migrate"));
+    expect(probe).toBeTruthy();
+    const probeArgv = probe!.join(" ");
+    expect(probeArgv.indexOf("base.yml")).toBeGreaterThan(-1);
+    expect(probeArgv.indexOf("base.yml")).toBeLessThan(probeArgv.indexOf("override.yml"));
+  });
 
   it("preserves the environment owner and surrounding values with mode 0600", async () => {
     const fixture = await deployment("FAKE_SETTING=kept\nRAKAZO_IMAGE_TAG=v1.0.0\n");

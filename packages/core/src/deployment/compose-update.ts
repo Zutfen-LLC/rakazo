@@ -348,9 +348,51 @@ export function composePsArgv(target: ComposeTarget): ComposeInvocation {
 }
 
 /**
+ * A one-off `docker compose run` against one service of the deployment's merged configuration,
+ * with its dependencies left alone. The runtime-authority guard uses it to run a probe inside
+ * the deployment's own migrate image, whose environment is the effective merged runtime
+ * configuration (including any overlay DSN override), not the guard's guess of it.
+ */
+export function composeServiceRunArgv(
+  target: ComposeTarget,
+  service: string,
+  command: readonly string[],
+): ComposeInvocation {
+  const probeService = /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$/;
+  if (service === "" || !probeService.test(service)) {
+    throw new Error(`A service probe needs a usable service name: ${service}`);
+  }
+  return {
+    command: "docker",
+    args: [
+      ...composeBase(target),
+      "run",
+      "--rm",
+      "-T",
+      "--no-deps",
+      "--pull",
+      "never",
+      service,
+      ...command,
+    ],
+  };
+}
+
+/**
+ * A read-only `docker compose config` against the deployment's merged configuration. The
+ * runtime-authority guard uses it when the in-container probe cannot run at all: the resolved
+ * configuration needs no containers and no database, and answers which DSN login the deployment
+ * would use. The output carries interpolated secrets, so callers must capture it and never
+ * log it.
+ */
+export function composeConfigArgv(target: ComposeTarget): ComposeInvocation {
+  return { command: "docker", args: [...composeBase(target), "config", "--format", "json"] };
+}
+
+/**
  * `git status` as seen inside the Linux sidecar against a Windows checkout. `core.autocrlf=true`
- * makes CR-only worktree noise match what the host already considers clean. The `-c` is argv, not a
- * shell fragment.
+ * makes CR-only worktree noise match what the host already considers clean. The `-c` is argv, not
+ * a shell fragment.
  */
 export function gitStatusArgv(): string[] {
   return [

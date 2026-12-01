@@ -52,6 +52,18 @@ const moveCheckout = (commit, branch, revision) => {
   fs.writeFileSync(fixture.serviceEnv, "REVISION=" + revision + "\n");
 };
 if (command === "docker") {
+  if (args.includes("run") && args.includes("migrate")) {
+    // The runtime-authority probe runs the deployment's migrate image to read its effective
+    // configuration and the database activation record. This fixture has no containers, so
+    // the probe fails, the authority stays unknown, and the legacy update proceeds.
+    process.exit(1);
+  }
+  if (args.includes("config") && args.includes("json")) {
+    // The runtime-authority fallback reads the merged Compose configuration when the probe
+    // cannot run. This fixture models a deployment with no resolvable runtime authority, so
+    // the fallback fails as well and the legacy semantics stay in force.
+    process.exit(1);
+  }
   call.compose = fs.readFileSync(args[args.indexOf("--file") + 1], "utf8");
   call.serviceEnv = fs.readFileSync(fixture.serviceEnv, "utf8");
   call.envFile = fs.readFileSync(args[args.indexOf("--env-file") + 1], "utf8");

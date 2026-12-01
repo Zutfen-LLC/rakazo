@@ -234,7 +234,9 @@ unset STUB_COMPOSE_UP_HELP STUB_COMPOSE_SHORT
 [[ "$old_out" != *"Rakazo setup failed:"* ]] || fail "old Compose --offline should not hard-fail: $old_out"
 [[ "$old_out" == *"Rakazo is starting"* ]] || fail "old Compose --offline should continue: $old_out"
 has_compose_pull "$tmp/old" && fail "old Compose --offline should not run compose pull"
-if grep -F -e ' --pull never' "$tmp/old/docker.log" >/dev/null; then
+# The runtime-authority probe always passes --pull never to `compose run`; only `compose up`
+# must drop it on Compose versions without the flag.
+if awk '/ up / && / --pull never /' "$tmp/old/docker.log" | grep -q .; then
   fail "old Compose up should not receive --pull never: $(cat "$tmp/old/docker.log")"
 fi
 grep -q 'VERB=up' "$tmp/old/docker.log" || fail "old Compose --offline should still run compose up"

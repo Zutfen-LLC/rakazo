@@ -42,6 +42,7 @@ import { createRootLogger } from "@rakazo/logging/axiom";
 import { requestLogging } from "@rakazo/logging/hono";
 import type { Context } from "hono";
 import { Hono } from "hono";
+import { composeFilesSupportRuntime, resolveRuntimeAuthority } from "./runtime-authority.js";
 import type { ComputerTagChange } from "./runtime-state.js";
 import {
   COMPUTER_TAG_ENV,
@@ -61,7 +62,6 @@ export { applyStableUpdate } from "./schedule.js";
 import type { UpdaterConfig } from "./updater-logic.js";
 import {
   missingSecretAssignments,
-  readEnvAssignment,
   readTagState,
   resolveUpdaterConfig,
   scheduledImageEnvironment,
@@ -704,15 +704,14 @@ export function createUpdaterApp(
     steps: ComposeUpdateStep[];
     restartAdvice: string;
   }): Promise<ServerUpdateRun> {
-    const role = readEnvAssignment(await readEnvFile(), "POSTGRES_APP_USER");
-    async function compatibleCompose() {
-      if (!role || role === "rakazo_app") return true;
-      for (const file of config.composeFiles) {
-        const source = await readFile(file, "utf8");
-        if (source.includes("exec pnpm db:deploy:compose-runtime")) return true;
-      }
-      return false;
-    }
+    const runtimeAuthority = await resolveRuntimeAuthority(
+      await readEnvFile(),
+      run,
+      composeTarget,
+      config.deployDir,
+    );
+    const compatibleCompose = () =>
+      composeFilesSupportRuntime(config.composeFiles, runtimeAuthority.designated);
     const incompatible =
       "The Compose file does not support the designated database runtime. Use a compatible release.";
     if (!(await compatibleCompose())) throw new UpdateRefused(incompatible);

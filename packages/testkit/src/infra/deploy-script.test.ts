@@ -143,7 +143,12 @@ revision="$(<revision.txt)"
 echo "docker $* @ $revision" >> "$COMMAND_LOG"
 if [[ "$*" == *" build "* && "$revision" == "\${FAIL_BUILD:-}" ]]; then exit 1; fi
 if [[ "$1" == info ]]; then echo /var/lib/docker; fi
-if [[ "$*" == *" config" ]]; then printf "services:\\n  api:\\n    image: ${APP_IMAGE}\\n"; fi
+# The deployment's activation record: the deploy gate probes the running database before any
+# rollout step. "t" means the owner-written runtime cutover record exists.
+if [[ "$*" == *" exec -T postgres psql "* ]]; then [[ -n "\${PROBE_FAILS:-}" ]] && exit 1; echo "\${PROBE_ACTIVATED:-f}"; exit 0; fi
+# The merged configuration the runtime gate falls back to when the database probe fails: the
+# effective DSN login and Compose runtime role, with legacy defaults.
+if [[ "$*" == *" config" ]]; then printf "services:\\n  api:\\n    image: ${APP_IMAGE}\\n\\n  migrate:\\n    environment:\\n      DATABASE_URL: \${CONFIG_DSN:-postgres://rakazo_app:fixture@postgres:5432/rakazo}\\n      DATABASE_MIGRATION_URL: \${CONFIG_MIGRATION_DSN:-postgres://rakazo_app:fixture@postgres:5432/rakazo}\\n      RAKAZO_COMPOSE_RUNTIME_ROLE: \${CONFIG_RUNTIME_ROLE:-rakazo_app}\\n"; [[ -n "\${CONFIG_EXTRA:-}" ]] && printf '%s\\n' "\${CONFIG_EXTRA}"; fi
 if [[ "$1" == inspect && "$*" == *"{{.Image}}"* ]]; then
   [[ -n "\${PREVIOUS_IMAGE-sha256:previous}" ]] || exit 1
   echo "\${PREVIOUS_IMAGE-sha256:previous}"
@@ -284,7 +289,11 @@ describe("production deploy script", () => {
     write(path.join(deploy.checkout, ".last-deployed-revision"), `${deploy.first}\n`);
     const result = deploy.run();
     expect(result.status).toBe(0);
-    expect(deploy.commands().filter((line) => !/^(df|docker info) /.test(line))).toEqual([
+    // The runtime gate consults the deployment database before the no-op, so the psql probe
+    // is the only docker command; health is the only network command.
+    const commands = deploy.commands().filter((line) => !/^(df|docker info) /.test(line));
+    expect(commands.some((line) => line.includes(" exec -T postgres psql "))).toBe(true);
+    expect(commands.filter((line) => !line.includes(" psql "))).toEqual([
       "curl https://app.example.test/health",
     ]);
   });
@@ -299,6 +308,147 @@ describe("production deploy script", () => {
     expect(result.status).not.toBe(0);
     expect(result.stderr).toContain("does not support the designated database runtime");
     expect(rollout(deploy.commands())).toEqual([]);
+  });
+
+  // An override-based cutover never sets POSTGRES_APP_USER: the gate must also consult the
+  // database's owner-written activation record before any rollout step.
+  it("refuses when the database activation record designates a runtime and .env does not", () => {
+    const deploy = fixture();
+    const result = deploy.run({ PROBE_ACTIVATED: "t" });
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain("does not support the designated database runtime");
+    expect(rollout(deploy.commands())).toEqual([]);
+    expect(deploy.commands().some((line) => line.includes(" exec -T postgres psql "))).toBe(true);
+  });
+
+  it("deploys when the database reports no activation record and no runtime is declared", () => {
+    const deploy = fixture();
+    const result = deploy.run({ PROBE_ACTIVATED: "f" });
+    expect(result.status).toBe(0);
+    expect(deploy.commands().some((line) => line.includes(" exec -T postgres psql "))).toBe(true);
+    expect(rollout(deploy.commands()).length).toBeGreaterThan(0);
+  });
+
+  // A probe failure is not a legacy answer: the gate then reads the effective DSN login and
+  // runtime role from the merged Compose configuration and fails closed unless legacy.
+  it("refuses when the database probe fails and the merged configuration names the designated runtime", () => {
+    const deploy = fixture();
+    const result = deploy.run({
+      PROBE_FAILS: "1",
+      CONFIG_DSN: "postgres://rakazo_runtime:fixture@postgres:5432/rakazo",
+    });
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain("does not support the designated database runtime");
+    // The gate's own merged-configuration probe is read-only; nothing pulls, builds or recreates.
+    expect(rollout(deploy.commands())).toEqual([`${`${COMPOSE} config`}`]);
+    expect(deploy.commands().some((line) => line.includes(" exec -T postgres psql "))).toBe(true);
+    expect(deploy.commands().some((line) => line.includes(" config"))).toBe(true);
+  });
+
+  it("deploys when the database probe fails but the merged configuration stays legacy", () => {
+    const deploy = fixture();
+    const result = deploy.run({ PROBE_FAILS: "1" });
+    expect(result.status).toBe(0);
+    expect(rollout(deploy.commands()).length).toBeGreaterThan(0);
+    expect(deploy.commands().some((line) => line.includes(" config"))).toBe(true);
+  });
+
+  it("deploys when the database probe fails and the migration DSN names a custom quoted .env owner", () => {
+    const deploy = fixture();
+    write(
+      path.join(deploy.checkout, ".env"),
+      'RAKAZO_HOST=app.example.test\nexport POSTGRES_USER="custom_owner"\n',
+    );
+    const result = deploy.run({
+      PROBE_FAILS: "1",
+      CONFIG_MIGRATION_DSN: "postgres://custom_owner:fixture@postgres:5432/rakazo",
+    });
+    expect(result.status).toBe(0);
+    expect(rollout(deploy.commands()).length).toBeGreaterThan(0);
+  });
+
+  it("refuses when the runtime DSN names the owner and the probe fails, whatever POSTGRES_USER says", () => {
+    const deploy = fixture();
+    write(
+      path.join(deploy.checkout, ".env"),
+      "RAKAZO_HOST=app.example.test\nPOSTGRES_USER=custom_owner\n",
+    );
+    const result = deploy.run({
+      PROBE_FAILS: "1",
+      CONFIG_DSN: "postgres://custom_owner:fixture@postgres:5432/rakazo",
+    });
+    // The runtime DSN never legitimately names the owner, so the owner exclusion cannot be
+    // laundered by matching POSTGRES_USER: an unanswerable database fails closed.
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain("does not support the designated database runtime");
+  });
+
+  it("connects the activation probe as the Compose default owner when POSTGRES_USER is empty", () => {
+    const deploy = fixture();
+    write(path.join(deploy.checkout, ".env"), "RAKAZO_HOST=app.example.test\nPOSTGRES_USER=\n");
+    const result = deploy.run({ PROBE_ACTIVATED: "t" });
+    // The fixture's revisions are pre-runtime-aware, so an activated record refuses — but the
+    // point under test is which login the probe attempted: Compose interpolates
+    // ${POSTGRES_USER:-rakazo} even when the assignment is present but empty, and the probe
+    // must not fall back to the postgres image default.
+    expect(result.stderr).toContain("does not support the designated database runtime");
+    expect(deploy.commands().some((c) => c.includes("-U rakazo"))).toBe(true);
+    expect(deploy.commands().some((c) => c.includes("-U postgres"))).toBe(false);
+  });
+
+  it("refuses when POSTGRES_USER names the runtime login itself and the probe fails", () => {
+    const deploy = fixture();
+    write(
+      path.join(deploy.checkout, ".env"),
+      "RAKAZO_HOST=app.example.test\nPOSTGRES_USER=rakazo_runtime\n",
+    );
+    const result = deploy.run({
+      PROBE_FAILS: "1",
+      CONFIG_DSN: "postgres://rakazo_runtime:fixture@postgres:5432/rakazo",
+      CONFIG_MIGRATION_DSN: "postgres://rakazo_runtime:fixture@postgres:5432/rakazo",
+    });
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain("does not support the designated database runtime");
+  });
+
+  it("refuses when an earlier service's legacy migration DSN would mask a designated later one", () => {
+    const deploy = fixture();
+    const result = deploy.run({
+      PROBE_FAILS: "1",
+      CONFIG_EXTRA:
+        "  api:\n    environment:\n      DATABASE_MIGRATION_URL: postgres://rakazo_app:fixture@postgres:5432/rakazo\n  worker:\n    environment:\n      DATABASE_MIGRATION_URL: postgres://rakazo_runtime:fixture@postgres:5432/rakazo",
+    });
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain("does not support the designated database runtime");
+  });
+
+  it("refuses when the database probe fails and only the migration DSN names the designated runtime", () => {
+    const deploy = fixture();
+    const result = deploy.run({
+      PROBE_FAILS: "1",
+      CONFIG_MIGRATION_DSN: "postgres://rakazo_runtime:fixture@postgres:5432/rakazo",
+    });
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain("does not support the designated database runtime");
+    expect(rollout(deploy.commands())).toEqual([`${`${COMPOSE} config`}`]);
+  });
+
+  it("deploys when the database probe fails and only the migration DSN names the owner", () => {
+    const deploy = fixture();
+    const result = deploy.run({
+      PROBE_FAILS: "1",
+      CONFIG_MIGRATION_DSN: "postgres://rakazo:fixture@postgres:5432/rakazo",
+    });
+    expect(result.status).toBe(0);
+    expect(rollout(deploy.commands()).length).toBeGreaterThan(0);
+    expect(deploy.commands().some((line) => line.includes(" config"))).toBe(true);
+  });
+
+  it("refuses when the database probe fails and the merged configuration declares a runtime role", () => {
+    const deploy = fixture();
+    const result = deploy.run({ PROBE_FAILS: "1", CONFIG_RUNTIME_ROLE: "rakazo_runtime" });
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain("does not support the designated database runtime");
   });
 
   it("deploys when the checkout matches but that revision was never recorded", () => {
@@ -937,5 +1087,116 @@ describe("production deploy launcher", () => {
     });
     expect(result.status).toBe(1);
     expect(result.stderr).toContain("absolute path");
+  });
+
+  // The launcher is the only gate that runs before the target revision's own deploy script, so
+  // a rollback onto a pre-runtime-aware revision must be refused here even when .env never set
+  // POSTGRES_APP_USER: the gate consults the running database's activation record.
+  it("refuses a revision when the database activation record designates a runtime and .env does not", () => {
+    const bin = path.join(root, "launcher-bin");
+    mkdirSync(bin);
+    write(path.join(bin, "sudo"), '#!/bin/bash\nexec "$@"\n', 0o755);
+    write(
+      path.join(bin, "docker"),
+      '#!/bin/bash\necho "docker $*" >> "$COMMAND_LOG"\n' +
+        'if [[ "$*" == *" exec -T postgres psql "* ]]; then echo t; exit 0; fi\nexit 0\n',
+      0o755,
+    );
+    const log = path.join(root, "launcher-guard.log");
+    write(path.join(checkout, ".env"), "RAKAZO_HOST=app.example.test\n");
+    try {
+      const result = spawnSync("/bin/bash", [launcher], {
+        cwd: root,
+        env: {
+          PATH: [bin, "/usr/bin", "/bin"].join(path.delimiter),
+          HOME: root,
+          COMMAND_LOG: log,
+          RAKAZO_DEPLOY_DIR: checkout,
+        },
+        encoding: "utf8",
+        timeout: 20_000,
+      });
+      expect(result.status).toBe(1);
+      expect(result.stderr).toContain("does not support the designated database runtime");
+      expect(readFileSync(log, "utf8")).toContain(" exec -T postgres psql ");
+    } finally {
+      rmSync(path.join(checkout, ".env"));
+      rmSync(bin, { recursive: true, force: true });
+      rmSync(log, { force: true });
+    }
+  });
+
+  // A probe failure is not a legacy answer: when the database cannot be asked, the launcher
+  // reads the effective DSN login from the merged Compose configuration and fails closed.
+  it("refuses a revision when the database probe fails and only the migration DSN names the designated runtime", () => {
+    const bin = path.join(root, "launcher-bin");
+    mkdirSync(bin);
+    write(path.join(bin, "sudo"), '#!/bin/bash\nexec "$@"\n', 0o755);
+    write(
+      path.join(bin, "docker"),
+      '#!/bin/bash\necho "docker $*" >> "$COMMAND_LOG"\n' +
+        'if [[ "$*" == *" exec -T postgres psql "* ]]; then exit 1; fi\n' +
+        'if [[ "$*" == *" config" ]]; then printf "services:\\n  migrate:\\n    environment:\\n      DATABASE_MIGRATION_URL: postgres://rakazo_runtime:fixture@postgres:5432/rakazo\\n"; fi\n' +
+        "exit 0\n",
+      0o755,
+    );
+    const log = path.join(root, "launcher-guard.log");
+    write(path.join(checkout, ".env"), "RAKAZO_HOST=app.example.test\n");
+    try {
+      const result = spawnSync("/bin/bash", [launcher], {
+        cwd: root,
+        env: {
+          PATH: [bin, "/usr/bin", "/bin"].join(path.delimiter),
+          HOME: root,
+          COMMAND_LOG: log,
+          RAKAZO_DEPLOY_DIR: checkout,
+        },
+        encoding: "utf8",
+        timeout: 20_000,
+      });
+      expect(result.status).toBe(1);
+      expect(result.stderr).toContain("does not support the designated database runtime");
+    } finally {
+      rmSync(path.join(checkout, ".env"));
+      rmSync(bin, { recursive: true, force: true });
+      rmSync(log, { force: true });
+    }
+  });
+
+  it("refuses a revision when the database probe fails and the merged configuration names the designated runtime", () => {
+    const bin = path.join(root, "launcher-bin");
+    mkdirSync(bin);
+    write(path.join(bin, "sudo"), '#!/bin/bash\nexec "$@"\n', 0o755);
+    write(
+      path.join(bin, "docker"),
+      '#!/bin/bash\necho "docker $*" >> "$COMMAND_LOG"\n' +
+        'if [[ "$*" == *" exec -T postgres psql "* ]]; then exit 1; fi\n' +
+        'if [[ "$*" == *" config" ]]; then printf "services:\\n  migrate:\\n    environment:\\n      DATABASE_URL: postgres://rakazo_runtime:fixture@postgres:5432/rakazo\\n"; fi\n' +
+        "exit 0\n",
+      0o755,
+    );
+    const log = path.join(root, "launcher-guard.log");
+    write(path.join(checkout, ".env"), "RAKAZO_HOST=app.example.test\n");
+    try {
+      const result = spawnSync("/bin/bash", [launcher], {
+        cwd: root,
+        env: {
+          PATH: [bin, "/usr/bin", "/bin"].join(path.delimiter),
+          HOME: root,
+          COMMAND_LOG: log,
+          RAKAZO_DEPLOY_DIR: checkout,
+        },
+        encoding: "utf8",
+        timeout: 20_000,
+      });
+      expect(result.status).toBe(1);
+      expect(result.stderr).toContain("does not support the designated database runtime");
+      expect(readFileSync(log, "utf8")).toContain(" exec -T postgres psql ");
+      expect(readFileSync(log, "utf8")).toContain(" config");
+    } finally {
+      rmSync(path.join(checkout, ".env"));
+      rmSync(bin, { recursive: true, force: true });
+      rmSync(log, { force: true });
+    }
   });
 });
