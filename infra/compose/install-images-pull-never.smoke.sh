@@ -43,7 +43,7 @@ for a in "$@"; do
   case "$a" in
     --help|-h) help=true ;;
     --short) short=true ;;
-    version|up|pull|config)
+    version|up|pull|config|exec)
       if [[ -z "$verb" ]]; then
         verb="$a"
       fi
@@ -53,7 +53,7 @@ done
 
 echo "VERB=${verb:-none}" >> "$log"
 
-if [[ "$verb" == config ]]; then
+if [[ "$verb" == config && "$*" == *" --environment"* ]]; then
   cat >/dev/null || true
 fi
 
@@ -77,7 +77,10 @@ case "$verb" in
     fi
     ;;
   config)
-    cat <<'EOF'
+    if [[ "$*" == *" --format json"* ]]; then
+      echo '{"services":{"postgres":{"environment":{"POSTGRES_USER":"rakazo","POSTGRES_DB":"rakazo"}},"api":{"environment":{"DATABASE_URL":"postgres://rakazo_app@postgres:5432/rakazo"}}}}'
+    else
+      cat <<'EOF'
 POSTGRES_PASSWORD=test-postgres
 POSTGRES_APP_PASSWORD=test-app-postgres
 BETTER_AUTH_SECRET=test-auth-secret
@@ -85,6 +88,10 @@ ENCRYPTION_KEY=test-encryption-key
 SCREEN_PROXY_SECRET=test-screen-secret
 SANDBOX_SUPERVISOR_TOKEN=test-supervisor-token
 EOF
+    fi
+    ;;
+  exec)
+    echo f
     ;;
   pull|up)
     ;;
@@ -234,7 +241,9 @@ unset STUB_COMPOSE_UP_HELP STUB_COMPOSE_SHORT
 [[ "$old_out" != *"Rakazo setup failed:"* ]] || fail "old Compose --offline should not hard-fail: $old_out"
 [[ "$old_out" == *"Rakazo is starting"* ]] || fail "old Compose --offline should continue: $old_out"
 has_compose_pull "$tmp/old" && fail "old Compose --offline should not run compose pull"
-if grep -F -e ' --pull never' "$tmp/old/docker.log" >/dev/null; then
+# The runtime-authority probe always passes --pull never to `compose run`; only `compose up`
+# must drop it on Compose versions without the flag.
+if awk '/ up / && / --pull never /' "$tmp/old/docker.log" | grep -q .; then
   fail "old Compose up should not receive --pull never: $(cat "$tmp/old/docker.log")"
 fi
 grep -q 'VERB=up' "$tmp/old/docker.log" || fail "old Compose --offline should still run compose up"

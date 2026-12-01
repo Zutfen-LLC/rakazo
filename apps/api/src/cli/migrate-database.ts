@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url";
 import { migrateJobQueue, unwrapEnvFromKeyManager } from "@rakazo/adapters";
 import { loadRootEnv } from "@rakazo/core/node/load-root-env";
 import {
+  checkBotMemoryRuntimeBeforeMigration,
   databaseUrls,
   deployMigrations,
   provisionRuntimeRole,
@@ -18,6 +19,8 @@ import {
 loadRootEnv();
 await unwrapEnvFromKeyManager();
 const urls = databaseUrls(process.env);
+const composeRuntime = process.env.RAKAZO_COMPOSE_RUNTIME_ROLE;
+await checkBotMemoryRuntimeBeforeMigration(urls.migrationUrl, urls.url, composeRuntime);
 // In a checkout, this file (source or built) sits four folders below the root, next to packages/db.
 // Finding the folder directly also works on Windows, where pnpm has no `pwd` to run.
 const sourceDbPackageDir = fileURLToPath(new URL("../../../../packages/db/", import.meta.url));
@@ -38,7 +41,7 @@ await migrateJobQueue(urls.migrationUrl);
 if (!urls.separate) {
   process.stderr.write(`WARNING: ${SINGLE_DATABASE_URL_WARNING}\n`);
 } else {
-  const { warning } = await provisionRuntimeRole(urls.migrationUrl, urls.url);
+  const { warning } = await provisionRuntimeRole(urls.migrationUrl, urls.url, composeRuntime);
   if (warning) process.stderr.write(`WARNING: ${warning}\n`);
   else process.stdout.write(`Runtime login is ready (member of ${RUNTIME_ROLE}).\n`);
 }

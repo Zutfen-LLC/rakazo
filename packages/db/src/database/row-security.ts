@@ -1,10 +1,13 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHmac } from "node:crypto";
+import { databaseConnectionCredentials } from "@rakazo/core/runtime-transition";
 import { getLogger } from "@rakazo/logging";
 import type { Pool, PoolClient } from "pg";
 import type { PrismaClient } from "../generated/prisma/client.js";
 import { Prisma } from "../generated/prisma/client.js";
 import { withTransactionRetry } from "./transaction-retry.js";
+
+export { databaseConnectionCredentials } from "@rakazo/core/runtime-transition";
 
 /**
  * Who a database operation runs for. Row-level security policies read the
@@ -208,25 +211,8 @@ export const ROW_SECURITY_MODELS: ReadonlySet<string> = new Set([
  * Derived from the runtime login's password, so it needs no setting of its own.
  */
 export function rlsBypassKey(connectionString: string | undefined): string {
-  const { password } = credentials(connectionString);
+  const { password } = databaseConnectionCredentials(connectionString);
   return password ? createHmac("sha256", password).update("rakazo rls bypass").digest("hex") : "";
-}
-
-// As pg-connection-string reads them: query parameters win over the URL's userinfo, and a
-// stray `%` is escaped first.
-function credentials(connectionString: string | undefined): { user: string; password: string } {
-  let normalized = connectionString ?? "";
-  if (/ |%[^a-f0-9]|%[a-f0-9][^a-f0-9]/i.test(normalized))
-    normalized = encodeURI(normalized).replace(/%25(\d\d)/g, "%$1");
-  try {
-    const url = new URL(normalized);
-    return {
-      user: url.searchParams.get("user") || decodeURIComponent(url.username),
-      password: url.searchParams.get("password") || decodeURIComponent(url.password),
-    };
-  } catch {
-    return { user: "", password: "" };
-  }
 }
 
 // By login, for runAsSystemInTransaction, which only has the transaction's connection.
@@ -264,7 +250,7 @@ async function applySettings(client: PoolClient, settings: Settings): Promise<vo
 export function installDbContext(pool: Pool): void {
   const { connectionString } = pool.options;
   const bypassKey = rlsBypassKey(connectionString);
-  if (bypassKey) bypassKeys.set(credentials(connectionString).user, bypassKey);
+  if (bypassKey) bypassKeys.set(databaseConnectionCredentials(connectionString).user, bypassKey);
   type ConnectCallback = (
     err: Error | undefined,
     client: PoolClient | undefined,

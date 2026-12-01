@@ -30,6 +30,10 @@
       "development": "./src/primitives/async.test-support.ts",
       "default": "./src/primitives/async.test-support.ts"
     },
+    "./runtime-transition": {
+      "types": "./src/deployment/runtime-transition.d.cts",
+      "default": "./src/deployment/runtime-transition.cjs"
+    },
     "./node/load-root-env": {
       "types": "./src/node/load-root-env.ts",
       "development": "./src/node/load-root-env.ts",

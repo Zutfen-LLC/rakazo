@@ -52,14 +52,28 @@ const moveCheckout = (commit, branch, revision) => {
   fs.writeFileSync(fixture.serviceEnv, "REVISION=" + revision + "\n");
 };
 if (command === "docker") {
+  if (args.includes("run") && args.includes("migrate")) fail("unexpected target probe");
+  if (args.includes("config") && args.includes("json")) {
+    // The fallback sees a merged, legacy-compatible deployment configuration.
+    process.stdout.write(JSON.stringify({ services: {
+      postgres: { environment: { POSTGRES_USER: "rakazo", POSTGRES_DB: "rakazo" } },
+      api: { environment: { DATABASE_URL: "postgres://rakazo_app@postgres:5432/rakazo" } },
+    } }));
+    process.exit(0);
+  }
+  if (args.includes("psql")) {
+    process.stdout.write("f\\n");
+    process.exit(0);
+  }
   call.compose = fs.readFileSync(args[args.indexOf("--file") + 1], "utf8");
   call.serviceEnv = fs.readFileSync(fixture.serviceEnv, "utf8");
   call.envFile = fs.readFileSync(args[args.indexOf("--env-file") + 1], "utf8");
   call.imageTag = process.env.RAKAZO_IMAGE_TAG;
   log();
-  if (!args.includes("up")) fail("Unexpected Docker command");
-  if (args.includes("--build") && fixture.failures.length > 0) fail("new API unhealthy");
-  if (args.includes("--no-build") && hasFailure("recover")) fail("cached image unavailable");
+  if (args.includes("build")) process.exit(0);
+  if (!args.includes("up") || !args.includes("--no-build")) fail("Unexpected Docker command");
+  if (state.commit === fixture.targetCommit && fixture.failures.length > 0) fail("new API unhealthy");
+  if (state.commit !== fixture.targetCommit && hasFailure("recover")) fail("cached image unavailable");
 } else if (command === "git") {
   log();
   const joined = args.join(" ");
@@ -168,7 +182,9 @@ describe.skipIf(process.platform === "win32")("fork recovery through fake execut
     const fixture = await deployment({ ...options, failures: ["recreate"] });
     expect(fixture.response.status).toBe(200);
     expect(fixture.record).toMatchObject({ ok: false, restart: "not-required" });
-    const docker = fixture.calls.filter((call) => call.command === "docker");
+    const docker = fixture.calls.filter(
+      (call) => call.command === "docker" && call.args.includes("up"),
+    );
     expect(docker).toHaveLength(2);
     expect(docker[0]).toMatchObject({
       commit: targetCommit,
@@ -187,6 +203,7 @@ describe.skipIf(process.platform === "win32")("fork recovery through fake execut
       "fetch",
       "checkout",
       "merge",
+      "build-images",
       "recreate",
       "restore-checkout",
       "recover",
@@ -218,14 +235,18 @@ describe.skipIf(process.platform === "win32")("fork recovery through fake execut
       restart: "manual",
       error: "Build the new images and recreate the services failed.",
     });
-    expect(fixture.record.restartAdvice).toMatch(/skipped.*checkout could not be restored/);
-    expect(fixture.calls.filter((call) => call.command === "docker")).toHaveLength(1);
+    expect(fixture.record.restartAdvice).toMatch(/recovery was refused/i);
+    expect(
+      fixture.calls.filter((call) => call.command === "docker" && call.args.includes("up")),
+    ).toHaveLength(1);
     expect(fixture.record.steps.filter((step) => step.id === "restore-checkout")).toEqual([
       expect.objectContaining({ ok: false }),
     ]);
     expect(fixture.record.steps.at(-1)).toMatchObject({ id: "restore-remote", ok: true });
     expect(fixture.state.remote).toBe(originalRemote);
-    expect(await readFile(fixture.config.envFile, "utf8")).toBe(originalEnv);
+    expect(await readFile(fixture.config.envFile, "utf8")).toContain(
+      `RAKAZO_IMAGE_TAG=local-${targetCommit}\n`,
+    );
   });
 
   it("reports failed Compose recovery while keeping the restored checkout and image pin", async () => {
@@ -236,7 +257,9 @@ describe.skipIf(process.platform === "win32")("fork recovery through fake execut
       error: "Build the new images and recreate the services failed.",
     });
     expect(fixture.record.steps.find((step) => step.id === "recover")).toMatchObject({ ok: false });
-    expect(fixture.calls.filter((call) => call.command === "docker")[1]).toMatchObject({
+    expect(
+      fixture.calls.filter((call) => call.command === "docker" && call.args.includes("up"))[1],
+    ).toMatchObject({
       commit: currentCommit,
       serviceEnv: "REVISION=old\n",
       imageTag: oldTag,
@@ -288,7 +311,9 @@ describe.skipIf(process.platform === "win32")("fork recovery through fake execut
     expect(
       fixture.record.steps.some((step) => step.id.startsWith("restore") || step.id === "recover"),
     ).toBe(false);
-    expect(fixture.calls.filter((call) => call.command === "docker")).toHaveLength(1);
+    expect(
+      fixture.calls.filter((call) => call.command === "docker" && call.args.includes("up")),
+    ).toHaveLength(1);
     expect(fixture.state).toEqual({ commit: targetCommit, branch: "main", remote: nextRemote });
     expect(await readFile(fixture.config.envFile, "utf8")).toContain(
       `RAKAZO_IMAGE_TAG=local-${targetCommit}\n`,

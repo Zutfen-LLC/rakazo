@@ -4,7 +4,12 @@ import { readdirSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { contentKeyProviderFromEnv, unwrapEnvFromKeyManager } from "@rakazo/adapters";
 import type { PrismaClient } from "@rakazo/db";
-import { createDb, runAsSystem } from "@rakazo/db";
+import {
+  botMemoryActivationMessage,
+  botMemoryActivationStatus,
+  createDb,
+  runAsSystem,
+} from "@rakazo/db";
 import { bestEffort } from "@rakazo/logging";
 import type { AppEnv } from "../env.js";
 import { loadEnv } from "../env.js";
@@ -41,7 +46,11 @@ async function report(): Promise<string> {
   const env = loadEnv();
   const { prisma, pool } = createDb(env.databaseUrl, { keyProvider: contentKeyProviderFromEnv() });
   try {
-    return renderDiagnostics(await runAsSystem("diagnostics report", () => collect(env, prisma)));
+    const diagnostics = await runAsSystem("diagnostics report", () => collect(env, prisma));
+    const activation = diagnostics.database.reachable
+      ? botMemoryActivationMessage(await botMemoryActivationStatus(prisma))
+      : "unknown (database unreachable)";
+    return `${renderDiagnostics(diagnostics)}\nBot memory activation: ${activation}\n`;
   } finally {
     await bestEffort("disconnect database client", prisma.$disconnect());
     await bestEffort("close database pool", pool.end());

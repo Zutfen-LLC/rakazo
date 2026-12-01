@@ -1,7 +1,8 @@
 import { createHash, createHmac, pbkdf2Sync, randomBytes } from "node:crypto";
 import { Client, escapeIdentifier, escapeLiteral } from "pg";
 import type { PrismaClient } from "../generated/prisma/client.js";
-import { rlsBypassKey, runAsSystem } from "./row-security.js";
+import { assertBotMemoryRuntime } from "./bot-memory-activation.js";
+import { databaseConnectionCredentials, rlsBypassKey, runAsSystem } from "./row-security.js";
 
 /**
  * NOLOGIN group role created by the row-level security migration. It holds the
@@ -22,11 +23,23 @@ export function databaseUrls(env: Record<string, string | undefined>): DatabaseU
   const url = env.DATABASE_URL?.trim();
   if (!url) throw new Error("DATABASE_URL is required");
   const migrationUrl = env.DATABASE_MIGRATION_URL?.trim() || url;
-  return { url, migrationUrl, separate: loginOf(url) !== loginOf(migrationUrl) };
+  return {
+    url,
+    migrationUrl,
+    separate: loginOf(url, "DATABASE_URL") !== loginOf(migrationUrl, "DATABASE_MIGRATION_URL"),
+  };
 }
 
-function loginOf(url: string): string {
-  return decodeURIComponent(new URL(url).username);
+function loginOf(url: string, variable: string): string {
+  try {
+    const parsed = new URL(url);
+    if (parsed.protocol === "postgres:" || parsed.protocol === "postgresql:") {
+      return databaseConnectionCredentials(url).user;
+    }
+  } catch {
+    // Invalid URL errors from Node can carry the original input.
+  }
+  throw new Error(`${variable} must be a valid PostgreSQL connection URL.`);
 }
 
 export const SINGLE_DATABASE_URL_WARNING =
@@ -41,10 +54,12 @@ export const SINGLE_DATABASE_URL_WARNING =
 export async function provisionRuntimeRole(
   migrationUrl: string,
   runtimeUrl: string,
+  composeRuntime?: string,
 ): Promise<{ warning?: string }> {
   const owner = new Client({ connectionString: migrationUrl });
   await owner.connect();
   try {
+    const designated = await assertBotMemoryRuntime(owner, runtimeUrl, composeRuntime);
     const provisioned = await provisionWith(owner, runtimeUrl);
     if (provisioned.warning) return provisioned;
     // A key from a password the login does not have would lock out the running release.
@@ -54,7 +69,10 @@ export async function provisionRuntimeRole(
       () => false,
     );
     await runtime.end().catch(() => undefined);
-    if (!connected) return { warning: RUNTIME_LOGIN_FAILED_WARNING };
+    if (!connected) {
+      if (designated) throw new Error(RUNTIME_LOGIN_FAILED_WARNING);
+      return { warning: RUNTIME_LOGIN_FAILED_WARNING };
+    }
     if (!rlsBypassKey(runtimeUrl)) {
       // With no digest stored, the policies accept the keyless bypass this login sends.
       await owner.query("DELETE FROM rakazo_private.rls_bypass_keys");
@@ -68,9 +86,7 @@ export async function provisionRuntimeRole(
 }
 
 async function provisionWith(owner: Client, runtimeUrl: string): Promise<{ warning?: string }> {
-  const parsed = new URL(runtimeUrl);
-  const login = decodeURIComponent(parsed.username);
-  const password = decodeURIComponent(parsed.password);
+  const { user: login, password } = databaseConnectionCredentials(runtimeUrl);
   if (!login) throw new Error("DATABASE_URL must name the runtime login");
   // The migration creates the role and grants too; repeating them here covers a
   // restore into a fresh cluster (roles are not in a database dump) and tables

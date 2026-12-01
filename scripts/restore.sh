@@ -70,10 +70,26 @@ wait_for_postgres || {
   printf '\n' >&2
   exit "$status"
 }
-# Roles live outside the dump, and its grants name the runtime role. The API's
-# start (its migration step) gives that role its login and grants afterwards.
-"${compose[@]}" exec -T postgres sh -c 'exec psql -X -U "$POSTGRES_USER" -d "$POSTGRES_DB" "$@"' sh --set=ON_ERROR_STOP=on -c \
-  "DO \$\$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'rakazo_app') THEN CREATE ROLE rakazo_app NOLOGIN; END IF; END \$\$"
+# Roles live outside dumps. Create the grants role, but never import a dump
+# into a database attested to have no prior Rakazo runtime.
+role_setup=$(cat <<'SQL'
+DO $$ BEGIN
+  IF EXISTS (
+    SELECT 1 FROM pg_db_role_setting settings
+    JOIN pg_database db ON db.oid = settings.setdatabase
+    CROSS JOIN LATERAL unnest(settings.setconfig) config(value)
+    WHERE db.datname = current_database() AND settings.setrole = 0
+      AND split_part(value, '=', 1) = 'rakazo.bot_memory_fresh_runtime_role'
+  ) THEN
+    RAISE EXCEPTION 'Cannot import a dump into a freshly attested database. See docs/memory-lifecycle.md.';
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'rakazo_app') THEN
+    CREATE ROLE rakazo_app NOLOGIN;
+  END IF;
+END $$;
+SQL
+)
+"${compose[@]}" exec -T postgres sh -c 'exec psql -X -U "$POSTGRES_USER" -d "$POSTGRES_DB" "$@"' sh --set=ON_ERROR_STOP=on -c "$role_setup"
 # Stop on SQL errors and roll back the dump before restoring files or starting
 # the application. -f is required for psql's single-transaction mode.
 "${compose[@]}" exec -T postgres sh -c 'exec psql -X -U "$POSTGRES_USER" -d "$POSTGRES_DB" "$@"' sh \

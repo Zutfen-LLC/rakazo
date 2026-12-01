@@ -45,6 +45,7 @@ const LOCAL_VM = "Mac VM computers, which only the desktop app's native stack ru
 const PROTECTED_BROWSER_HOST =
   "the protected sign-in launcher uses host paths and runs on the container engine host";
 const NOT_PASSED: Record<string, string> = {
+  RAKAZO_COMPOSE_RUNTIME_ROLE: "Only the one-shot Compose migration job needs this setting.",
   VITEST: "set by the test runner",
   OWNER_EMAIL: "bootstrap-owner CLI input, passed on its own command line",
   OWNER_PASSWORD: "bootstrap-owner CLI input, passed on its own command line",
@@ -297,11 +298,12 @@ describe("api and worker environment allowlists", () => {
       expect(stackEnvironment(files, "api")).not.toHaveProperty("RAKAZO_UPDATER_TOKEN");
       // The database password reaches both processes only inside DATABASE_URL.
       expect(stackEnvironment(files, "api")).not.toHaveProperty("POSTGRES_PASSWORD");
-      // The owner login goes only to the migrate container, which gets nothing else.
+      // The owner login goes only to the migrate container, with its runtime selection.
       expect(stackEnvironment(files, "api")).not.toHaveProperty("DATABASE_MIGRATION_URL");
       expect(Object.keys(stackEnvironment(files, "migrate")).sort()).toEqual([
         "DATABASE_MIGRATION_URL",
         "DATABASE_URL",
+        "RAKAZO_COMPOSE_RUNTIME_ROLE",
       ]);
     },
   );

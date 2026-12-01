@@ -53,6 +53,12 @@ describe("databaseUrls", () => {
   it("requires DATABASE_URL", () => {
     expect(() => databaseUrls({ DATABASE_MIGRATION_URL: owner })).toThrow("DATABASE_URL");
   });
+
+  it("does not include invalid database URLs in errors", () => {
+    expect(() => databaseUrls({ DATABASE_URL: "invalid:***" })).toThrow(
+      /^DATABASE_URL must be a valid PostgreSQL connection URL\.$/,
+    );
+  });
 });
 
 describe("rowSecurityWarning", () => {
