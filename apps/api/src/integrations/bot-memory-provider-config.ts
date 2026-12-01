@@ -15,6 +15,7 @@ import type { Actor } from "@rakazo/contracts";
 import { ClientError } from "@rakazo/core";
 import type { PrismaClient } from "@rakazo/db";
 import {
+  botMemoryActivationStatus,
   IsolationError,
   isUniqueViolation,
   Prisma,
@@ -86,39 +87,7 @@ interface BotMemoryProviderConfigDeps extends MemoryProviderConfigDeps {
 export async function databaseActivationReady(
   db: Pick<PrismaClient, "$queryRaw">,
 ): Promise<boolean> {
-  // Read database-owner defaults, not per-session settings that a login can set for itself.
-  const rows = await db.$queryRaw<Array<{ ready: boolean }>>`
-    WITH deployment AS (
-      SELECT
-        max(split_part(setting, '=', 2)) FILTER
-          (WHERE split_part(setting, '=', 1) = 'rakazo.bot_memory_runtime_role') AS runtime,
-        max(split_part(setting, '=', 2)) FILTER
-          (WHERE split_part(setting, '=', 1) = 'rakazo.bot_memory_legacy_roles') AS legacy
-      FROM pg_catalog.pg_db_role_setting defaults
-      JOIN pg_catalog.pg_database database ON database.oid = defaults.setdatabase
-      CROSS JOIN LATERAL unnest(defaults.setconfig) entry(setting)
-      WHERE defaults.setrole = 0 AND database.datname = current_database()
-    ), retired AS (
-      SELECT trim(raw) AS login
-      FROM deployment, unnest(string_to_array(legacy, ',')) role(raw)
-    )
-    SELECT coalesce(
-      deployment.runtime = session_user::text
-      AND EXISTS (SELECT 1 FROM retired)
-      AND EXISTS (
-        SELECT 1 FROM pg_catalog.pg_roles
-        WHERE rolname = session_user AND rolcanlogin
-          AND NOT rolsuper AND NOT rolbypassrls AND NOT rolcreaterole
-      )
-      AND NOT EXISTS (
-        SELECT 1 FROM retired
-        LEFT JOIN pg_catalog.pg_roles role ON role.rolname = retired.login
-        WHERE role.oid IS NULL OR role.rolcanlogin
-          OR EXISTS (SELECT 1 FROM pg_catalog.pg_stat_activity activity WHERE activity.usesysid = role.oid)
-      ), false
-    ) AS ready FROM deployment
-  `;
-  return rows[0]?.ready === true;
+  return (await botMemoryActivationStatus(db)) === "ready";
 }
 
 async function requireActivation(

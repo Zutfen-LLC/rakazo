@@ -45,7 +45,10 @@ container logs, default no-new-privileges, and the kernel NAT path instead of Do
    `POSTGRES_PASSWORD`, `BETTER_AUTH_SECRET`, `ENCRYPTION_KEY`, `SCREEN_PROXY_SECRET`,
    `OPENROUTER_API_KEY`, the API key for your selected sandbox provider,
    `RAKAZO_HOST`, and the three public origins. Set `RAKAZO_DEPLOY_DIR` when the checkout is not at
-   the supported Linux default, `/srv/rakazo`. Use URL-safe random values for database credentials.
+   the supported Linux default, `/srv/rakazo`. Use distinct URL-safe random values for
+   `POSTGRES_PASSWORD` and `POSTGRES_APP_PASSWORD`. For a new database, set
+   `POSTGRES_APP_USER=rakazo_runtime`. On existing databases, keep the current runtime selection
+   and follow the [operator cutover](./memory-lifecycle.md#existing-database) separately.
    If you enable the `updater` profile, also set a dedicated `RAKAZO_UPDATER_TOKEN` (at least 32
    characters) that differs from `BETTER_AUTH_SECRET`, `SANDBOX_SUPERVISOR_TOKEN`, and
    `SCREEN_PROXY_SECRET`.

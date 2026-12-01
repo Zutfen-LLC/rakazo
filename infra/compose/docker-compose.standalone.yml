@@ -2,6 +2,24 @@
 # `node infra/compose/build-standalone.mjs`. Do not edit.
 # Starts with no .env: the first start generates the secrets (docs/self-host.md#from-a-docker-panel).
 name: rakazo
+configs:
+  fresh_database_roles:
+    content: |
+      \getenv app_login POSTGRES_APP_USER
+      SELECT :'app_login' = 'rakazo_runtime' AS initialize \gset
+      \if :initialize
+      DO $$fresh$$
+      BEGIN
+        IF current_database() IN ('postgres', 'template0', 'template1') OR
+           EXISTS (SELECT 1 FROM pg_roles WHERE rolname IN ('rakazo_app', 'rakazo_runtime')) THEN
+          RAISE EXCEPTION 'Fresh Rakazo roles require a new application database and unused role names';
+        END IF;
+        CREATE ROLE rakazo_app NOLOGIN NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE NOREPLICATION;
+        EXECUTE format('ALTER ROLE rakazo_app IN DATABASE %I SET rakazo.bot_memory_fresh_runtime_role TO %L',
+                       current_database(), 'rakazo_runtime');
+      END
+      $$fresh$$;
+      \endif
 services:
   postgres:
     image: ${POSTGRES_IMAGE:-postgres:16@sha256:e17e86066e5ef83e0952a9347f5c792b7ece00972e2aa787a6986f471b3dd3d5}
@@ -14,6 +32,10 @@ services:
       POSTGRES_USER: ${POSTGRES_USER:-rakazo}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-}
       POSTGRES_DB: ${POSTGRES_DB:-rakazo}
+      POSTGRES_APP_USER: ${POSTGRES_APP_USER:-rakazo_app}
+    configs:
+      - source: fresh_database_roles
+        target: /docker-entrypoint-initdb.d/10-rakazo-fresh-roles.sql
     volumes:
       - pgdata:/var/lib/postgresql/data
       - secrets-postgres:/run/rakazo-secrets:ro
@@ -22,7 +44,7 @@ services:
     healthcheck:
       test:
         - CMD-SHELL
-        - pg_isready -U ${POSTGRES_USER:-rakazo} -d ${POSTGRES_DB:-rakazo}
+        - pg_isready -h 127.0.0.1 -U ${POSTGRES_USER:-rakazo} -d ${POSTGRES_DB:-rakazo}
       interval: 5s
       timeout: 5s
       retries: 20
@@ -139,8 +161,11 @@ services:
     image: ${RAKAZO_IMAGE:-ghcr.io/elie222/rakazo/app}:${RAKAZO_IMAGE_TAG:-latest}
     working_dir: /app/apps/api
     command:
-      - pnpm
-      - db:deploy
+      - sh
+      - -ec
+      - |
+        if [ "$$RAKAZO_COMPOSE_RUNTIME_ROLE" = rakazo_app ]; then exec pnpm db:deploy; fi
+        exec pnpm db:deploy:compose-runtime
     restart: "no"
     security_opt:
       - no-new-privileges:true
@@ -149,7 +174,8 @@ services:
     pids_limit: 256
     mem_limit: 1536m
     environment:
-      DATABASE_URL: postgres://rakazo_app:${POSTGRES_APP_PASSWORD:-}@postgres:5432/${POSTGRES_DB:-rakazo}
+      DATABASE_URL: postgres://${POSTGRES_APP_USER:-rakazo_app}:${POSTGRES_APP_PASSWORD:-}@postgres:5432/${POSTGRES_DB:-rakazo}
+      RAKAZO_COMPOSE_RUNTIME_ROLE: ${POSTGRES_APP_USER:-rakazo_app}
       DATABASE_MIGRATION_URL: postgres://${POSTGRES_USER:-rakazo}:${POSTGRES_PASSWORD:-}@postgres:5432/${POSTGRES_DB:-rakazo}
     networks:
       - data
@@ -183,7 +209,7 @@ services:
       - host.docker.internal:host-gateway
     environment:
       NODE_ENV: production
-      DATABASE_URL: postgres://rakazo_app:${POSTGRES_APP_PASSWORD:-}@postgres:5432/${POSTGRES_DB:-rakazo}
+      DATABASE_URL: postgres://${POSTGRES_APP_USER:-rakazo_app}:${POSTGRES_APP_PASSWORD:-}@postgres:5432/${POSTGRES_DB:-rakazo}
       REALTIME_DATABASE_URL:
       DB_POOL_MAX:
       DATA_DIR: /data
@@ -623,7 +649,7 @@ services:
       - host.docker.internal:host-gateway
     environment:
       NODE_ENV: production
-      DATABASE_URL: postgres://rakazo_app:${POSTGRES_APP_PASSWORD:-}@postgres:5432/${POSTGRES_DB:-rakazo}
+      DATABASE_URL: postgres://${POSTGRES_APP_USER:-rakazo_app}:${POSTGRES_APP_PASSWORD:-}@postgres:5432/${POSTGRES_DB:-rakazo}
       REALTIME_DATABASE_URL:
       DB_POOL_MAX:
       DATA_DIR: /data

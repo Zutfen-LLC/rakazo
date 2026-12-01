@@ -96,7 +96,13 @@ generated one, so set it before the first start or not at all: a changed databas
 
 Set `RAKAZO_PUBLIC_URL` to the address people open, such as `https://app.example.com`, whenever
 they reach Rakazo by anything but `127.0.0.1`: it sets `BETTER_AUTH_URL`, `WEB_ORIGIN` and `API_URL`
-and allows its host, and without it the app refuses that address. Optional variables:
+and allows its host, and without it the app refuses that address.
+
+For a **new database** with per-bot memory configuration, set `POSTGRES_APP_USER=rakazo_runtime`
+in the panel before first start and use a [compatible release and new volume](./memory-lifecycle.md#new-compose-database).
+On an existing database keep its previous setting; changing this variable alone cannot cut it over.
+
+Optional variables:
 
 - `OPENROUTER_API_KEY`, or add a model in the app after signup.
 - `RAKAZO_WEB_BIND`: the web port stays on `127.0.0.1:5173`, so nothing is public until you choose.

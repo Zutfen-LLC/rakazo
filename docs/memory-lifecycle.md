@@ -28,7 +28,52 @@ The database operator can inspect `memory_history_writes` by Space, thread, bot 
 
 ## Activation and code rollback
 
-Use the supported migration command with a separate database-owner credential. Its additive migrations can run while the old binaries serve. Before activating per-bot overrides, give only the compatible API and worker the new, non-owner database login. Inventory the complete legacy fleet, including periodic maintenance and automatic restarts. Set the database-owner defaults `rakazo.bot_memory_runtime_role` and `rakazo.bot_memory_legacy_roles` to the new login and the full comma-separated list of legacy logins. Drain old provider work, stop all old processes, prevent their restarts, retire their logins with `NOLOGIN`, and verify no legacy database sessions remain. Session counts alone cannot prove old processes or provider work are gone. Never issue the new runtime credential to an old binary.
+### New Compose database
+
+Start with a new, dedicated PostgreSQL volume, a compatible Rakazo release, and
+`POSTGRES_APP_USER=rakazo_runtime`. Postgres runs the Compose SQL only during `initdb`,
+before it accepts network connections. It creates `rakazo_app` as NOLOGIN and stores
+`rakazo.bot_memory_fresh_runtime_role=rakazo_runtime` on that grants role **for this database**.
+The migration job requires that catalog record (or a completed existing-install cutover),
+then provisions the runtime, queue grants and password-derived system-scope key. The API
+requires the designated session login, effective grants and a non-login grants role with
+no sessions. It does not accept settings made on an individual connection. The absence
+of sessions or tables does not establish first-install provenance.
+
+Do not set or copy the fresh marker by hand or use this flow for an existing cluster,
+a dump import, or a database previously available to an old Rakazo fleet. Keep the
+runtime selection, volume and credentials on restart and update. A backup of a fresh
+installation that needs to preserve activation must retain PostgreSQL role attributes
+and database-specific role settings as well as data (for example a physical backup).
+A plain database dump does not carry that provenance. See also
+[Database roles](./self-host-configuration.md#database-roles).
+
+### Existing database
+
+Leave `POSTGRES_APP_USER` unset on a legacy Compose installation until a planned maintenance
+window. The default stays `rakazo_app`. Upgrading with that setting does not retire its login
+or activate per-bot writes. On a cut-over installation, keep the runtime selection that is
+already in use. Run the [API diagnostics command](./self-host.md#reporting-a-problem) for the reason
+activation is blocked; it does not print database URLs or passwords.
+
+1. Back up data and credentials. Inventory **every** binary, replica, scheduled task,
+   old container, and restart or rollback controller that could use legacy credentials or
+   issue provider work. Stage compatible API, worker and migration binaries without giving
+   the new credentials to any old process. The database cannot verify this inventory.
+2. Drain old provider work. Stop the old fleet, disable its restart and rollback paths,
+   and verify it cannot return. As the database owner, set `NOLOGIN` on each actual legacy
+   login and verify all its sessions have drained. Do not retire the separate migration owner
+   or drop `rakazo_app`: it remains the grants role. If a legacy binary used the owner
+   credential, move migrations to an independently controlled owner credential and fence
+   the old credential before continuing. No session count proves the fleet is retired.
+3. Only after these checks, set the database-owner defaults
+   `rakazo.bot_memory_runtime_role` to the new login and `rakazo.bot_memory_legacy_roles`
+   to the full comma-separated list of existing retired logins. Use `ALTER DATABASE … SET …`,
+   not `SET` on a session. In Compose persist `POSTGRES_APP_USER` and its new
+   `POSTGRES_APP_PASSWORD` in the deployment's secret configuration; if using an explicit
+   `REALTIME_DATABASE_URL`, update it too. Run the supported migration job, then start the
+   compatible fleet and verify diagnostics and an authenticated bot configuration write.
+   Changing the Compose login alone does not perform this cutover.
 
 Before feature activation, code rollback can use the old binary and login with the additive schema intact. After activation, do not restore an older API or worker or re-enable its login. Its memory resolver would inherit Space credentials regardless of the bot setting. Retain the schema, settings, job queue and historical records; recover by starting a compatible API and worker with the designated new login. If a compatible binary is unavailable, keep the memory-serving fleet stopped and its credentials fenced until one is restored. Dropping the new tables or relaxing the role fence does not constitute rollback.
 

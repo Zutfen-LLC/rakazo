@@ -15,7 +15,7 @@ name: rakazo
 x-app-environment: &app-environment # Runtime
   NODE_ENV: production
   # The app's own login, subject to row-level security (docs/self-host-configuration.md#database-roles).
-  DATABASE_URL: postgres://rakazo_app:${POSTGRES_APP_PASSWORD:?Set POSTGRES_APP_PASSWORD in .env}@postgres:5432/${POSTGRES_DB:-rakazo}
+  DATABASE_URL: postgres://${POSTGRES_APP_USER:-rakazo_app}:${POSTGRES_APP_PASSWORD:?Set POSTGRES_APP_PASSWORD in .env}@postgres:5432/${POSTGRES_DB:-rakazo}
   REALTIME_DATABASE_URL:
   DB_POOL_MAX:
   DATA_DIR: /data
@@ -356,6 +356,27 @@ x-app-environment: &app-environment # Runtime
   # Hosts the proxy must be asked for by name instead of the checked address.
   RAKAZO_PROXY_CONNECT_BY_HOSTNAME_HOSTS:
 
+# Mirrors the other self-host Compose variants. Only the official Postgres image's
+# initdb phase runs this; an existing database or an empty schema is not proof.
+configs:
+  fresh_database_roles:
+    content: |
+      \getenv app_login POSTGRES_APP_USER
+      SELECT :'app_login' = 'rakazo_runtime' AS initialize \gset
+      \if :initialize
+      DO $$fresh$$
+      BEGIN
+        IF current_database() IN ('postgres', 'template0', 'template1') OR
+           EXISTS (SELECT 1 FROM pg_roles WHERE rolname IN ('rakazo_app', 'rakazo_runtime')) THEN
+          RAISE EXCEPTION 'Fresh Rakazo roles require a new application database and unused role names';
+        END IF;
+        CREATE ROLE rakazo_app NOLOGIN NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE NOREPLICATION;
+        EXECUTE format('ALTER ROLE rakazo_app IN DATABASE %I SET rakazo.bot_memory_fresh_runtime_role TO %L',
+                       current_database(), 'rakazo_runtime');
+      END
+      $$fresh$$;
+      \endif
+
 services:
   postgres:
     # Optional Hub override; unset keeps the digest-pinned official image.
@@ -369,12 +390,16 @@ services:
       POSTGRES_USER: ${POSTGRES_USER:-rakazo}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
       POSTGRES_DB: ${POSTGRES_DB:-rakazo}
+      POSTGRES_APP_USER: ${POSTGRES_APP_USER:-rakazo_app}
+    configs:
+      - source: fresh_database_roles
+        target: /docker-entrypoint-initdb.d/10-rakazo-fresh-roles.sql
     volumes:
       - pgdata:/var/lib/postgresql/data
     networks:
       - data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-rakazo} -d ${POSTGRES_DB:-rakazo}"]
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U ${POSTGRES_USER:-rakazo} -d ${POSTGRES_DB:-rakazo}"]
       interval: 5s
       timeout: 5s
       retries: 20
@@ -480,12 +505,19 @@ services:
       retries: 20
 
   # Applies migrations as the database owner, creates the runtime login, and exits. Only this
-  # container gets the owner login: the API and worker connect as rakazo_app, which row-level
+  # container gets the owner login: the API and worker use only the runtime login, which row-level
   # security binds, so code running in either cannot find a login that bypasses it.
   migrate:
     image: ${RAKAZO_IMAGE:-ghcr.io/elie222/rakazo/app}:${RAKAZO_IMAGE_TAG:-latest}
     working_dir: /app/apps/api
-    command: ["pnpm", "db:deploy"]
+    # Older images do not have the fresh/cutover-aware entrypoint. Never give
+    # them a designated runtime via a supported Compose update or rollback.
+    command:
+      - sh
+      - -ec
+      - |
+        if [ "$$RAKAZO_COMPOSE_RUNTIME_ROLE" = rakazo_app ]; then exec pnpm db:deploy; fi
+        exec pnpm db:deploy:compose-runtime
     restart: "no"
     security_opt:
       - no-new-privileges:true
@@ -494,7 +526,8 @@ services:
     pids_limit: 256
     mem_limit: 1536m
     environment:
-      DATABASE_URL: postgres://rakazo_app:${POSTGRES_APP_PASSWORD:?Set POSTGRES_APP_PASSWORD in .env}@postgres:5432/${POSTGRES_DB:-rakazo}
+      DATABASE_URL: postgres://${POSTGRES_APP_USER:-rakazo_app}:${POSTGRES_APP_PASSWORD:?Set POSTGRES_APP_PASSWORD in .env}@postgres:5432/${POSTGRES_DB:-rakazo}
+      RAKAZO_COMPOSE_RUNTIME_ROLE: ${POSTGRES_APP_USER:-rakazo_app}
       DATABASE_MIGRATION_URL: postgres://${POSTGRES_USER:-rakazo}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@postgres:5432/${POSTGRES_DB:-rakazo}
     networks:
       - data

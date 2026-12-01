@@ -40,6 +40,7 @@ jobs:
         with:
           persist-credentials: false
       - run: bash infra/compose/run-smokes.sh
+      - run: bash infra/compose/fresh-db-roles.docker-test.sh
 
   validate:
     name: Validate ${{ matrix.name }} image

@@ -150,9 +150,14 @@ Rakazo uses two Postgres logins:
 
 - The owner (`POSTGRES_USER`, or `DATABASE_MIGRATION_URL` outside Compose) runs migrations and
   owns the tables.
-- The app login (`rakazo_app` with `POSTGRES_APP_PASSWORD`, or `DATABASE_URL`) is not a
+- The app login (`POSTGRES_APP_USER` with `POSTGRES_APP_PASSWORD`, or `DATABASE_URL`) is not a
   superuser, cannot bypass row-level security, cannot create objects, and can only read and write
-  the app tables.
+  the app tables. For a new Compose database use `rakazo_runtime`; it inherits grants from
+  `rakazo_app`, which has no login. If `POSTGRES_APP_USER` is absent, Compose retains the
+  historical `rakazo_app` login for existing deployments.
+
+For per-bot memory activation, see [fresh initialization and existing-install cutover](./memory-lifecycle.md#activation-and-code-rollback).
+Do not change an existing deployment's role name by copying an example `.env` over it.
 
 `pnpm db:migrate` (in containers, its prebuilt form `pnpm --filter @rakazo/api db:deploy`, which the
 one-shot `migrate` container runs before the API starts) applies the migrations and the job queue

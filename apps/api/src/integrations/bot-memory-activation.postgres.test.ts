@@ -1,5 +1,11 @@
 import { randomBytes } from "node:crypto";
-import { createDb, createPool } from "@rakazo/db";
+import {
+  botMemoryActivationStatus,
+  checkBotMemoryRuntimeBeforeMigration,
+  createDb,
+  createPool,
+  provisionRuntimeRole,
+} from "@rakazo/db";
 import { describe, expect, it } from "vitest";
 import { databaseActivationReady } from "./bot-memory-provider-config.js";
 
@@ -38,11 +44,24 @@ describeDisposable("bot memory database cutover", () => {
         `ALTER DATABASE r01_activation_fixture SET rakazo.bot_memory_legacy_roles TO '${legacy}'`,
       );
       await expect(databaseActivationReady(newer.prisma)).resolves.toBe(false);
+      await expect(botMemoryActivationStatus(newer.prisma)).resolves.toBe("legacy-not-retired");
+      await expect(
+        checkBotMemoryRuntimeBeforeMigration(disposableUrl!, url(next), next),
+      ).rejects.toThrow("still has LOGIN, or has open sessions");
       await admin.query(`ALTER ROLE ${legacy} NOLOGIN`);
       await expect(databaseActivationReady(newer.prisma)).resolves.toBe(false);
+      await expect(
+        checkBotMemoryRuntimeBeforeMigration(disposableUrl!, url(next), next),
+      ).rejects.toThrow("still has LOGIN, or has open sessions");
       await older.end();
       olderClosed = true;
       await expect(databaseActivationReady(newer.prisma)).resolves.toBe(true);
+      await expect(
+        checkBotMemoryRuntimeBeforeMigration(disposableUrl!, url(next), next),
+      ).resolves.toBeUndefined();
+      await expect(provisionRuntimeRole(disposableUrl!, url(legacy))).rejects.toThrow(
+        "differs from the database's designated runtime",
+      );
       const restart = createPool(url(legacy));
       try {
         await expect(restart.query("SELECT 1")).rejects.toMatchObject({ code: "28000" });

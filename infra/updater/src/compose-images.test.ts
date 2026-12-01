@@ -62,7 +62,9 @@ describe("the images compose file", () => {
       const file = path.join(repoRoot, `infra/compose/docker-compose${variant}.yml`);
       const stack = parse(readFileSync(file, "utf8"), { merge: true });
       const { api, worker, migrate, postgres } = stack.services;
-      expect(migrate.environment.DATABASE_URL).toContain("${POSTGRES_APP_USER:-rakazo_app}");
+      expect(migrate.environment.DATABASE_URL).toContain(
+        interpolated("POSTGRES_APP_USER", "rakazo_app"),
+      );
       for (const service of [api, worker]) {
         expect(service.environment.DATABASE_URL).toBe(migrate.environment.DATABASE_URL);
         expect(service.environment).not.toHaveProperty("DATABASE_MIGRATION_URL");
@@ -72,8 +74,12 @@ describe("the images compose file", () => {
         source: "fresh_database_roles",
         target: "/docker-entrypoint-initdb.d/10-rakazo-fresh-roles.sql",
       });
-      expect(postgres.environment.POSTGRES_APP_USER).toBe("${POSTGRES_APP_USER:-rakazo_app}");
-      expect(migrate.environment.POSTGRES_APP_USER).toBe(postgres.environment.POSTGRES_APP_USER);
+      expect(postgres.environment.POSTGRES_APP_USER).toBe(
+        interpolated("POSTGRES_APP_USER", "rakazo_app"),
+      );
+      expect(migrate.environment.RAKAZO_COMPOSE_RUNTIME_ROLE).toBe(
+        postgres.environment.POSTGRES_APP_USER,
+      );
       expect(stack.configs.fresh_database_roles.content).toBe(
         parse(readFileSync(composeFile, "utf8")).configs.fresh_database_roles.content,
       );
