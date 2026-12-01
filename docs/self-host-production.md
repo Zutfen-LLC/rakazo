@@ -153,6 +153,7 @@ The guard does not protect arbitrary direct `ufw` commands or SSH daemon configu
 
 ## Deploying from CI
 
+Install Node.js 18 or newer on the deploy host for local Compose configuration checks.
 To deploy from CI, install `infra/compose/deploy-launcher.sh` as `/usr/local/sbin/rakazo-deploy-main`
 and give CI a key restricted to it in the deploy user's `authorized_keys`
 (`restrict,command="/usr/local/sbin/rakazo-deploy-main" ssh-ed25519 …`). CI deploys a main commit
@@ -178,9 +179,12 @@ previous app images (the previous ones tagged `rakazo-rollback`), removes untagg
 trims the build cache that fallback builds leave to `RAKAZO_DEPLOY_BUILD_CACHE_GB` (8 GB by default).
 For a checkout outside `/srv/rakazo`, put `RAKAZO_DEPLOY_DIR=/absolute/path` (and any of these
 settings) in a root-owned `/etc/rakazo/deploy.env` readable by the deploy user. The launcher runs
-`infra/compose/deploy-main.sh` from `origin/main`, so deploy changes apply on the next deploy; only
-a change to the launcher itself needs
+`infra/compose/deploy-main.sh` from the selected revision. For deployments that cannot prove
+legacy database authority, the launcher only runs the deploy driver it was built with. Install
+the new launcher if that driver changes, using
 `sudo install -m 0755 infra/compose/deploy-launcher.sh /usr/local/sbin/rakazo-deploy-main`.
+The driver verifies the effective migration command and locally selected images before rollout;
+an unlabeled app image is not accepted as a recovery image for a protected database.
 
 ## Docker computers on the production stack
 

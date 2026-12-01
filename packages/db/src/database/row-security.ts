@@ -1,10 +1,13 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHmac } from "node:crypto";
+import { databaseConnectionCredentials } from "@rakazo/core/runtime-transition";
 import { getLogger } from "@rakazo/logging";
 import type { Pool, PoolClient } from "pg";
 import type { PrismaClient } from "../generated/prisma/client.js";
 import { Prisma } from "../generated/prisma/client.js";
 import { withTransactionRetry } from "./transaction-retry.js";
+
+export { databaseConnectionCredentials } from "@rakazo/core/runtime-transition";
 
 /**
  * Who a database operation runs for. Row-level security policies read the
@@ -210,26 +213,6 @@ export const ROW_SECURITY_MODELS: ReadonlySet<string> = new Set([
 export function rlsBypassKey(connectionString: string | undefined): string {
   const { password } = databaseConnectionCredentials(connectionString);
   return password ? createHmac("sha256", password).update("rakazo rls bypass").digest("hex") : "";
-}
-
-// As pg-connection-string reads them: query parameters win over the URL's userinfo, and a
-// stray `%` is escaped first.
-export function databaseConnectionCredentials(connectionString: string | undefined): {
-  user: string;
-  password: string;
-} {
-  let normalized = connectionString ?? "";
-  if (/ |%[^a-f0-9]|%[a-f0-9][^a-f0-9]/i.test(normalized))
-    normalized = encodeURI(normalized).replace(/%25(\d\d)/g, "%$1");
-  try {
-    const url = new URL(normalized);
-    return {
-      user: url.searchParams.get("user") || decodeURIComponent(url.username),
-      password: url.searchParams.get("password") || decodeURIComponent(url.password),
-    };
-  } catch {
-    return { user: "", password: "" };
-  }
 }
 
 // By login, for runAsSystemInTransaction, which only has the transaction's connection.

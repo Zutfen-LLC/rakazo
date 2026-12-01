@@ -5,10 +5,11 @@ import type { ServerUpdateRun } from "@rakazo/contracts";
 import { deferred } from "@rakazo/core/test-async";
 import { afterEach, describe, expect, it } from "vitest";
 import type { UpdaterCommandRunner } from "./index.js";
+
 import {
   applyStableUpdate,
   commandEnvironment,
-  createUpdaterApp,
+  createUpdaterApp as createUpdaterAppRaw,
   restoreCheckoutArgv,
   runHostCommand,
 } from "./index.js";
@@ -44,6 +45,97 @@ async function deployment(env = "RAKAZO_IMAGE_TAG=v1.0.0\nRAKAZO_IMAGE_TAG_PREVI
 
 function ok(output = "") {
   return { ok: true, exitCode: 0, stdout: output, output };
+}
+
+const inertMigrationCommand = String.raw`if [ "$RAKAZO_COMPOSE_RUNTIME_ROLE" = rakazo_app ]; then
+  case "$DATABASE_URL" in
+    *\?*) ;;
+    postgres://rakazo_app:*) exec pnpm db:deploy ;;
+  esac
+fi
+exec pnpm db:deploy:compose-runtime`;
+
+function createUpdaterApp(
+  config: Parameters<typeof createUpdaterAppRaw>[0],
+  options: Parameters<typeof createUpdaterAppRaw>[1] = {},
+) {
+  if (!options?.run) return createUpdaterAppRaw(config, options);
+  const delegated = options.run;
+  const run: UpdaterCommandRunner = async (command, args, invocation) => {
+    const result = await delegated(command, args, invocation);
+    if (command !== "docker") return result;
+    if (args.includes("image") && args.includes("inspect") && args.includes("{{json .Config}}"))
+      return result.stdout === ""
+        ? ok(
+            JSON.stringify({
+              Labels: { "org.rakazo.compose-runtime": "1" },
+              Entrypoint: ["docker-entrypoint.sh"],
+            }),
+          )
+        : result;
+    if (result.ok && result.stdout === "" && args.includes("psql")) return ok("f\n");
+    if (!result.ok || result.stdout !== "" || command !== "docker") return result;
+    if (args.includes("config")) {
+      let appUser = "rakazo_app";
+      let tag = "v1.0.0";
+      try {
+        const envText = await readFile(config.envFile, "utf8");
+        appUser = /(?:^|\n)POSTGRES_APP_USER=([^\n]*)/.exec(envText)?.[1] || appUser;
+        tag = /(?:^|\n)RAKAZO_IMAGE_TAG=([^\n]*)/.exec(envText)?.[1] || tag;
+      } catch {
+        // Isolated test fixtures can intentionally omit the environment file.
+      }
+      appUser = invocation.env?.POSTGRES_APP_USER ?? appUser;
+      tag = invocation.env?.RAKAZO_IMAGE_TAG ?? tag;
+      let compatibleCommand = true;
+      for (const file of config.composeFiles) {
+        try {
+          if (!(await readFile(file, "utf8")).includes("exec pnpm db:deploy:compose-runtime"))
+            compatibleCommand = false;
+        } catch {
+          // The inert default models the packaged deployment Compose file.
+        }
+      }
+      return ok(
+        JSON.stringify({
+          services: {
+            postgres: {
+              environment: {
+                POSTGRES_USER: "rakazo",
+                POSTGRES_DB: "rakazo",
+                POSTGRES_APP_USER: appUser,
+              },
+              networks: { default: {} },
+            },
+            migrate: {
+              image: `ghcr.io/elie222/rakazo/api:${tag}`,
+              working_dir: "/app/apps/api",
+              command: [
+                "sh",
+                "-ec",
+                compatibleCommand ? inertMigrationCommand : "exec pnpm db:deploy",
+              ],
+              environment: {
+                DATABASE_URL: "postgres://rakazo_app:fixture@postgres:5432/rakazo",
+                DATABASE_MIGRATION_URL: "postgres://rakazo:fixture@postgres:5432/rakazo",
+              },
+              networks: { default: {} },
+            },
+          },
+        }),
+      );
+    }
+    if (args.includes("psql")) return ok("f\\n");
+    if (args[0] === "image" && args[1] === "inspect")
+      return ok(
+        JSON.stringify({
+          Labels: { "org.rakazo.compose-runtime": "1" },
+          Entrypoint: ["docker-entrypoint.sh"],
+        }),
+      );
+    return result;
+  };
+  return createUpdaterAppRaw(config, { ...options, run });
 }
 
 function cachedImage(args: string[]) {
@@ -580,6 +672,175 @@ describe("updater orchestration", () => {
     });
   });
 
+  it("validates selected protected images before pinning, then recreates without pulling or building", async () => {
+    const fixture = await deployment(
+      "POSTGRES_APP_USER=rakazo_runtime\nRAKAZO_IMAGE_TAG=v1.0.0\nRAKAZO_IMAGE_TAG_PREVIOUS=v0.9.0\n",
+    );
+    const calls: Array<{ args: string[]; env?: Record<string, string>; envFile: string }> = [];
+    const run: UpdaterCommandRunner = async (command, args, invocation) => {
+      calls.push({
+        args,
+        env: invocation.env,
+        envFile: await readFile(fixture.config.envFile, "utf8"),
+      });
+      if (command === "git" && args.includes("ls-remote"))
+        return ok(`${targetCommit}\trefs/tags/v1.1.0\n`);
+      return ok();
+    };
+    const response = await request(createUpdaterApp(fixture.config, { run }), "/apply", {
+      repoUrl: "https://github.com/elie222/rakazo",
+      branch: "main",
+    });
+    const record = (await response.json()) as ServerUpdateRun;
+    expect(record.ok).toBe(true);
+    const pull = calls.find(({ args }) => args.includes("pull"));
+    const inspect = calls.find(({ args }) => args.includes("{{json .Config}}"));
+    const up = calls.find(({ args }) => args.includes("up"));
+    expect(pull?.envFile).toContain("RAKAZO_IMAGE_TAG=v1.0.0");
+    expect(inspect).toBeDefined();
+    expect(up?.args).toEqual(expect.arrayContaining(["--pull", "never", "--no-build"]));
+    expect(up?.env?.RAKAZO_IMAGE_TAG).toBe(`sha-${targetCommit}`);
+    expect(calls.findIndex(({ args }) => args.includes("pull"))).toBeLessThan(
+      calls.findIndex(({ args }) => args.includes("{{json .Config}}")),
+    );
+    expect(calls.findIndex(({ args }) => args.includes("{{json .Config}}"))).toBeLessThan(
+      calls.findIndex(({ args }) => args.includes("up")),
+    );
+  });
+
+  it("rejects a changed migration command before probing credentials or changing pins", async () => {
+    const fixture = await deployment(
+      "POSTGRES_APP_USER=rakazo_runtime\nRAKAZO_IMAGE_TAG=v1.0.0\nRAKAZO_IMAGE_TAG_PREVIOUS=v0.9.0\n",
+    );
+    const calls: Array<{ args: string[]; envFile: string }> = [];
+    const model = (tag: string) =>
+      JSON.stringify({
+        services: {
+          postgres: {
+            environment: {
+              POSTGRES_USER: "rakazo",
+              POSTGRES_DB: "rakazo",
+              POSTGRES_APP_USER: "rakazo_runtime",
+            },
+            networks: { default: {} },
+          },
+          migrate: {
+            image: `ghcr.io/elie222/rakazo/api:${tag}`,
+            working_dir: "/app/apps/api",
+            command: ["sh", "-ec", "exec pnpm db:deploy"],
+            environment: {
+              DATABASE_URL: "postgres://rakazo_runtime:fixture@postgres:5432/rakazo",
+              DATABASE_MIGRATION_URL: "postgres://rakazo:fixture@postgres:5432/rakazo",
+            },
+            networks: { default: {} },
+          },
+        },
+      });
+    const run: UpdaterCommandRunner = async (command, args, invocation) => {
+      calls.push({ args, envFile: await readFile(fixture.config.envFile, "utf8") });
+      if (command === "git" && args.includes("ls-remote"))
+        return ok(`${targetCommit}\trefs/tags/v1.1.0\n`);
+      if (command === "docker" && args.includes("config"))
+        return ok(model(invocation.env?.RAKAZO_IMAGE_TAG ?? "v1.0.0"));
+      return ok();
+    };
+    const response = await request(createUpdaterApp(fixture.config, { run }), "/apply", {
+      repoUrl: "https://github.com/elie222/rakazo",
+      branch: "main",
+    });
+    await expect(response.json()).resolves.toMatchObject({
+      ok: false,
+      error: expect.stringContaining("migration path"),
+    });
+    expect(calls.some(({ args }) => args.includes("pull"))).toBe(false);
+    expect(calls.some(({ args }) => args.includes("psql"))).toBe(false);
+    expect(calls.some(({ args }) => args.includes("up"))).toBe(false);
+    expect(await readFile(fixture.config.envFile, "utf8")).toContain("RAKAZO_IMAGE_TAG=v1.0.0");
+  });
+
+  it("revalidates the restored Compose target before restoring pins or containers", async () => {
+    const fixture = await deployment(
+      "POSTGRES_APP_USER=rakazo_runtime\nRAKAZO_IMAGE_TAG=v1.0.0\nRAKAZO_IMAGE_TAG_PREVIOUS=v0.9.0\n",
+    );
+    const calls: Array<{ args: string[]; env?: Record<string, string>; envFile: string }> = [];
+    let upCalls = 0;
+    const run: UpdaterCommandRunner = async (command, args, invocation) => {
+      calls.push({
+        args,
+        env: invocation.env,
+        envFile: await readFile(fixture.config.envFile, "utf8"),
+      });
+      if (command === "git" && args.includes("ls-remote"))
+        return ok(`${targetCommit}\trefs/tags/v1.1.0\n`);
+      if (args.includes("up")) return ++upCalls === 1 ? failed("target health check failed") : ok();
+      return ok();
+    };
+    const response = await request(createUpdaterApp(fixture.config, { run }), "/apply", {
+      repoUrl: "https://github.com/elie222/rakazo",
+      branch: "main",
+    });
+    await expect(response.json()).resolves.toMatchObject({ ok: false, restart: "not-required" });
+    const recoveryConfig = calls.find(
+      ({ args, env, envFile }) =>
+        args.includes("config") &&
+        env?.RAKAZO_IMAGE_TAG === "v1.0.0" &&
+        envFile.includes(`RAKAZO_IMAGE_TAG=sha-${targetCommit}`),
+    );
+    const recover = calls.find(
+      ({ args, envFile }) => args.includes("up") && envFile.includes("RAKAZO_IMAGE_TAG=v1.0.0"),
+    );
+    expect(recoveryConfig).toBeDefined();
+    expect(recover).toBeDefined();
+    expect(calls.indexOf(recoveryConfig!)).toBeLessThan(calls.indexOf(recover!));
+    expect(await readFile(fixture.config.envFile, "utf8")).toContain("RAKAZO_IMAGE_TAG=v1.0.0");
+  });
+
+  it("refuses automatic recovery if the failed rollout activated a formerly legacy database", async () => {
+    const fixture = await deployment();
+    const calls: string[][] = [];
+    let attemptedRollout = false;
+    const run: UpdaterCommandRunner = async (_command, args) => {
+      calls.push(args);
+      if (args.includes("ls-remote")) return ok(`${targetCommit}\trefs/tags/v1.1.0\n`);
+      if (args.includes("psql")) return ok(attemptedRollout ? "t\n" : "f\n");
+      if (args.includes("up")) {
+        attemptedRollout = true;
+        return failed("target health check failed");
+      }
+      if (args.includes("{{json .Config}}")) return ok("{}");
+      return ok();
+    };
+    const response = await request(createUpdaterApp(fixture.config, { run }), "/apply", {
+      repoUrl: "https://github.com/elie222/rakazo",
+      branch: "main",
+    });
+    await expect(response.json()).resolves.toMatchObject({ ok: false, restart: "manual" });
+    expect(calls.filter((args) => args.includes("up"))).toHaveLength(1);
+    expect(calls.some((args) => args.includes("{{json .Config}}"))).toBe(true);
+    expect(await readFile(fixture.config.envFile, "utf8")).toContain(
+      `RAKAZO_IMAGE_TAG=sha-${targetCommit}`,
+    );
+  });
+
+  it("refuses an update when the merged runtime configuration is unresolved", async () => {
+    const fixture = await deployment();
+    const calls: string[][] = [];
+    const run: UpdaterCommandRunner = async (_command, args) => {
+      calls.push(args);
+      if (args.includes("ls-remote")) return ok(`${targetCommit}\trefs/tags/v1.1.0\n`);
+      if (args.includes("config")) return ok("{}");
+      return ok();
+    };
+    const response = await request(createUpdaterApp(fixture.config, { run }), "/apply", {
+      repoUrl: "https://github.com/elie222/rakazo",
+      branch: "main",
+    });
+    const result = await response.json();
+    expect(result).toMatchObject({ ok: false });
+    expect(await readFile(fixture.config.envFile, "utf8")).toContain("RAKAZO_IMAGE_TAG=v1.0.0");
+    expect(calls.some((args) => args.includes("up"))).toBe(false);
+  });
+
   it("resets a fork checkout when recreate fails after the fast-forward", async () => {
     const fixture = await deployment("RAKAZO_IMAGE_TAG=local\n");
     await mkdir(path.join(fixture.deployDir, ".git"));
@@ -613,6 +874,7 @@ describe("updater orchestration", () => {
       "fetch",
       "checkout",
       "merge",
+      "build-images",
       "recreate",
       "restore-checkout",
       "recover",
@@ -697,9 +959,7 @@ describe("updater orchestration", () => {
       if (compatible) {
         expect(result).toMatchObject({ ok: true });
       } else {
-        expect(JSON.stringify(result)).toContain(
-          "does not support the designated database runtime",
-        );
+        expect(JSON.stringify(result)).toContain("migration path or selected images");
       }
       expect(calls.some((args) => args.includes("up"))).toBe(compatible);
     },
@@ -708,8 +968,10 @@ describe("updater orchestration", () => {
   // The compatibility guard must derive protection from the deployment's effective merged
   // runtime configuration and the database's owner-written activation record, not solely from
   // a POSTGRES_APP_USER assignment: an override-based cutover never sets that variable.
-  const incompatibleDeployment = async () => {
-    const fixture = await deployment();
+  const incompatibleDeployment = async (
+    env = "RAKAZO_IMAGE_TAG=v1.0.0\nRAKAZO_IMAGE_TAG_PREVIOUS=v0.9.0\n",
+  ) => {
+    const fixture = await deployment(env);
     const [composeFile] = fixture.config.composeFiles;
     await mkdir(path.dirname(composeFile!), { recursive: true });
     const source = await readFile(
@@ -724,46 +986,52 @@ describe("updater orchestration", () => {
   };
 
   it("refuses a rollback for an activated override-based deployment without POSTGRES_APP_USER", async () => {
-    const fixture = await incompatibleDeployment();
+    const fixture = await incompatibleDeployment(
+      "POSTGRES_APP_USER=rakazo_runtime\nRAKAZO_IMAGE_TAG=v1.0.0\nRAKAZO_IMAGE_TAG_PREVIOUS=v0.9.0\n",
+    );
     const calls: string[][] = [];
     const run: UpdaterCommandRunner = async (_command, args) => {
       calls.push(args);
       // The runtime-authority probe runs the deployment's migrate service with its effective
       // merged environment: the persistent DSN override names the designated login, and the
       // database reports the owner-written activation record.
-      if (args.includes("run") && args.includes("migrate")) {
+      if (args.includes("psql")) {
         return ok("login=rakazo_runtime role=rakazo_app activation=activated\n");
       }
       return ok();
     };
     const response = await request(createUpdaterApp(fixture.config, { run }), "/rollback");
     const result = await response.json();
-    expect(JSON.stringify(result)).toContain("does not support the designated database runtime");
+    expect(JSON.stringify(result)).toContain("migration path or selected images");
     expect(calls.some((args) => args.includes("up"))).toBe(false);
-    expect(calls.some((args) => args.includes("migrate"))).toBe(true);
+    expect(calls.some((args) => args.includes("config"))).toBe(true);
   });
 
   it("refuses a rollback when the database is unreachable and the DSN names the designated runtime", async () => {
-    const fixture = await incompatibleDeployment();
+    const fixture = await incompatibleDeployment(
+      "POSTGRES_APP_USER=rakazo_runtime\nRAKAZO_IMAGE_TAG=v1.0.0\nRAKAZO_IMAGE_TAG_PREVIOUS=v0.9.0\n",
+    );
     const run: UpdaterCommandRunner = async (_command, args) =>
-      args.includes("run") && args.includes("migrate")
+      args.includes("psql")
         ? ok("login=rakazo_runtime role=rakazo_app activation=unreachable\n")
         : ok();
     const response = await request(createUpdaterApp(fixture.config, { run }), "/rollback");
     const result = await response.json();
-    expect(JSON.stringify(result)).toContain("does not support the designated database runtime");
+    expect(JSON.stringify(result)).toContain("migration path or selected images");
   });
 
   it("keeps a Compose-declared runtime role designated even when the probe cannot run", async () => {
-    const fixture = await incompatibleDeployment();
+    const fixture = await incompatibleDeployment(
+      "POSTGRES_APP_USER=rakazo_runtime\nRAKAZO_IMAGE_TAG=v1.0.0\nRAKAZO_IMAGE_TAG_PREVIOUS=v0.9.0\n",
+    );
     // role=rakazo_runtime arrives from the merged configuration, not from the database probe.
     const run: UpdaterCommandRunner = async (_command, args) =>
-      args.includes("run") && args.includes("migrate")
+      args.includes("psql")
         ? ok("login=rakazo_app role=rakazo_runtime activation=unreachable\n")
         : ok();
     const response = await request(createUpdaterApp(fixture.config, { run }), "/rollback");
     const result = await response.json();
-    expect(JSON.stringify(result)).toContain("does not support the designated database runtime");
+    expect(JSON.stringify(result)).toContain("migration path or selected images");
   });
 
   it("allows a legacy rollback when the effective configuration stays legacy", async () => {
@@ -771,7 +1039,7 @@ describe("updater orchestration", () => {
     const calls: string[][] = [];
     const run: UpdaterCommandRunner = async (_command, args) => {
       calls.push(args);
-      return args.includes("run") && args.includes("migrate")
+      return args.includes("psql")
         ? ok("login=rakazo_app role=rakazo_app activation=legacy\n")
         : ok();
     };
@@ -786,7 +1054,7 @@ describe("updater orchestration", () => {
     const calls: string[][] = [];
     const run: UpdaterCommandRunner = async (_command, args) => {
       calls.push(args);
-      if (args.includes("run") && args.includes("migrate")) {
+      if (args.includes("psql")) {
         // The probe command itself fails: an old Compose CLI, a missing image, a stopped engine.
         return { ok: false, exitCode: 1, stdout: "", output: "" };
       }
@@ -807,15 +1075,15 @@ describe("updater orchestration", () => {
     };
     const response = await request(createUpdaterApp(fixture.config, { run }), "/rollback");
     const result = await response.json();
-    expect(JSON.stringify(result)).toContain("does not support the designated database runtime");
+    expect(JSON.stringify(result)).toContain("migration path or selected images");
     expect(calls.some((args) => args.includes("up"))).toBe(false);
     expect(calls.some((args) => args.includes("config"))).toBe(true);
   });
 
-  it("keeps a legacy rollback when the probe cannot run and the merged configuration stays legacy", async () => {
+  it("refuses a legacy-looking rollback when Compose cannot prove the effective database endpoint", async () => {
     const fixture = await incompatibleDeployment();
     const run: UpdaterCommandRunner = async (_command, args) => {
-      if (args.includes("run") && args.includes("migrate")) {
+      if (args.includes("psql")) {
         return { ok: false, exitCode: 1, stdout: "", output: "" };
       }
       if (args.includes("config")) {
@@ -835,26 +1103,32 @@ describe("updater orchestration", () => {
     };
     const response = await request(createUpdaterApp(fixture.config, { run }), "/rollback");
     const result = await response.json();
-    expect(result).toMatchObject({ ok: true });
+    expect(result).toMatchObject({
+      ok: false,
+      error: expect.stringContaining("migration path or selected images"),
+    });
   });
 
-  it("stays open when neither the probe nor the merged configuration can answer", async () => {
+  it("refuses when neither the probe nor merged configuration can establish authority", async () => {
     const fixture = await incompatibleDeployment();
     const run: UpdaterCommandRunner = async (_command, args) =>
-      args.includes("run") && args.includes("migrate")
+      args.includes("psql")
         ? { ok: false, exitCode: 1, stdout: "", output: "" }
         : args.includes("config")
           ? { ok: false, exitCode: 1, stdout: "", output: "" }
           : ok();
     const response = await request(createUpdaterApp(fixture.config, { run }), "/rollback");
     const result = await response.json();
-    expect(result).toMatchObject({ ok: true });
+    expect(result).toMatchObject({
+      ok: false,
+      error: expect.stringContaining("migration path or selected images"),
+    });
   });
 
-  it("keeps a legacy rollback when the migration DSN names the owner and the runtime DSN stays legacy", async () => {
+  it("refuses a legacy migration DSN when runtime authority cannot be proven", async () => {
     const fixture = await incompatibleDeployment();
     const run: UpdaterCommandRunner = async (_command, args) => {
-      if (args.includes("run") && args.includes("migrate")) {
+      if (args.includes("psql")) {
         return { ok: false, exitCode: 1, stdout: "", output: "" };
       }
       if (args.includes("config")) {
@@ -877,13 +1151,16 @@ describe("updater orchestration", () => {
     };
     const response = await request(createUpdaterApp(fixture.config, { run }), "/rollback");
     const result = await response.json();
-    expect(result).toMatchObject({ ok: true });
+    expect(result).toMatchObject({
+      ok: false,
+      error: expect.stringContaining("migration path or selected images"),
+    });
   });
 
-  it("refuses when the probe cannot run and only a renamed service carries the designated DSN", async () => {
+  it("refuses when the probe cannot run and only a renamed service carries a designated DSN", async () => {
     const fixture = await incompatibleDeployment();
     const run: UpdaterCommandRunner = async (_command, args) => {
-      if (args.includes("run") && args.includes("migrate")) {
+      if (args.includes("psql")) {
         return { ok: false, exitCode: 1, stdout: "", output: "" };
       }
       if (args.includes("config")) {
@@ -903,13 +1180,13 @@ describe("updater orchestration", () => {
     };
     const response = await request(createUpdaterApp(fixture.config, { run }), "/rollback");
     const result = await response.json();
-    expect(JSON.stringify(result)).toContain("does not support the designated database runtime");
+    expect(JSON.stringify(result)).toContain("migration path or selected images");
   });
 
   it("falls back to the merged configuration when the probe output is partial", async () => {
     const fixture = await incompatibleDeployment();
     const run: UpdaterCommandRunner = async (_command, args) => {
-      if (args.includes("run") && args.includes("migrate")) {
+      if (args.includes("psql")) {
         // A truncated report is not an answer: no activation verdict is present.
         return ok("login=rakazo_app\n");
       }
@@ -930,7 +1207,7 @@ describe("updater orchestration", () => {
     };
     const response = await request(createUpdaterApp(fixture.config, { run }), "/rollback");
     const result = await response.json();
-    expect(JSON.stringify(result)).toContain("does not support the designated database runtime");
+    expect(JSON.stringify(result)).toContain("migration path or selected images");
   });
 
   it("refuses when POSTGRES_USER names the runtime login and the runtime DSN matches", async () => {
@@ -948,7 +1225,7 @@ describe("updater orchestration", () => {
       source.replace("exec pnpm db:deploy:compose-runtime", "exec pnpm db:deploy"),
     );
     const run: UpdaterCommandRunner = async (_command, args) => {
-      if (args.includes("run") && args.includes("migrate")) {
+      if (args.includes("psql")) {
         return { ok: false, exitCode: 1, stdout: "", output: "" };
       }
       if (args.includes("config")) {
@@ -968,10 +1245,10 @@ describe("updater orchestration", () => {
     };
     const response = await request(createUpdaterApp(fixture.config, { run }), "/rollback");
     const result = await response.json();
-    expect(JSON.stringify(result)).toContain("does not support the designated database runtime");
+    expect(JSON.stringify(result)).toContain("migration path or selected images");
   });
 
-  it("keeps a legacy rollback when an empty POSTGRES_USER assignment meets the owner migration login", async () => {
+  it("refuses an empty owner assignment when Compose cannot prove a legacy endpoint", async () => {
     const fixture = await deployment(
       "RAKAZO_IMAGE_TAG=v1.0.0\nRAKAZO_IMAGE_TAG_PREVIOUS=v0.9.0\nPOSTGRES_USER=\n",
     );
@@ -986,7 +1263,7 @@ describe("updater orchestration", () => {
       source.replace("exec pnpm db:deploy:compose-runtime", "exec pnpm db:deploy"),
     );
     const run: UpdaterCommandRunner = async (_command, args) => {
-      if (args.includes("run") && args.includes("migrate")) {
+      if (args.includes("psql")) {
         return { ok: false, exitCode: 1, stdout: "", output: "" };
       }
       if (args.includes("config")) {
@@ -1007,13 +1284,16 @@ describe("updater orchestration", () => {
     };
     const response = await request(createUpdaterApp(fixture.config, { run }), "/rollback");
     const result = await response.json();
-    expect(result).toMatchObject({ ok: true });
+    expect(result).toMatchObject({
+      ok: false,
+      error: expect.stringContaining("migration path or selected images"),
+    });
   });
 
-  it("refuses when the probe cannot run and only the migration DSN names the designated runtime", async () => {
+  it("refuses when the migration-only DSN does not prove a local legacy endpoint", async () => {
     const fixture = await incompatibleDeployment();
     const run: UpdaterCommandRunner = async (_command, args) => {
-      if (args.includes("run") && args.includes("migrate")) {
+      if (args.includes("psql")) {
         return { ok: false, exitCode: 1, stdout: "", output: "" };
       }
       if (args.includes("config")) {
@@ -1035,13 +1315,13 @@ describe("updater orchestration", () => {
     };
     const response = await request(createUpdaterApp(fixture.config, { run }), "/rollback");
     const result = await response.json();
-    expect(JSON.stringify(result)).toContain("does not support the designated database runtime");
+    expect(JSON.stringify(result)).toContain("migration path or selected images");
   });
 
-  it("keeps a legacy rollback when only the migration DSN names the database owner", async () => {
+  it("refuses an owner-only migration DSN when Compose cannot prove a legacy endpoint", async () => {
     const fixture = await incompatibleDeployment();
     const run: UpdaterCommandRunner = async (_command, args) => {
-      if (args.includes("run") && args.includes("migrate")) {
+      if (args.includes("psql")) {
         return { ok: false, exitCode: 1, stdout: "", output: "" };
       }
       if (args.includes("config")) {
@@ -1061,13 +1341,16 @@ describe("updater orchestration", () => {
     };
     const response = await request(createUpdaterApp(fixture.config, { run }), "/rollback");
     const result = await response.json();
-    expect(result).toMatchObject({ ok: true });
+    expect(result).toMatchObject({
+      ok: false,
+      error: expect.stringContaining("migration path or selected images"),
+    });
   });
 
   it("refuses when the probe cannot run and a designated DSN sits beside legacy ones", async () => {
     const fixture = await incompatibleDeployment();
     const run: UpdaterCommandRunner = async (_command, args) => {
-      if (args.includes("run") && args.includes("migrate")) {
+      if (args.includes("psql")) {
         return { ok: false, exitCode: 1, stdout: "", output: "" };
       }
       if (args.includes("config")) {
@@ -1092,13 +1375,13 @@ describe("updater orchestration", () => {
     };
     const response = await request(createUpdaterApp(fixture.config, { run }), "/rollback");
     const result = await response.json();
-    expect(JSON.stringify(result)).toContain("does not support the designated database runtime");
+    expect(JSON.stringify(result)).toContain("migration path or selected images");
   });
 
   it("refuses a rollback when the merged configuration declares a Compose runtime role and the probe cannot run", async () => {
     const fixture = await incompatibleDeployment();
     const run: UpdaterCommandRunner = async (_command, args) => {
-      if (args.includes("run") && args.includes("migrate")) {
+      if (args.includes("psql")) {
         return { ok: false, exitCode: 1, stdout: "", output: "" };
       }
       if (args.includes("config")) {
@@ -1119,7 +1402,7 @@ describe("updater orchestration", () => {
     };
     const response = await request(createUpdaterApp(fixture.config, { run }), "/rollback");
     const result = await response.json();
-    expect(JSON.stringify(result)).toContain("does not support the designated database runtime");
+    expect(JSON.stringify(result)).toContain("migration path or selected images");
   });
 
   it("resolves the runtime authority through the merged Compose file list, overlays last", async () => {
@@ -1133,7 +1416,7 @@ describe("updater orchestration", () => {
     await mkdir(path.join(deployDir, "compose"), { recursive: true });
     await writeFile(
       path.join(deployDir, ".env"),
-      "RAKAZO_IMAGE_TAG=v1.0.0\nRAKAZO_IMAGE_TAG_PREVIOUS=v0.9.0\n",
+      "POSTGRES_APP_USER=rakazo_runtime\nRAKAZO_IMAGE_TAG=v1.0.0\nRAKAZO_IMAGE_TAG_PREVIOUS=v0.9.0\n",
     );
     const source = await readFile(
       new URL("../../compose/docker-compose.images.yml", import.meta.url),
@@ -1148,14 +1431,14 @@ describe("updater orchestration", () => {
     const calls: string[][] = [];
     const run: UpdaterCommandRunner = async (_command, args) => {
       calls.push(args);
-      return args.includes("run") && args.includes("migrate")
+      return args.includes("psql")
         ? ok("login=rakazo_runtime role=rakazo_app activation=activated\n")
         : ok();
     };
     const response = await request(createUpdaterApp(config, { run }), "/rollback");
     const result = await response.json();
-    expect(JSON.stringify(result)).toContain("does not support the designated database runtime");
-    const probe = calls.find((args) => args.includes("run") && args.includes("migrate"));
+    expect(JSON.stringify(result)).toContain("migration path or selected images");
+    const probe = calls.find((args) => args.includes("config"));
     expect(probe).toBeTruthy();
     const probeArgv = probe!.join(" ");
     expect(probeArgv.indexOf("base.yml")).toBeGreaterThan(-1);

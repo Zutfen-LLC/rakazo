@@ -12,8 +12,9 @@ English | [简体中文](./zh-CN/self-host.md)
 - A server with 2 vCPUs and 4 GB of RAM. Rakazo itself uses about 1 GB; each running bot computer
   can use up to 2 GB (`RAKAZO_COMPUTER_MEMORY`), so add memory for several busy bots or use a
   remote computer provider.
-- Docker Engine 26 or newer with the Compose plugin, curl and OpenSSL. On Linux, running the
-  installer as root installs Docker for you. Nothing else is needed for the published images.
+- Docker Engine 26 or newer with the Compose plugin, curl, OpenSSL, and Node.js 18 or newer
+  for the installer's local configuration checks. On Linux, running the installer as root
+  installs Docker for you.
 - A model: an OpenRouter key, a connection added in the app after signup, or a model server you
   run yourself ([models](./self-host-models.md)).
 - For a public host, a domain and TLS ([production deployment](./self-host-production.md)).
@@ -21,7 +22,9 @@ English | [简体中文](./zh-CN/self-host.md)
 ## Published images (no checkout)
 
 Pull Postgres and `ghcr.io/elie222/rakazo/app` into any empty folder. No clone or image build.
-Requires Docker Engine 26+ (API 1.45+ for bot home volume subpaths), the Compose plugin, curl, and OpenSSL.
+Requires Docker Engine 26+ (API 1.45+ for bot home volume subpaths), the Compose plugin, curl,
+OpenSSL, and Node.js 18 or newer. The installer checks the merged configuration locally; it
+does not start the selected application image to determine database runtime compatibility.
 
 ```bash
 mkdir -p rakazo && cd rakazo &&

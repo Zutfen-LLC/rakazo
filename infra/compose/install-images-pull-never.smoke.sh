@@ -43,7 +43,7 @@ for a in "$@"; do
   case "$a" in
     --help|-h) help=true ;;
     --short) short=true ;;
-    version|up|pull|config)
+    version|up|pull|config|exec)
       if [[ -z "$verb" ]]; then
         verb="$a"
       fi
@@ -53,7 +53,7 @@ done
 
 echo "VERB=${verb:-none}" >> "$log"
 
-if [[ "$verb" == config ]]; then
+if [[ "$verb" == config && "$*" == *" --environment"* ]]; then
   cat >/dev/null || true
 fi
 
@@ -77,7 +77,10 @@ case "$verb" in
     fi
     ;;
   config)
-    cat <<'EOF'
+    if [[ "$*" == *" --format json"* ]]; then
+      echo '{"services":{"postgres":{"environment":{"POSTGRES_USER":"rakazo","POSTGRES_DB":"rakazo"}},"api":{"environment":{"DATABASE_URL":"postgres://rakazo_app@postgres:5432/rakazo"}}}}'
+    else
+      cat <<'EOF'
 POSTGRES_PASSWORD=test-postgres
 POSTGRES_APP_PASSWORD=test-app-postgres
 BETTER_AUTH_SECRET=test-auth-secret
@@ -85,6 +88,10 @@ ENCRYPTION_KEY=test-encryption-key
 SCREEN_PROXY_SECRET=test-screen-secret
 SANDBOX_SUPERVISOR_TOKEN=test-supervisor-token
 EOF
+    fi
+    ;;
+  exec)
+    echo f
     ;;
   pull|up)
     ;;

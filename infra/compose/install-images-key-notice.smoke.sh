@@ -13,12 +13,21 @@ mkdir -p "$tmp/bin" "$tmp/cwd"
 # Compose stub: `config --environment` echoes the .env the installer validates.
 cat > "$tmp/bin/docker" <<'STUB'
 #!/usr/bin/env bash
-for a in "$@"; do
-  if [[ "$a" == config ]]; then
-    cat >/dev/null
-    grep -E '^[A-Z_]+=' .env
-    exit 0
-  fi
+envfile=.env
+while (($#)); do
+  case "$1" in
+    --env-file) envfile=$2; shift ;;
+    config)
+      if [[ " $* " == *" --format json "* ]]; then
+        echo '{"services":{"postgres":{"environment":{"POSTGRES_USER":"rakazo","POSTGRES_DB":"rakazo"}},"api":{"environment":{"DATABASE_URL":"postgres://rakazo_app@postgres:5432/rakazo"}}}}'
+      else
+        cat >/dev/null
+        grep -E '^[A-Z_]+=' "$envfile"
+      fi
+      exit 0
+      ;;
+  esac
+  shift
 done
 exit 0
 STUB
@@ -54,12 +63,6 @@ again="$(run_install)" || fail "second run failed: $again"
 [[ "$again" != *"Back up ENCRYPTION_KEY"* ]] || fail "notice repeated for an existing key: $again"
 [[ "$again" != *"$key"* ]] || fail "the installer printed the key on rerun"
 [[ "$(sed -n 's/^RAKAZO_UPDATER_TOKEN=//p' "$tmp/cwd/.env")" == "$updater_token" ]] || fail "existing updater token changed"
-
-# A stale pinned Compose file must not restart a deployment with the wrong role.
-sed -i.bak '/exec pnpm db:deploy:compose-runtime/d' "$tmp/cwd/docker-compose.images.yml"
-refused="$(run_install)" && fail "an incompatible Compose file was accepted"
-[[ "$refused" == *"does not support the designated database runtime"* ]] || fail "unexpected refusal"
-cp "$root/docker-compose.images.yml" "$tmp/cwd/"
 
 # A template that already carries a key is not a newly generated one.
 rm "$tmp/cwd/.env"

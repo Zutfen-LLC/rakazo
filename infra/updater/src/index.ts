@@ -10,6 +10,7 @@ import type { ComposeUpdateStep } from "@rakazo/core";
 import {
   chooseUpdateStrategy,
   commitImageTag,
+  composeConfigArgv,
   composeUpArgv,
   composeUpdatePlan,
   DEFAULT_UPDATE_REMOTE,
@@ -36,13 +37,14 @@ import {
   validateUpdateRequest,
 } from "@rakazo/core";
 import { hasValidBearerToken } from "@rakazo/core/node/secrets-guard";
+import { runtimeImages } from "@rakazo/core/runtime-transition";
 import type { Logger } from "@rakazo/logging";
 import { bestEffort, SERVICE_NAMES } from "@rakazo/logging";
 import { createRootLogger } from "@rakazo/logging/axiom";
 import { requestLogging } from "@rakazo/logging/hono";
 import type { Context } from "hono";
 import { Hono } from "hono";
-import { composeFilesSupportRuntime, resolveRuntimeAuthority } from "./runtime-authority.js";
+import { composeSupportsRuntime, resolveRuntimeAuthority } from "./runtime-authority.js";
 import type { ComputerTagChange } from "./runtime-state.js";
 import {
   COMPUTER_TAG_ENV,
@@ -621,9 +623,16 @@ export function createUpdaterApp(
               repoIdentity(checkout.remoteUrl) !== repoIdentity(request.repoUrl),
           });
 
+    const currentAuthority = await resolveRuntimeAuthority(
+      envContents,
+      run,
+      composeTarget,
+      config.deployDir,
+    );
     return rememberRun(
       await execute({
         request,
+        currentAuthority,
         recoveryAllowed,
         imageEnvironment,
         computerTags,
@@ -660,9 +669,16 @@ export function createUpdaterApp(
     const steps = composeUpdatePlan({ strategy: "pull", target: composeTarget }).filter(
       (step) => step.id !== "pull",
     );
+    const currentAuthority = await resolveRuntimeAuthority(
+      env,
+      run,
+      composeTarget,
+      config.deployDir,
+    );
     return rememberRun(
       await execute({
         request: { repoUrl: "", branch: "" },
+        currentAuthority,
         recoveryAllowed: computerTags?.sourceAvailable !== false,
         computerTags,
         strategy: "pull",
@@ -690,6 +706,7 @@ export function createUpdaterApp(
    */
   async function execute(input: {
     request: { repoUrl: string; branch: string };
+    currentAuthority: "designated" | "legacy" | "unknown";
     strategy: "pull" | "build";
     recoveryAllowed?: boolean;
     imageEnvironment?: Record<string, string>;
@@ -704,29 +721,12 @@ export function createUpdaterApp(
     steps: ComposeUpdateStep[];
     restartAdvice: string;
   }): Promise<ServerUpdateRun> {
-    const runtimeAuthority = await resolveRuntimeAuthority(
-      await readEnvFile(),
-      run,
-      composeTarget,
-      config.deployDir,
-    );
-    const compatibleCompose = () =>
-      composeFilesSupportRuntime(config.composeFiles, runtimeAuthority.designated);
     const incompatible =
-      "The Compose file does not support the designated database runtime. Use a compatible release.";
-    if (!(await compatibleCompose())) throw new UpdateRefused(incompatible);
+      "The resolved Compose migration path or selected images do not support the protected database runtime.";
     const preserveComputerHistory =
       input.computerTags?.sourceAvailable === false ||
       (input.computerTags?.fromTag === input.computerTags?.toTag && input.fromTag === input.toTag);
     let cachedComputerTag = input.computerTags?.fromTag ?? "";
-    if (input.computerTags && !preserveComputerHistory) {
-      cachedComputerTag = await cacheComputerImage(
-        config,
-        upsertEnvAssignments(await readEnvFile(), input.imageEnvironment ?? {}),
-        input.computerTags.fromTag,
-        run,
-      );
-    }
     const record: ServerUpdateRun = {
       startedAt: new Date().toISOString(),
       finishedAt: null,
@@ -756,6 +756,7 @@ export function createUpdaterApp(
     // A failed Git command can still change files. Restore once before Compose recovery, or in
     // finally for failures that never reached Compose.
     let checkoutNeedsRestore = false;
+    let runtimeProtected = input.currentAuthority !== "legacy";
     async function restoreCheckout() {
       if (!checkoutNeedsRestore) return true;
       checkoutNeedsRestore = false;
@@ -781,12 +782,6 @@ export function createUpdaterApp(
         if (!(await runStep(record, step))) return record;
       }
 
-      if (gitSteps.length > 0 && !(await compatibleCompose())) {
-        record.error = incompatible;
-        record.restartAdvice = incompatible;
-        return record;
-      }
-
       // The build path only knows its tag after the fast-forward, because the tag is the commit.
       let toTag = input.toTag;
       if (input.strategy === "build") {
@@ -805,9 +800,88 @@ export function createUpdaterApp(
         return record;
       }
 
+      const secretAssignments = missingSecretAssignments(await readEnvFile());
+      const composeEnv: Record<string, string> = {
+        ...secretAssignments,
+        ...input.imageEnvironment,
+        [IMAGE_TAG_ENV]: toTag,
+        ...(input.computerTags ? { [COMPUTER_TAG_ENV]: input.computerTags.toTag } : {}),
+      };
+      if (record.toCommit !== null) composeEnv.GIT_SHA = record.toCommit;
+
+      let targetModel: Awaited<ReturnType<typeof run>>;
+      try {
+        targetModel = await run("docker", composeConfigArgv(composeTarget).args, {
+          cwd: config.deployDir,
+          timeoutMs: 30_000,
+          env: { COMPOSE_PROJECT_NAME: config.projectName, ...composeEnv },
+        });
+      } catch {
+        targetModel = { ok: false, exitCode: null, stdout: "", output: "" };
+      }
+      if (!targetModel.ok) {
+        record.error = incompatible;
+        record.restartAdvice = `${incompatible} No environment pins or services were changed.`;
+        return record;
+      }
+      const targetAuthority = await resolveRuntimeAuthority(
+        "",
+        run,
+        composeTarget,
+        config.deployDir,
+        composeEnv,
+      );
+      runtimeProtected = input.currentAuthority !== "legacy" || targetAuthority !== "legacy";
+      if (runtimeProtected && !runtimeImages(targetModel.stdout).length) {
+        record.error = incompatible;
+        record.restartAdvice = `${incompatible} No environment pins or services were changed.`;
+        return record;
+      }
+
+      const targetPull = composeSteps.find((step) => step.id === "pull");
+      const targetRecreate = composeSteps.find((step) => step.id === "recreate");
+      if (targetPull && !(await runStep(record, targetPull, composeEnv))) return record;
+      if (input.strategy === "build" && targetRecreate) {
+        const upIndex = targetRecreate.args.indexOf("up");
+        const buildIndex = targetRecreate.args.indexOf("--build");
+        const buildStep: ComposeUpdateStep = {
+          id: "build-images",
+          label: "Build the selected target images",
+          command: "docker",
+          args: [
+            ...targetRecreate.args.slice(0, upIndex),
+            "build",
+            ...targetRecreate.args.slice(buildIndex + 1),
+          ],
+        };
+        if (!(await runStep(record, buildStep, composeEnv))) return record;
+      }
+
+      if (runtimeProtected) {
+        const compatible = await composeSupportsRuntime(
+          run,
+          composeTarget,
+          config.deployDir,
+          composeEnv,
+        );
+        if (!compatible) {
+          record.error = incompatible;
+          record.restartAdvice = `${incompatible} No environment pins or services were changed.`;
+          return record;
+        }
+      }
+
+      if (input.computerTags && !preserveComputerHistory) {
+        cachedComputerTag = await cacheComputerImage(
+          config,
+          upsertEnvAssignments(await readEnvFile(), input.imageEnvironment ?? {}),
+          input.computerTags.fromTag,
+          run,
+        );
+      }
       try {
         await writeEnvAssignments({
-          ...missingSecretAssignments(await readEnvFile()),
+          ...secretAssignments,
           [IMAGE_TAG_ENV]: toTag,
           [PREVIOUS_IMAGE_TAG_ENV]:
             input.fromTag === toTag || input.computerTags?.sourceAvailable === false
@@ -827,26 +901,45 @@ export function createUpdaterApp(
         record.restartAdvice = `${record.error} Nothing was recreated.`;
         return record;
       }
-      const composeEnv: Record<string, string> = {
-        ...input.imageEnvironment,
-        [IMAGE_TAG_ENV]: toTag,
-        ...(input.computerTags ? { [COMPUTER_TAG_ENV]: input.computerTags.toTag } : {}),
-      };
-      if (record.toCommit !== null) composeEnv.GIT_SHA = record.toCommit;
-
-      for (const step of composeSteps) {
-        if (!(await runStep(record, step, composeEnv))) {
+      for (const step of composeSteps.filter((candidate) => candidate.id !== "pull")) {
+        const actualStep =
+          input.strategy === "build" && step.id === "recreate"
+            ? { ...step, args: composeUpArgv(composeTarget).args }
+            : step;
+        if (!(await runStep(record, actualStep, composeEnv))) {
           const primaryError = record.error ?? `${step.label} failed.`;
           // The failed revision may have changed Compose or files it references. The old image
           // must be recreated from the old checkout, using the same configured Compose target.
           const checkoutRestored = await restoreCheckout();
-          const envRestored = await writeEnvAssignments(revertAssignments).then(
-            () => true,
-            () => false,
-          );
-          if (step.id === "recreate" && input.recoveryAllowed === false) {
+          const recoveryEnv: Record<string, string> = {
+            ...input.imageEnvironment,
+            [IMAGE_TAG_ENV]: input.fromTag,
+            ...(input.computerTags ? { [COMPUTER_TAG_ENV]: cachedComputerTag } : {}),
+          };
+          const recoveryAuthority =
+            checkoutRestored && input.recoveryAllowed !== false
+              ? await resolveRuntimeAuthority("", run, composeTarget, config.deployDir, recoveryEnv)
+              : "unknown";
+          const recoveryCompatible =
+            step.id !== "recreate" ||
+            (checkoutRestored &&
+              ((!runtimeProtected && recoveryAuthority === "legacy") ||
+                (await composeSupportsRuntime(run, composeTarget, config.deployDir, recoveryEnv))));
+          const mayRestorePins =
+            step.id !== "recreate" ||
+            (checkoutRestored && recoveryCompatible && input.recoveryAllowed !== false);
+          const envRestored = mayRestorePins
+            ? await writeEnvAssignments(revertAssignments).then(
+                () => true,
+                () => false,
+              )
+            : false;
+          if (step.id === "recreate" && (input.recoveryAllowed === false || !recoveryCompatible)) {
             record.restart = "manual";
-            record.restartAdvice = `${primaryError} Reconciliation failed without a distinct, uniform previous release to restore. The failed target was not retried as recovery. Manual intervention is required${envRestored ? "" : "; environment pins also need repair"}.`;
+            record.restartAdvice =
+              input.recoveryAllowed === false
+                ? `${primaryError} Reconciliation failed without a distinct, uniform previous release to restore. The failed target was not retried as recovery. Manual intervention is required${envRestored ? "" : "; environment pins also need repair"}.`
+                : `${primaryError} Automatic recovery was refused because the prior release could not be proven compatible with the protected runtime. Target pins were left unchanged${envRestored ? "" : "; environment pins need manual repair"}.`;
           } else if (step.id === "recreate") {
             const previous = composeUpArgv(composeTarget);
             const recovered =
@@ -859,11 +952,7 @@ export function createUpdaterApp(
                   command: previous.command,
                   args: previous.args,
                 },
-                {
-                  ...input.imageEnvironment,
-                  [IMAGE_TAG_ENV]: input.fromTag,
-                  ...(input.computerTags ? { [COMPUTER_TAG_ENV]: cachedComputerTag } : {}),
-                },
+                recoveryEnv,
                 false,
               ));
             record.restart = recovered ? "not-required" : "manual";
@@ -926,7 +1015,13 @@ export function createUpdaterApp(
       label: step.label,
       ok: result.ok,
       exitCode: result.exitCode,
-      output: result.output,
+      output:
+        step.command === "docker"
+          ? result.output.replace(
+              /^.*(?:postgres(?:ql)?:|DATABASE_(?:MIGRATION_)?URL|POSTGRES_(?:APP_)?PASSWORD).*$/gim,
+              "[redacted database diagnostic]",
+            )
+          : result.output,
     });
     if (!result.ok && setError) record.error = `${step.label} failed.`;
     return result.ok;
