@@ -666,27 +666,41 @@ describe("updater orchestration", () => {
     );
   });
 
-  it("refuses to recreate an activated deployment using an old Compose file", async () => {
-    const fixture = await deployment(
-      "POSTGRES_APP_USER=rakazo_runtime\nRAKAZO_IMAGE_TAG=v1.0.0\nRAKAZO_IMAGE_TAG_PREVIOUS=v0.9.0\n",
-    );
-    await mkdir(path.dirname(path.join(fixture.deployDir, fixture.config.composeFiles[0]!)), {
-      recursive: true,
-    });
-    await writeFile(
-      path.join(fixture.deployDir, fixture.config.composeFiles[0]!),
-      "services: {}\n",
-    );
-    const calls: string[][] = [];
-    const run: UpdaterCommandRunner = async (_command, args) => {
-      calls.push(args);
-      return ok();
-    };
-    const response = await request(createUpdaterApp(fixture.config, { run }), "/rollback");
-    const result = await response.json();
-    expect(JSON.stringify(result)).toContain("does not support the designated database runtime");
-    expect(calls.some((args) => args.includes("up"))).toBe(false);
-  });
+  it.each([false, true])(
+    "requires a compatible Compose file for an activated deployment: %s",
+    async (compatible) => {
+      const fixture = await deployment(
+        "POSTGRES_APP_USER=rakazo_runtime\nRAKAZO_IMAGE_TAG=v1.0.0\nRAKAZO_IMAGE_TAG_PREVIOUS=v0.9.0\n",
+      );
+      const [composeFile] = fixture.config.composeFiles;
+      await mkdir(path.dirname(composeFile!), { recursive: true });
+      const source = await readFile(
+        new URL("../../compose/docker-compose.images.yml", import.meta.url),
+        "utf8",
+      );
+      await writeFile(
+        composeFile!,
+        compatible
+          ? source
+          : source.replace("exec pnpm db:deploy:compose-runtime", "exec pnpm db:deploy"),
+      );
+      const calls: string[][] = [];
+      const run: UpdaterCommandRunner = async (_command, args) => {
+        calls.push(args);
+        return ok();
+      };
+      const response = await request(createUpdaterApp(fixture.config, { run }), "/rollback");
+      const result = await response.json();
+      if (compatible) {
+        expect(result).toMatchObject({ ok: true });
+      } else {
+        expect(JSON.stringify(result)).toContain(
+          "does not support the designated database runtime",
+        );
+      }
+      expect(calls.some((args) => args.includes("up"))).toBe(compatible);
+    },
+  );
 
   it("preserves the environment owner and surrounding values with mode 0600", async () => {
     const fixture = await deployment("FAKE_SETTING=kept\nRAKAZO_IMAGE_TAG=v1.0.0\n");

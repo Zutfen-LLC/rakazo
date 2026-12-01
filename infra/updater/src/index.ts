@@ -708,7 +708,7 @@ export function createUpdaterApp(
     async function compatibleCompose() {
       if (!role || role === "rakazo_app") return true;
       for (const file of config.composeFiles) {
-        const source = await readFile(path.join(config.deployDir, file), "utf8");
+        const source = await readFile(file, "utf8");
         if (source.includes("exec pnpm db:deploy:compose-runtime")) return true;
       }
       return false;
