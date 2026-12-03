@@ -70,6 +70,16 @@ cleanup() {
     timeout 4 adb logcat -d -t 500 >> "$android_log" 2>/dev/null || true
     python3 .github/scripts/summarize-native-auth-log.py "$android_log" \
       > "$PWD/test-report/mobile-android-ci/native-auth-stages.txt" || true
+    # The disposable emulator's hierarchy stays private; only fixed auth-label booleans leave it.
+    {
+      if timeout 5 adb shell uiautomator dump /sdcard/rakazo-ci-auth.xml >/dev/null 2>&1; then
+        timeout 4 adb exec-out cat /sdcard/rakazo-ci-auth.xml 2>/dev/null | \
+          python3 .github/scripts/summarize-native-auth-ui.py
+      else
+        printf 'UI hierarchy available: no\n'
+      fi
+    } > "$PWD/test-report/mobile-android-ci/native-auth-ui.txt" || true
+    timeout 4 adb shell rm -f /sdcard/rakazo-ci-auth.xml >/dev/null 2>&1 || true
   fi
   exit "$status"
 }

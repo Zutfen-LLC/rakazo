@@ -85,4 +85,36 @@ describe("fixture-only native auth diagnostics", () => {
     expect(output).toContain("signin-mounted: not-observed\n");
     expect(output).toContain("saved-server-revoke-failure: observed\n");
   });
+
+  it("exports only fixed UI booleans and never fixture hierarchy text", () => {
+    const uiScript = fileURLToPath(
+      new URL("../../../../.github/scripts/summarize-native-auth-ui.py", import.meta.url),
+    );
+    const result = spawnSync("python3", [uiScript], {
+      input:
+        '<hierarchy><node text="Sign up for Rakazo"/><node content-desc="Email"/>' +
+        '<node text="private-user@example.test"/><node text="private-password"/>' +
+        '<node text="Sign in to Rakazo PRIVATE"/></hierarchy>',
+      encoding: "utf8",
+    });
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout).toContain("UI hierarchy available: yes\n");
+    expect(result.stdout).toContain("sign-up-title: observed\n");
+    expect(result.stdout).toContain("email-field: observed\n");
+    expect(result.stdout).toContain("sign-in-title: not-observed\n");
+    expect(result.stdout).not.toMatch(/private|PRIVATE|example|password"|<node/);
+  });
+
+  it("reports unavailable rather than reproducing malformed private XML", () => {
+    const uiScript = fileURLToPath(
+      new URL("../../../../.github/scripts/summarize-native-auth-ui.py", import.meta.url),
+    );
+    const result = spawnSync("python3", [uiScript], {
+      input: '<node text="private-user@example.test"',
+      encoding: "utf8",
+    });
+    expect(result.status).toBe(0);
+    expect(result.stdout).toBe("UI hierarchy available: no\n");
+    expect(result.stderr).toBe("");
+  });
 });
