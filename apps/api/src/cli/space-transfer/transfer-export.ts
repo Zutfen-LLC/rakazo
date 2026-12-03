@@ -18,6 +18,26 @@ import {
 } from "./transfer-selection.js";
 import type { CopiedTable } from "./transfer-tables.js";
 
+const SOURCE_ONLY_MEMORY_TABLES = [
+  "bot_memory_connections",
+  "legacy_memory_history_cleanup",
+  "memory_history_writes",
+] as const;
+
+/** Source-bound memory custody cannot move; fail closed when selected Spaces contain any rows. */
+export async function assertNoSourceOnlyMemoryRows(client: PoolClient, scope: TransferScope) {
+  for (const table of SOURCE_ONLY_MEMORY_TABLES) {
+    const { rows } = await client.query<{ count: string }>(
+      `SELECT count(*)::text AS count FROM ${table} WHERE "spaceId" = ANY($1)`,
+      [scope.spaceIds],
+    );
+    if (rows[0]!.count !== "0")
+      throw new TransferError(
+        `Space transfer is unsupported for these Spaces: ${rows[0]!.count} source-only ${table} row(s) retain memory custody. No data was moved or deleted.`,
+      );
+  }
+}
+
 /** Work in flight does not move: the Spaces are paused first. */
 export async function assertNoWorkInFlight(client: PoolClient, scope: TransferScope) {
   const { rows } = await client.query<{ count: string }>(
@@ -66,6 +86,7 @@ export async function exportSpaces(input: {
     await holdOpen(client);
     const catalog = await readCatalog(client);
     const scope = await resolveScope(client, input.spaceIds);
+    await assertNoSourceOnlyMemoryRows(client, scope);
     if (!input.rehearsal) await assertNoWorkInFlight(client, scope);
     await assertSeparateStorage(input.storage, input.seals.destination.storageMarker);
     const { leaving, kept } = await organizationsLeaving(client, catalog, scope);

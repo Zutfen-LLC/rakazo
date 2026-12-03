@@ -14,4 +14,11 @@ describe("space transfer table plans", () => {
     );
     expect(unplannedTables(tables)).toEqual([]);
   });
+
+  it.each(["bot_memory_connections", "legacy_memory_history_cleanup", "memory_history_writes"])(
+    "%s is explicitly source-only",
+    (table: string) => {
+      expect(unplannedTables([table])).toEqual([]);
+    },
+  );
 });

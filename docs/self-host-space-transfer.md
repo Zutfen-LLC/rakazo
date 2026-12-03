@@ -30,6 +30,13 @@ installs you operate.
 Keys and the bundle only travel through the pipe, never through arguments, the environment or
 a file.
 
+Space transfer is deliberately unsupported for any selected Space with rows in
+`bot_memory_connections`, `legacy_memory_history_cleanup` or `memory_history_writes`. Those
+records carry source-bound memory authority or durable cleanup custody and are not copied,
+rewritten or deleted. Both normal and rehearsal exports fail closed before producing a bundle;
+`delete-source` independently rechecks inside its transaction. Spaces without rows in these tables
+remain transferable. This is a conservative unsupported configuration, not a data-loss action.
+
 ## Run it
 
 Every command runs with the API's configuration and the database owner login, which the

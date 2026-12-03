@@ -132,6 +132,16 @@ export const TABLE_PLANS: Readonly<Record<string, TablePlan>> = {
   space_setting_overrides: bySpace,
   notification_preferences: bySpace,
   space_memory_configs: bySpace,
+  // These records retain source-bound provider authority/digests and must not be copied or deleted.
+  bot_memory_connections: {
+    skip: "source-bound memory connection authority; selected Spaces are unsupported",
+  },
+  legacy_memory_history_cleanup: {
+    skip: "durable source cleanup custody; selected Spaces are unsupported",
+  },
+  memory_history_writes: {
+    skip: "source-bound historical write custody; selected Spaces are unsupported",
+  },
 
   // Bots, chats and work
   bots: bySpace,

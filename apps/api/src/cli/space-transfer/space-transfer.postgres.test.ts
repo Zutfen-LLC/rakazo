@@ -631,6 +631,76 @@ dbTests("moving Spaces between installs", { timeout: 180_000 }, () => {
     });
   });
 
+  describe("source-bound memory custody", () => {
+    it("confirms the migrated origin table has its declared primary key", async () => {
+      const { rows } = await sourcePool.query<{ columns: string[] }>(
+        `SELECT array_agg(a.attname::text ORDER BY k.ordinality) AS columns
+         FROM pg_index i
+         JOIN pg_class c ON c.oid = i.indrelid
+         CROSS JOIN LATERAL unnest(i.indkey) WITH ORDINALITY AS k(attnum, ordinality)
+         JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum = k.attnum
+         WHERE c.relname = 'memory_history_writes' AND i.indisprimary
+         GROUP BY c.relname`,
+      );
+      expect(rows).toEqual([{ columns: ["id"] }]);
+    });
+
+    it.each(["bot_memory_connections", "legacy_memory_history_cleanup", "memory_history_writes"])(
+      "fails closed for selected Spaces containing %s, including rehearsal and source deletion",
+      async (table: string) => {
+        const spaceId = seeded.team;
+        let botId = "synthetic-bot";
+        if (table === "bot_memory_connections") {
+          const { rows } = await sourcePool.query<{ id: string }>(
+            `SELECT id FROM bots WHERE "spaceId" = $1 LIMIT 1`,
+            [spaceId],
+          );
+          botId = rows[0]!.id;
+          await sourcePool.query(
+            `INSERT INTO bot_memory_connections ("botId", "spaceId", mode, revision, "updatedAt")
+             VALUES ($1, $2, 'INHERIT', 'synthetic', now())`,
+            [botId, spaceId],
+          );
+        } else if (table === "legacy_memory_history_cleanup") {
+          await sourcePool.query(
+            `INSERT INTO legacy_memory_history_cleanup ("spaceId", "botId", "threadId", generation)
+             VALUES ($1, $2, 'synthetic-thread', 1)`,
+            [spaceId, botId],
+          );
+        } else {
+          await sourcePool.query(
+            `INSERT INTO memory_history_writes
+             (id, "spaceId", "userId", "botId", "threadId", generation, provider, settings, "secretId", "secretKind", "secretVersion")
+             VALUES ('synthetic-write', $1, 'synthetic-user', $2, 'synthetic-thread', 1, 'synthetic', '{}', 'synthetic-secret', 'bot-memory-provider', 'v1')`,
+            [spaceId, botId],
+          );
+        }
+        try {
+          await expect(exportBundle()).rejects.toThrow(`source-only ${table}`);
+          await expect(exportBundle(destinationKeys, true)).rejects.toThrow(`source-only ${table}`);
+          await expect(
+            deleteSource({
+              pool: sourcePool,
+              spaceIds: [seeded.team, seeded.defaultSpace],
+              receipt: end.receipt!,
+              confirm: true,
+              storage: sourceStorage,
+              dataDir: "/nonexistent",
+              log: () => undefined,
+            }),
+          ).rejects.toThrow(`source-only ${table}`);
+          const { rows } = await sourcePool.query<{ count: string }>(
+            `SELECT count(*)::text AS count FROM ${table} WHERE "spaceId" = $1`,
+            [spaceId],
+          );
+          expect(rows[0]!.count).toBe("1");
+        } finally {
+          await sourcePool.query(`DELETE FROM ${table} WHERE "spaceId" = $1`, [spaceId]);
+        }
+      },
+    );
+  });
+
   it("refuses a bundle sealed for another install's keys", async () => {
     await expect(
       runImport({ encryptionKey: "another-install-key", masterKeys: "" }),

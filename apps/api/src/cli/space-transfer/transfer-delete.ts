@@ -1,7 +1,7 @@
 import type { ObjectStorage } from "@rakazo/adapter-kit";
 import type { Pool, PoolClient } from "@rakazo/db";
 import { bestEffort } from "@rakazo/logging";
-import { assertNoWorkInFlight, holdOpen } from "./transfer-export.js";
+import { assertNoSourceOnlyMemoryRows, assertNoWorkInFlight, holdOpen } from "./transfer-export.js";
 import { TransferFiles } from "./transfer-files.js";
 import { leavingRows, organizationsLeaving, receiptDigest } from "./transfer-receipt.js";
 import type { Catalog, SelectorParams } from "./transfer-selection.js";
@@ -85,8 +85,13 @@ export async function deleteSource(input: {
     await client.query("BEGIN ISOLATION LEVEL READ COMMITTED");
     await holdOpen(client);
     await client.query(`SELECT id FROM spaces WHERE id = ANY($1) FOR UPDATE`, [input.spaceIds]);
+    // The history tables have no FK back to spaces, so serialize writers across the custody check.
+    await client.query(
+      `LOCK TABLE bot_memory_connections, legacy_memory_history_cleanup, memory_history_writes IN SHARE ROW EXCLUSIVE MODE`,
+    );
     const catalog = await readCatalog(client);
     const scope = await resolveScope(client, input.spaceIds);
+    await assertNoSourceOnlyMemoryRows(client, scope);
     await assertNoWorkInFlight(client, scope);
     const { leaving } = await organizationsLeaving(client, catalog, scope);
     const scanned = await receiptDigest(
