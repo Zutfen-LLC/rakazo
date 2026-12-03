@@ -119,3 +119,6 @@ grep -q "already in place" <<<"${output}" || fail "a second run did not stop ear
 [[ "$(sql "${old[@]}" <<<"SELECT count(*) FROM threads")" == 500 ]] || fail "rollback lost data"
 [[ "$(sql "${old[@]}" <<<"SHOW server_version_num")" -lt 170000 ]] || fail "rollback is not Postgres 16"
 echo "upgrade-postgres: ok"
+
+# The same hosted lane also covers the first-install side of the volume boundary.
+bash "${root}/fresh-db-roles.docker-test.sh"

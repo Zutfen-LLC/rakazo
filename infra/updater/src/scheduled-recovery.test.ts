@@ -73,6 +73,48 @@ async function fixture(env: string, commit: string, computers = false) {
     calls.push({ args, env: options.env ?? {} });
     const ok = (stdout = "") => ({ ok: true, exitCode: 0, stdout, output: stdout });
     const failed = (output: string) => ({ ok: false, exitCode: 1, stdout: "", output });
+    if (command === "docker" && args.includes("--format") && args.includes("json")) {
+      const migration = String.raw`if [ "$RAKAZO_COMPOSE_RUNTIME_ROLE" = rakazo_app ]; then
+  case "$DATABASE_URL" in
+    *\\?*) ;;
+    postgres://rakazo_app:*) exec pnpm db:deploy ;;
+  esac
+fi
+exec pnpm db:deploy:compose-runtime`;
+      return ok(
+        JSON.stringify({
+          services: {
+            postgres: {
+              environment: { POSTGRES_USER: "rakazo", POSTGRES_DB: "rakazo" },
+              networks: { default: {} },
+            },
+            migrate: {
+              image: `${appImage}:${options.env?.RAKAZO_IMAGE_TAG ?? `sha-${older}`}`,
+              working_dir: "/app/apps/api",
+              command: ["sh", "-ec", migration],
+              environment: {
+                DATABASE_URL: "postgres://rakazo_app:fixture@postgres:5432/rakazo",
+                DATABASE_MIGRATION_URL: "postgres://rakazo:fixture@postgres:5432/rakazo",
+              },
+              networks: { default: {} },
+            },
+            api: {
+              image: `${appImage}:${options.env?.RAKAZO_IMAGE_TAG ?? `sha-${older}`}`,
+              environment: { DATABASE_URL: "postgres://rakazo_app:fixture@postgres:5432/rakazo" },
+              networks: { default: {} },
+            },
+          },
+        }),
+      );
+    }
+    if (command === "docker" && args.includes("psql")) return ok("f\n");
+    if (command === "docker" && args.includes("{{json .Config}}"))
+      return ok(
+        JSON.stringify({
+          Labels: { "org.rakazo.compose-runtime": "1" },
+          Entrypoint: ["docker-entrypoint.sh"],
+        }),
+      );
     if (command === "git") return ok(`${older}\trefs/tags/v1.0.0\n${newer}\trefs/tags/v1.1.0\n`);
     if (args[0] === "ps") {
       if (args.at(-1) === '{{.Label "com.docker.compose.project"}}\t{{.Label "rakazo.managed"}}')

@@ -28,6 +28,7 @@ import { sensitiveQueryParameter } from "../integrations/connector-http.js";
 import { combineSignals } from "../integrations/connector-safety.js";
 import type { ResolvedAddress, ResolveHostname } from "../network/network-address.js";
 import {
+  assertPrivateAddresses,
   createAddressCheckedLookup,
   egressRefused,
   withPinnedDnsLookup,
@@ -46,6 +47,7 @@ import {
   callMcpToolAsking,
   MCP_ANSWER_ALLOWANCE_MS,
   McpElicitationRouter,
+  mcpRequestMeta,
   newRemoteMcpClient,
 } from "./mcp-elicitation.js";
 import { limitMcpResponseBody } from "./mcp-response-limit.js";
@@ -152,8 +154,10 @@ export function mcpToolFields(
 }
 
 export async function listRemoteMcpTools(options: RemoteMcpOptions): Promise<ConnectorTool[]> {
-  const list = async (client: Client, signal: AbortSignal | undefined): Promise<ConnectorTool[]> =>
-    (await listMcpTools(client, { signal, timeout: MCP_TIMEOUT_MS })).tools.map((tool) => ({
+  const list: McpRun<ConnectorTool[]> = async (client, signal, router) =>
+    (
+      await listMcpTools(client, { signal, timeout: MCP_TIMEOUT_MS }, router !== undefined)
+    ).tools.map((tool) => ({
       name: tool.name,
       description: tool.description ?? tool.title ?? tool.name,
       ...mcpToolFields(tool, options.endpoint),
@@ -178,14 +182,20 @@ function positiveIntegerOrDefault(value: string | undefined, fallback: number): 
 export async function listMcpTools(
   client: Client,
   options: RequestOptions,
+  elicitation = false,
 ): Promise<{ tools: Tool[]; ttlMs?: number }> {
+  const meta = mcpRequestMeta(elicitation);
   const maxTools = positiveIntegerOrDefault(process.env.MCP_MAX_TOOLS, DEFAULT_MAX_MCP_TOOLS);
   const maxPages = positiveIntegerOrDefault(process.env.MCP_MAX_PAGES, DEFAULT_MAX_MCP_PAGES);
   const tools: Tool[] = [];
   let ttlMs: number | undefined;
   let cursor: string | undefined;
   for (let page = 0; page < maxPages && tools.length < maxTools; page += 1) {
-    const result = await client.listTools(cursor ? { cursor } : undefined, options);
+    const params = { ...(cursor ? { cursor } : {}), ...(meta ? { _meta: meta } : {}) };
+    const result = await client.listTools(
+      Object.keys(params).length > 0 ? params : undefined,
+      options,
+    );
     const visible = result.tools.filter(mcpToolVisibleToModel);
     tools.push(...visible.slice(0, maxTools - tools.length));
     if (typeof result.ttlMs === "number" && Number.isFinite(result.ttlMs))
@@ -236,7 +246,7 @@ async function callMcpTool(
 ): Promise<unknown> {
   const result =
     long || router
-      ? await callMcpToolAsking(client, router ?? new McpElicitationRouter(), toolName, args, {
+      ? await callMcpToolAsking(client, router, toolName, args, {
           signal,
           idleMs: long ? MCP_TOOL_TIMEOUT_MS : MCP_TIMEOUT_MS,
           totalMs: long ? MCP_TOOL_MAX_TOTAL_MS : MCP_TIMEOUT_MS,
@@ -716,7 +726,8 @@ export function createSafeRemoteFetch(
       throw transportFailure(url, error);
     }
     if (response.status >= 300 && response.status < 400) {
-      await (dispatchGuard ? cancelResponseBodyAndWait(response) : cancelResponseBody(response));
+      if (dispatchGuard) await cancelResponseBodyAndWait(response);
+      else cancelResponseBody(response);
       throw new ConnectorRedirectError();
     }
     return response;
@@ -724,24 +735,6 @@ export function createSafeRemoteFetch(
   const result = safeFetch as SafeRemoteFetch;
   result.close = () => dispatcher.close();
   return result;
-}
-
-function assertPrivateAddresses(addresses: ResolvedAddress[]): void {
-  if (addresses.length === 0) {
-    throw new Error("Private fetch URL did not resolve to any address");
-  }
-  // The classifiers read IPv4-mapped forms (dotted or hex) themselves, so
-  // ::ffff:a9fe:a9fe stays blocked as metadata.
-  if (
-    addresses.some(
-      ({ address }) =>
-        isCloudMetadataAddress(address) ||
-        isLinkLocalAddress(address) ||
-        !isNonPublicAddress(address),
-    )
-  ) {
-    throw new Error("Private fetch URL resolved to a non-private address");
-  }
 }
 
 /** Same transport as `createSafeRemoteFetch`, inverted: the caller holds owner
@@ -784,7 +777,8 @@ export function createPrivateNetworkFetch(
       throw transportFailure(url, error);
     }
     if (response.status >= 300 && response.status < 400) {
-      await (dispatchGuard ? cancelResponseBodyAndWait(response) : cancelResponseBody(response));
+      if (dispatchGuard) await cancelResponseBodyAndWait(response);
+      else cancelResponseBody(response);
       throw new RemoteRequestSentError("Private fetch redirects are not allowed");
     }
     return response;

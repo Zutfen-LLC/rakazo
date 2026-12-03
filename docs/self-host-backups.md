@@ -31,6 +31,12 @@ write to this database or tree before running the script.
 The script waits up to 60 seconds for Postgres to accept connections. If it fails, the script prints
 the command to read the Postgres logs and leaves the writers stopped.
 
+A database-only dump does not preserve the role configuration used to activate per-bot memory.
+Use an uninitialized-for-Rakazo restore target without the fresh-runtime setting; the source
+restore script refuses a freshly attested target. To preserve activation, recover a backup that
+also preserves the database's roles and activation settings, and use compatible binaries only.
+See [Activation and code rollback](./memory-lifecycle.md#activation-and-code-rollback).
+
 The SQL import runs in one transaction and stops on the first error, including conflicts with
 existing tables. An invalid archive or failed import leaves the current data tree unchanged.
 After SQL succeeds, the script moves the current tree to `data.rollback.<random>/data`,
@@ -381,3 +387,6 @@ spaces you own. Routines arrive switched off. Credentials and connections (model
 MCP servers, messaging) stay behind, so connect them again on the new install. Workspace files
 over 8 MiB are left out, the export must stay under 4 GiB, and the upload must finish within
 the server's request timeout (5 minutes by default in Node).
+
+To move whole Spaces with their members, ids and credentials between two installs you operate,
+see [Moving Spaces between installs](self-host-space-transfer.md).

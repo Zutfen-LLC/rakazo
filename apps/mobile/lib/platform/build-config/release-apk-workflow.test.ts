@@ -3,10 +3,7 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 
 const workflow = readFileSync(
-  path.resolve(
-    import.meta.dirname,
-    "../../../../../.github/upstream-workflows/release-android-apk.yml",
-  ),
+  path.resolve(import.meta.dirname, "../../../../../.github/workflows/release-android-apk.yml"),
   "utf8",
 );
 const easConfig = JSON.parse(

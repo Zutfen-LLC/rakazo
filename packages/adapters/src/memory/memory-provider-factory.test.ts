@@ -67,6 +67,57 @@ afterEach(() => {
 });
 
 describe("SpaceMemoryProviderResolver", () => {
+  it("uses the Space owner's account connection when the Space has none of its own", async () => {
+    const { resolver, prisma, secrets } = resolverFor(
+      JSON.stringify({
+        provider: "supermemory",
+        settings: { mode: "cloud", baseUrl: "https://api.supermemory.ai" },
+        credentials: { apiKey: "fake-key" },
+        defaultMemoryScope: "shared",
+      }),
+    );
+    prisma.spaceMemoryConfig.findUnique.mockResolvedValue(null as never);
+    const secret = {
+      findFirst: vi.fn(async () => ({
+        id: "account-secret",
+        ciphertext: "sealed",
+        createdAt: new Date(),
+      })),
+    };
+    const spaceMember = {
+      findMany: vi.fn(async () => [
+        { userId: "member", role: "member" },
+        { userId: "owner", role: "owner,admin" },
+      ]),
+    };
+    Object.assign(prisma, { secret, spaceMember });
+
+    expect(await resolver.resolve("space-1", "bot-1")).toMatchObject({ defaultScope: "shared" });
+    expect(secret.findFirst).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: {
+          userId: "owner",
+          spaceId: null,
+          organizationId: null,
+          kind: "memory-provider-account",
+          memoryCleanupUntil: null,
+        },
+      }),
+    );
+    expect(secrets.load).toHaveBeenCalledWith("sealed", "account-secret");
+  });
+  it("runs without memory when the owner's account record no longer reads as a connection", async () => {
+    const { resolver, prisma } = resolverFor("not json");
+    prisma.spaceMemoryConfig.findUnique.mockResolvedValue(null as never);
+    Object.assign(prisma, {
+      secret: {
+        findFirst: vi.fn(async () => ({ id: "s", ciphertext: "c", createdAt: new Date() })),
+      },
+      spaceMember: { findMany: vi.fn(async () => [{ userId: "owner", role: "owner" }]) },
+    });
+    expect(await resolver.resolve("space-1", "bot-1")).toBeNull();
+  });
+
   it("never resolves provider credentials without a bot identity", async () => {
     const { resolver, secrets } = resolverFor(JSON.stringify({ apiKey: "synthetic-canary" }));
     await expect(Reflect.apply(resolver.resolve, resolver, ["space-1"])).resolves.toBeNull();

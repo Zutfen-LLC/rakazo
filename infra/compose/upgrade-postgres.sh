@@ -19,13 +19,69 @@ ENV_FILE="${PROJECT_DIR}/.env"
 OLD_IMAGE="${RAKAZO_POSTGRES_16_IMAGE:-postgres:16@sha256:e17e86066e5ef83e0952a9347f5c792b7ece00972e2aa787a6986f471b3dd3d5}"
 LEGACY_DIR=/var/lib/postgresql/16/docker
 STAGING_DIR=/var/lib/postgresql/18/upgrade
-RUNTIME_LOGIN=rakazo_app
 # Services this run stopped, kept in the volume so a retry after a failure still restarts them.
 STOPPED_FILE=/var/lib/postgresql/upgrade-stopped-services
 
 (($#)) || set -- infra/compose/docker-compose.prod.yml
 compose=(docker compose --env-file "${ENV_FILE}")
 for file in "$@"; do compose+=(-f "${PROJECT_DIR}/${file}"); done
+
+trim() {
+  local value="$1"
+  value="${value#"${value%%[![:space:]]*}"}"
+  printf '%s' "${value%"${value##*[![:space:]]}"}"
+}
+
+# Unwraps a double-quoted value up to its first unescaped closing quote and decodes Compose escapes.
+unquote_double() {
+  local input="$1" out="" ch next i=1 len=${#1}
+  while ((i < len)); do
+    ch="${input:i:1}"
+    if [[ "${ch}" == '"' ]]; then
+      printf '%s' "${out}"
+      return 0
+    fi
+    if [[ "${ch}" == '\' ]] && ((i + 1 < len)); then
+      i=$((i + 1))
+      next="${input:i:1}"
+      case "${next}" in
+        n) out+=$'\n' ;;
+        r) out+=$'\r' ;;
+        t) out+=$'\t' ;;
+        '"' | '\' | '$') out+="${next}" ;;
+        *) out+="\\${next}" ;;
+      esac
+    else
+      out+="${ch}"
+    fi
+    i=$((i + 1))
+  done
+  return 1
+}
+
+# The last value .env gives NAME, read as Compose reads it: without surrounding quotes, a trailing
+# comment or a Windows line ending.
+setting() {
+  local line raw value="" quoted decoded
+  [[ -r "${ENV_FILE}" ]] || return 0
+  while IFS= read -r line || [[ -n "${line}" ]]; do
+    line="$(trim "${line%$'\r'}")"
+    [[ "${line}" != "export"[[:space:]]* ]] || line="$(trim "${line#export}")"
+    [[ "${line}" == *=* && "$(trim "${line%%=*}")" == "$1" ]] || continue
+    raw="${line#*=}"
+    value="$(trim "${raw}")"
+    quoted="${value:0:1}"
+    if [[ "${quoted}" == '"' ]] && decoded="$(unquote_double "${value}")"; then
+      value="${decoded}"
+    elif [[ "${quoted}" == "'" && "${value:1}" == *"'"* ]]; then
+      value="${value:1}"
+      value="${value%%"'"*}"
+    else
+      value="$(trim "${raw%%[[:space:]]#*}")"
+    fi
+  done <"${ENV_FILE}"
+  printf '%s' "${value}"
+}
 
 # A shell in a throwaway container with the postgres service's own image, environment and volumes.
 in_volume() { "${compose[@]}" run --rm --no-deps -T --entrypoint sh postgres -c "$1"; }
@@ -47,14 +103,16 @@ state="$(in_volume 'cat "$PGDATA/PG_VERSION" 2>/dev/null || echo -
 cat '"${LEGACY_DIR}"'/PG_VERSION 2>/dev/null || echo -
 echo "$POSTGRES_USER"
 echo "$POSTGRES_DB"
+echo "${POSTGRES_APP_USER:-rakazo_app}"
 du -sk '"${LEGACY_DIR}"' | cut -f1
 df -Pk /var/lib/postgresql | awk "NR == 2 { print \$4 }"
 if [ -e '"${STOPPED_FILE}"' ]; then echo "saved $(cat '"${STOPPED_FILE}"')"; else echo none; fi')"
 {
-  read -r current; read -r legacy; read -r user; read -r db; read -r used_kb; read -r free_kb
+  read -r current; read -r legacy; read -r user; read -r db; read -r runtime_login; read -r used_kb; read -r free_kb
   read -r saved
 } <<<"${state}"
 [[ -n "${saved:-}" ]] || { echo "Could not inspect the Postgres volumes" >&2; exit 1; }
+[[ "${runtime_login}" =~ ^[a-z_][a-z0-9_]{0,62}$ ]] || { echo "Invalid POSTGRES_APP_USER" >&2; exit 1; }
 stopped="${saved#saved}"
 restart_stopped() {
   # shellcheck disable=SC2086 # one service name per word
@@ -79,9 +137,7 @@ if ((free_kb < used_kb + used_kb / 4 + 1048576)); then
   echo "Only $((free_kb / 1024))MB free; the upgrade needs about $((used_kb / 1024))MB plus 1GiB." >&2
   exit 1
 fi
-app_password="$(sed -n "s/^POSTGRES_APP_PASSWORD=//p" "${ENV_FILE}" | tail -n 1)"
-app_password="${app_password#[\"\']}"
-app_password="${app_password%[\"\']}"
+app_password="$(setting POSTGRES_APP_PASSWORD)"
 
 # The Compose project keeps helpers of runs on a shared Docker daemon apart (their PIDs can match).
 helper_suffix="${COMPOSE_PROJECT_NAME:+${COMPOSE_PROJECT_NAME}-}$$"
@@ -114,7 +170,7 @@ in_volume "rm -rf ${STAGING_DIR}"
 # image's check for older data does not stop it. POSTGRES_DB=postgres leaves the app database
 # for the dump to create, with its original owner and settings.
 "${compose[@]}" run -d --no-deps --name "${new}" \
-  -e PGDATA="${STAGING_DIR}" -e POSTGRES_DB=postgres postgres >/dev/null
+  -e PGDATA="${STAGING_DIR}" -e POSTGRES_DB=postgres -e POSTGRES_APP_USER=rakazo_app postgres >/dev/null
 legacy_volume="$(docker inspect "${new}" --format \
   "{{range .Mounts}}{{if eq .Destination \"${LEGACY_DIR}\"}}{{.Name}}{{end}}{{end}}")"
 [[ -n "${legacy_volume}" ]] || { echo "The postgres service has no ${LEGACY_DIR} mount" >&2; exit 1; }
@@ -159,6 +215,15 @@ WHERE roleid::regrole::text !~ '^pg_' AND member::regrole::text !~ '^pg_' ORDER 
 SELECT 'database', datname, pg_get_userbyid(datdba), pg_encoding_to_char(encoding), datcollate,
   coalesce(datacl, acldefault('d', datdba))
 FROM pg_database WHERE NOT datistemplate ORDER BY 2;
+SELECT 'activation', coalesce(r.rolname, ''), md5(setting)
+FROM pg_db_role_setting s
+JOIN pg_database db ON db.oid = s.setdatabase
+LEFT JOIN pg_roles r ON r.oid = s.setrole
+CROSS JOIN LATERAL unnest(s.setconfig) AS c(setting)
+WHERE db.datname = current_database() AND split_part(setting, '=', 1) IN (
+  'rakazo.bot_memory_runtime_role', 'rakazo.bot_memory_legacy_roles',
+  'rakazo.bot_memory_fresh_runtime_role'
+) ORDER BY 2, 3;
 SELECT 'schema', nspname, pg_get_userbyid(nspowner), coalesce(nspacl, acldefault('n', nspowner))
 FROM pg_namespace WHERE nspname !~ '^pg_' AND nspname <> 'information_schema' ORDER BY 2;
 SELECT 'extension', extname FROM pg_extension ORDER BY 2;
@@ -205,14 +270,18 @@ tables="$(grep -c '^relation|[^|]*|[rp]|' <<<"${before}" || true)"
 # security. Loopback connections are trusted without a password, so sign in on the container's
 # network address instead.
 login_exists="$(docker exec "${old}" psql -X -At -U "${user}" -d "${db}" \
-  -c "SELECT count(*) FROM pg_roles WHERE rolname = '${RUNTIME_LOGIN}' AND rolcanlogin")"
+  -c "SELECT count(*) FROM pg_roles WHERE rolname = '${runtime_login}' AND rolcanlogin")"
+if [[ "${login_exists}" != 1 && "${runtime_login}" != rakazo_app ]]; then
+  echo "The configured runtime login is absent or NOLOGIN on Postgres 16; not switching." >&2
+  exit 1
+fi
 if [[ "${login_exists}" == 1 ]]; then
   [[ -n "${app_password}" ]] || { echo "POSTGRES_APP_PASSWORD is missing from ${ENV_FILE}" >&2; exit 1; }
   # shellcheck disable=SC2016 # expanded inside the container
   bypass="$(PGPASSWORD="${app_password}" docker exec -e PGPASSWORD "${new}" sh -c \
-    'psql -X -At -h "$(hostname)" -U "$1" -d "$2" -c "$3"' sh "${RUNTIME_LOGIN}" "${db}" \
+    'psql -X -At -h "$(hostname)" -U "$1" -d "$2" -c "$3"' sh "${runtime_login}" "${db}" \
     "SELECT rolsuper OR rolbypassrls FROM pg_roles WHERE rolname = current_user")"
-  [[ "${bypass}" == f ]] || { echo "${RUNTIME_LOGIN} bypasses row-level security on Postgres 18" >&2; exit 1; }
+  [[ "${bypass}" == f ]] || { echo "${runtime_login} bypasses row-level security on Postgres 18" >&2; exit 1; }
 fi
 
 docker stop --time 120 "${new}" "${old}" >/dev/null

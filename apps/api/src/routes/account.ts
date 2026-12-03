@@ -1,6 +1,8 @@
 import { ORPCError } from "@orpc/server";
 import {
   changeUserTimezone,
+  createReleaseFreshness,
+  credentialProviderOriginsFor,
   effectiveModelRole,
   hasHostedModelCredits,
   isAutoReviewCheckerConfigured,
@@ -52,11 +54,12 @@ import {
   saveApprovalRule,
   saveAutoReviewPreference,
   selectVoicePreference,
+  vaultChangesScope,
   voicePreferenceTarget,
   withTransactionRetry,
 } from "@rakazo/db";
 import { bestEffort, getLogger } from "@rakazo/logging";
-import { aiConsentStatus, allowAiConsent } from "../account/ai-consent.js";
+import { aiConsentStatus, allowAiConsent, declineAiConsent } from "../account/ai-consent.js";
 import { createAccessGrant, listAccessGrants, revokeAccessGrant } from "../auth/access-grants.js";
 import { requireAdmin } from "../auth/admins.js";
 import type { BillingService } from "../billing/billing.js";
@@ -93,10 +96,15 @@ const defaultAutoReviewPreference = { enabled: true, skipApprovals: false };
 
 export function accountRoutes(ctx: RouterContext) {
   const { deps, os, authed } = ctx;
+  const releaseFreshness = createReleaseFreshness({ revision: deps.env?.gitSha });
   const preferencesChanged = (userId: string) =>
     deps.events.publishSpaceChange?.(accountPreferencesChangesScope(userId), "preferences");
 
   return {
+    releaseFreshness: authed.releaseFreshness.handler(async ({ context }) => {
+      await requireAdmin(deps, context.actor.userId);
+      return releaseFreshness();
+    }),
     aiConsent: {
       status: authed.aiConsent.status.handler(({ context, input }) =>
         aiConsentStatus(deps, context.actor, input),
@@ -104,13 +112,19 @@ export function accountRoutes(ctx: RouterContext) {
       allow: authed.aiConsent.allow.handler(({ context, input }) =>
         allowAiConsent(deps, context.actor, input),
       ),
+      decline: authed.aiConsent.decline.handler(({ context, input }) =>
+        declineAiConsent(deps, context.actor, input),
+      ),
       revoke: authed.aiConsent.revoke.handler(async ({ context, input }) => {
-        await deps.prisma.aiDataConsent.deleteMany({
-          where: {
-            userId: context.actor.userId,
-            spaceId: context.actor.spaceId,
-            recipientKey: input.key ?? undefined,
-          },
+        const where = {
+          userId: context.actor.userId,
+          spaceId: context.actor.spaceId,
+          recipientKey: input.key ?? undefined,
+        };
+        // Withdrawing starts over: every recipient is asked about again.
+        await deps.prisma.$transaction(async (tx) => {
+          await tx.aiDataConsent.deleteMany({ where });
+          await tx.aiDataDecline.deleteMany({ where });
         });
         return aiConsentStatus(deps, context.actor);
       }),
@@ -132,14 +146,17 @@ export function accountRoutes(ctx: RouterContext) {
     health: os.health.handler(async () => ({ ok: true as const, version: "0.1.0" })),
     me: authed.me.handler(async ({ context }): Promise<Me> => meDto(deps, context.actor)),
     cloudComputers: {
-      list: authed.cloudComputers.list.handler(
-        async ({ context }) => (await deps.billing?.cloudComputers(context.actor)) ?? null,
-      ),
-      setSize: authed.cloudComputers.setSize.handler(async ({ context, input }) => {
-        const billing = requireBilling(deps);
-        await billing.setComputerSize(context.actor, input.computerId, input.size);
-        return { ok: true as const };
-      }),
+      size: {
+        get: authed.cloudComputers.size.get.handler(
+          async ({ context, input }) =>
+            (await deps.billing?.computerSizeSetting(context.actor, input.scope)) ?? null,
+        ),
+        set: authed.cloudComputers.size.set.handler(async ({ context, input }) => {
+          const billing = requireBilling(deps);
+          await billing.saveComputerSizeSetting(context.actor, input.scope, input.size);
+          return { ok: true as const };
+        }),
+      },
     },
     billing: {
       selectFunding: authed.billing.selectFunding.handler(async ({ context, input }) => {
@@ -460,7 +477,8 @@ export function accountRoutes(ctx: RouterContext) {
             | "nativeCalendar"
             | "pages"
             | "deploymentModel"
-            | "preferences",
+            | "preferences"
+            | "vault",
         ): AsyncGenerator<{ spaceChange: SpaceChangeKind }> {
           if (!followSpaceChanges) return;
           let scope = spaceId;
@@ -476,6 +494,8 @@ export function accountRoutes(ctx: RouterContext) {
             scope = deploymentModelChangesScope;
           } else if (special === "preferences") {
             scope = accountPreferencesChangesScope(userId);
+          } else if (special === "vault") {
+            scope = vaultChangesScope(userId);
           }
           // The app re-reads what these cover only on signals, so a failure ends the stream and
           // the app reconnects and re-reads. Alerts keep flowing for a while first, so a lasting
@@ -489,7 +509,8 @@ export function accountRoutes(ctx: RouterContext) {
                     spaceChange !== "nativeCalendar" &&
                     spaceChange !== "pages" &&
                     spaceChange !== "deploymentModel" &&
-                    spaceChange !== "preferences"
+                    spaceChange !== "preferences" &&
+                    spaceChange !== "vault"
               )
                 yield { spaceChange };
             }
@@ -520,6 +541,8 @@ export function accountRoutes(ctx: RouterContext) {
             spaceChanges(signal, "pages"),
             spaceChanges(signal, "deploymentModel"),
             spaceChanges(signal, "preferences"),
+            // Only provider logins change the vault behind the person's back.
+            ...(credentialProviderOriginsFor(userId).length ? [spaceChanges(signal, "vault")] : []),
             organizationChanges(signal),
           ),
         );
@@ -611,7 +634,10 @@ export function accountRoutes(ctx: RouterContext) {
         if (context.sessionId) {
           // Only the calling session's registration: another device of this account,
           // which registered from its own session, keeps its notifications.
-          await deps.pushTokens.endSession(context.actor.userId, context.sessionId);
+          await Promise.all([
+            deps.pushTokens.endSession(context.actor.userId, context.sessionId),
+            deps.workActivities?.endSession(context.actor.userId, context.sessionId),
+          ]);
           return { ok: true as const };
         }
         await deps.pushTokens.remove(context.actor.userId);

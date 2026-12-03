@@ -36,6 +36,8 @@ import {
   BotSecretPutInput,
   StoredBotSecretName,
   VAULT_ACTIVITY_LIMIT,
+  VaultBotSchema,
+  VaultListInput,
   VaultPutInput,
   VaultRevealed,
   VaultRevealInput,
@@ -46,6 +48,7 @@ import {
   CreateBotFromTemplateInput,
   CreateBotFromTemplateOutput,
 } from "./bot-template.js";
+import { credentialProvidersContract } from "./external-credentials.js";
 import {
   CreateScratchpadItemInput,
   ScratchpadItemSchema,
@@ -123,6 +126,14 @@ export const botsRpc = {
         webhookConfigured: z.literal(true),
       }),
     ),
+    /** Makes the bot's webhook key if it has none; `secret` is set only when this call made it. */
+    ensureWebhookSecret: oc.input(botId).output(
+      z.object({
+        secret: z.string().optional(),
+        path: z.string(),
+        webhookConfigured: z.literal(true),
+      }),
+    ),
     revealWebhookSecret: oc
       .input(botId)
       // `url` is set when the deployment publishes its webhooks at a public address.
@@ -156,7 +167,9 @@ export const botsRpc = {
       .output(MemoryDocumentSchema),
     remove: oc.input(z.object({ documentId: Id })).output(z.object({ ok: z.literal(true) })),
     exportMarkdown: oc.input(z.object({ botId: Id.optional() })).output(z.string()),
-    providerConfig: oc.output(SpaceMemoryConfigSchema.nullable()),
+    providerConfig: oc
+      .input(settingsScopeInput.optional())
+      .output(SpaceMemoryConfigSchema.nullable()),
     botProviderConfig: oc.input(z.object({ botId: Id })).output(BotMemoryProviderConfigSchema),
     saveBotProviderConfig: oc
       .input(
@@ -178,11 +191,12 @@ export const botsRpc = {
         ]),
       )
       .output(BotMemoryProviderConfigSchema),
+
     /** The providers a Space can connect, with the settings form each one asks for. */
     providers: oc.output(z.array(MemoryProviderDescriptorSchema)),
     connectProvider: oc
       .input(
-        z.object({
+        settingsScopeInput.extend({
           provider: z.string().min(1),
           settings: z.record(z.string(), z.string()),
           credentials: z.record(z.string(), z.string()),
@@ -191,18 +205,20 @@ export const botsRpc = {
       )
       .output(SpaceMemoryConfigSchema),
     setDefaultScope: oc
-      .input(z.object({ defaultMemoryScope: MemoryScopeSchema }))
+      .input(settingsScopeInput.extend({ defaultMemoryScope: MemoryScopeSchema }))
       .output(SpaceMemoryConfigSchema),
     /** Change a connected provider's settings; credentials left out keep the stored ones. */
     updateProvider: oc
       .input(
-        z.object({
+        settingsScopeInput.extend({
           settings: z.record(z.string(), z.string()),
           credentials: z.record(z.string(), z.string()).default({}),
         }),
       )
       .output(SpaceMemoryConfigSchema),
-    disconnectProvider: oc.output(z.object({ ok: z.literal(true) })),
+    disconnectProvider: oc
+      .input(settingsScopeInput.optional())
+      .output(z.object({ ok: z.literal(true) })),
   },
   scratchpad: {
     list: oc
@@ -233,7 +249,9 @@ export const botsRpc = {
     remove: oc.input(z.object({ id: Id })).output(z.object({ ok: z.literal(true) })),
   },
   vault: {
-    list: oc.input(settingsScopeInput.optional()).output(z.array(BotSecretMetadata)),
+    list: oc.input(VaultListInput.optional()).output(z.array(BotSecretMetadata)),
+    /** The bots an account item can be limited to, in every Space that uses the account vault. */
+    bots: oc.output(z.array(VaultBotSchema)),
     put: oc.input(VaultPutInput).output(BotSecretMetadata),
     /** Needs a recent identity confirmation on this session (IDENTITY_CONFIRMATION_REQUIRED). */
     reveal: oc.input(VaultRevealInput).output(VaultRevealed),
@@ -243,14 +261,15 @@ export const botsRpc = {
       .output(z.array(VaultUse).max(VAULT_ACTIVITY_LIMIT)),
     remove: oc
       .input(settingsScopeInput.extend({ name: StoredBotSecretName }))
-      .output(z.object({ ok: z.literal(true) })),
+      .output(z.object({ ok: z.literal(true), removed: z.boolean() })),
   },
+  credentialProviders: credentialProvidersContract,
   /** The vault this Space uses, for apps that predate it. The bot only checks access. */
   botSecrets: {
     list: oc.input(z.object({ botId: Id })).output(z.array(BotSecretMetadata)),
     put: oc.input(BotSecretPutInput).output(BotSecretMetadata),
     remove: oc
       .input(z.object({ botId: Id, name: StoredBotSecretName }))
-      .output(z.object({ ok: z.literal(true) })),
+      .output(z.object({ ok: z.literal(true), removed: z.boolean() })),
   },
 };

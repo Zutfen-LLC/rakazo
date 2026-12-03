@@ -50,7 +50,7 @@ function bankMemoryPath(bank: string): string {
  */
 async function withRetentionFixture(
   exercise: (fixture: {
-    ids: { space: string; bot: string; user: string; run: string };
+    ids: { space: string; bot: string; user: string; run: string; secret: string; thread: string };
     prisma: ReturnType<typeof createDb>["prisma"];
     resolver: SpaceMemoryProviderResolver;
     /** The run's own view of its memory connection, as run assembly builds it. */
@@ -58,6 +58,7 @@ async function withRetentionFixture(
     /** The run's completion: enqueue the retention job with the captured connection. */
     schedule: (captured: CapturedConnection) => Promise<BackgroundJob>;
     execute: (job: BackgroundJob) => Promise<void>;
+    cleanOriginAfterRestart: (originId: string) => Promise<string>;
     bankPosts: () => Array<{ bank: "own" | "team" | "other"; body: string }>;
     /** Every request the recording endpoint received, including operation status checks. */
     requests: () => Array<{ method: string; path: string; body: string }>;
@@ -79,7 +80,11 @@ async function withRetentionFixture(
     setSpaceDefaultScope: (scope: "isolated" | "shared") => Promise<void>;
     setBotMemoryScope: (scope: string | null) => Promise<void>;
   }) => Promise<void>,
-  options: { spaceDefaultScope?: "isolated" | "shared"; botMemoryScope?: string | null } = {},
+  options: {
+    spaceDefaultScope?: "isolated" | "shared";
+    botMemoryScope?: string | null;
+    accountFallback?: boolean;
+  } = {},
 ) {
   const received: Array<{ method: string; path: string; body: string }> = [];
   /**
@@ -112,7 +117,11 @@ async function withRetentionFixture(
           await hold.awaitRelease();
         }
         res.writeHead(200, { "Content-Type": "application/json" });
-        res.end(JSON.stringify(req.url?.includes("/operations/") ? { status: "completed" } : {}));
+        res.end(
+          JSON.stringify(
+            req.url?.includes("/operations/") ? { status: "completed" } : { items: [] },
+          ),
+        );
       })();
     });
   });
@@ -138,7 +147,20 @@ async function withRetentionFixture(
     reply: randomUUID(),
   };
   const secrets = {
-    load: vi.fn(async () => JSON.stringify({ apiKey })),
+    load: vi.fn(async (ciphertext: string) =>
+      JSON.stringify(
+        options.accountFallback
+          ? {
+              provider: "hindsight",
+              settings: { mode: "local", baseUrl },
+              credentials: {
+                apiKey: ciphertext === "fixture-ciphertext" ? apiKey : "synthetic-replacement-key",
+              },
+              defaultMemoryScope: "isolated",
+            }
+          : { apiKey },
+      ),
+    ),
   } as unknown as SecretStore;
   const resolver = new SpaceMemoryProviderResolver(db.prisma, secrets);
   const enqueued: BackgroundJob[] = [];
@@ -294,22 +316,45 @@ async function withRetentionFixture(
     await prisma.secret.create({
       data: {
         id: ids.secret,
-        kind: "memory-provider",
-        spaceId: ids.space,
+        kind: options.accountFallback ? "memory-provider-account" : "memory-provider",
+        spaceId: options.accountFallback ? null : ids.space,
         userId: ids.user,
         ciphertext: "fixture-ciphertext",
       },
     });
-    await prisma.spaceMemoryConfig.create({
-      data: {
-        spaceId: ids.space,
-        userId: ids.user,
-        provider: "hindsight",
-        settings: { mode: "local", baseUrl },
-        secretId: ids.secret,
-        defaultMemoryScope: options.spaceDefaultScope ?? "isolated",
-      },
-    });
+    if (options.accountFallback) {
+      const createdAt = new Date();
+      await prisma.member.create({
+        data: {
+          id: randomUUID(),
+          organizationId: ids.org,
+          userId: ids.user,
+          role: "owner",
+          createdAt,
+        },
+      });
+      await prisma.spaceMember.create({
+        data: {
+          id: randomUUID(),
+          organizationId: ids.org,
+          spaceId: ids.space,
+          userId: ids.user,
+          role: "owner",
+          createdAt,
+        },
+      });
+    } else {
+      await prisma.spaceMemoryConfig.create({
+        data: {
+          spaceId: ids.space,
+          userId: ids.user,
+          provider: "hindsight",
+          settings: { mode: "local", baseUrl },
+          secretId: ids.secret,
+          defaultMemoryScope: options.spaceDefaultScope ?? "isolated",
+        },
+      });
+    }
     await prisma.thread.create({
       data: {
         id: ids.thread,
@@ -373,6 +418,26 @@ async function withRetentionFixture(
       capture,
       schedule,
       execute,
+      cleanOriginAfterRestart: async (originId) => {
+        const restarted = createDb(databaseUrl!, { encryptContent: false });
+        try {
+          const resolver = new SpaceMemoryProviderResolver(restarted.prisma, secrets);
+          return await runAsTenant(tenant, () =>
+            resolver.removeRetiredHistory(
+              {
+                ...tenant,
+                botId: ids.bot,
+                operationId: "account-origin-cleanup",
+                traceId: "account-origin-cleanup",
+                signal: AbortSignal.timeout(10_000),
+              },
+              { kind: "origin", originId },
+            ),
+          );
+        } finally {
+          await restarted.pool.end();
+        }
+      },
       bankPosts,
       requests,
       pendingJob,
@@ -405,6 +470,99 @@ async function withRetentionFixture(
 }
 
 describePostgres("delayed conversation retention authority", () => {
+  it("retains a delayed turn under the exact inherited account credential", () =>
+    withRetentionFixture(
+      async ({ capture, schedule, execute, bankPosts, prisma, ids }) => {
+        resetHindsightBankState();
+        await execute(await schedule(await capture()));
+        expect(bankPosts()).toEqual([
+          { bank: "own", body: expect.stringContaining("I'm moving to Lisbon.") },
+        ]);
+        const origin = await prisma.memoryHistoryWrite.findFirst({
+          where: { spaceId: ids.space, botId: ids.bot, threadId: ids.thread },
+        });
+        expect(origin).toMatchObject({
+          secretId: ids.secret,
+          secretKind: "memory-provider-account",
+          accountSecretOwnerId: ids.user,
+        });
+        const stored = await prisma.secret.findUnique({ where: { id: ids.secret } });
+        expect(stored).toMatchObject({ userId: ids.user, spaceId: null, organizationId: null });
+      },
+      { accountFallback: true },
+    ));
+
+  it("does not redirect a delayed account-origin turn to a replacement credential", () =>
+    withRetentionFixture(
+      async ({ capture, schedule, execute, bankPosts, prisma, ids }) => {
+        resetHindsightBankState();
+        const captured = await capture();
+        const job = await schedule(captured);
+        await prisma.secret.delete({ where: { id: ids.secret } });
+        await prisma.secret.create({
+          data: {
+            id: randomUUID(),
+            kind: "memory-provider-account",
+            userId: ids.user,
+            ciphertext: "fixture-replacement-ciphertext",
+          },
+        });
+        expect((await capture()).connectionIdentity).not.toBe(captured.connectionIdentity);
+        await execute(job);
+        expect(bankPosts()).toEqual([]);
+      },
+      { accountFallback: true },
+    ));
+
+  it.each(["active", "retired", "revoked", "former-owner"] as const)(
+    "uses only its recorded account origin for cleanup after restart (%s)",
+    (state) =>
+      withRetentionFixture(
+        async ({ capture, schedule, execute, cleanOriginAfterRestart, requests, prisma, ids }) => {
+          resetHindsightBankState();
+          await execute(await schedule(await capture()));
+          const { id } = await prisma.memoryHistoryWrite.findFirstOrThrow({
+            where: { spaceId: ids.space, botId: ids.bot, threadId: ids.thread },
+            select: { id: true },
+          });
+          if (state === "retired") {
+            await prisma.secret.update({
+              where: { id: ids.secret },
+              data: { memoryCleanupUntil: new Date(Date.now() + 60_000) },
+            });
+            await prisma.secret.create({
+              data: {
+                id: randomUUID(),
+                kind: "memory-provider-account",
+                userId: ids.user,
+                ciphertext: "new-ciphertext",
+              },
+            });
+          } else if (state === "revoked") {
+            await prisma.secret.delete({ where: { id: ids.secret } });
+          } else if (state === "former-owner") {
+            await prisma.spaceMember.update({
+              where: { spaceId_userId: { spaceId: ids.space, userId: ids.user } },
+              data: { role: "member" },
+            });
+          }
+          await prisma.thread.update({
+            where: { id: ids.thread },
+            data: { historyCompactionGeneration: { increment: 1 } },
+          });
+          if (state === "active" || state === "retired") {
+            expect(await cleanOriginAfterRestart(id)).toBe("removed");
+            expect(requests().filter(({ method }) => method === "DELETE")).toHaveLength(2);
+          } else {
+            const before = requests();
+            expect(await cleanOriginAfterRestart(id)).toBe("blocked");
+            expect(requests()).toEqual(before);
+          }
+        },
+        { accountFallback: true },
+      ),
+  );
+
   it("keeps a turn queued under an isolated scope out of the shared bank after the Space default widens", () =>
     withRetentionFixture(
       async ({ capture, schedule, execute, bankPosts, setSpaceDefaultScope }) => {

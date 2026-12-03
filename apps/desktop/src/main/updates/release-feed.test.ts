@@ -6,14 +6,13 @@ import { describe, expect, it } from "vitest";
 import { parse, stringify } from "yaml";
 
 const script = path.resolve(import.meta.dirname, "../../../scripts/release-feed.mjs");
+// Workflow steps run from the repository root, whichever folder the tests start in.
+const repoRoot = path.resolve(import.meta.dirname, "../../../../..");
 
 it("requires every selected platform and rejects feeds naming absent assets", () => {
   const workflow = parse(
     readFileSync(
-      path.resolve(
-        import.meta.dirname,
-        "../../../../../.github/upstream-workflows/release-desktop.yml",
-      ),
+      path.resolve(import.meta.dirname, "../../../../../.github/workflows/release-desktop.yml"),
       "utf8",
     ),
   );
@@ -59,10 +58,7 @@ it("requires every selected platform and rejects feeds naming absent assets", ()
 it.each([undefined, "false", "true", "invalid"])("selects release platforms for %j", (setting) => {
   const workflow = parse(
     readFileSync(
-      path.resolve(
-        import.meta.dirname,
-        "../../../../../.github/upstream-workflows/release-desktop.yml",
-      ),
+      path.resolve(import.meta.dirname, "../../../../../.github/workflows/release-desktop.yml"),
       "utf8",
     ),
   );
@@ -73,6 +69,7 @@ it.each([undefined, "false", "true", "invalid"])("selects release platforms for 
   try {
     const output = path.join(root, "output");
     const result = spawnSync("bash", ["-c", step.run], {
+      cwd: repoRoot,
       env: { ...process.env, MAC_ONLY: setting ?? "", GITHUB_OUTPUT: output },
     });
     if (setting === "invalid") {

@@ -4,8 +4,7 @@ import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
 
 const workflowsDir = path.resolve(import.meta.dirname, "../../../.github/workflows");
-const upstreamWorkflows = path.resolve(workflowsDir, "../upstream-workflows");
-const workflowText = readFileSync(path.join(upstreamWorkflows, "publish-server-image.yml"), "utf8");
+const workflowText = readFileSync(path.join(workflowsDir, "publish-server-image.yml"), "utf8");
 const publisherDir = path.resolve(workflowsDir, "../actions/publish-image");
 const publisherText = readFileSync(path.join(publisherDir, "action.yml"), "utf8");
 const scannerText = readFileSync(
@@ -42,7 +41,7 @@ const workflow = parse(workflowText) as {
     publish: WorkflowJob;
   };
 };
-const ci = parse(readFileSync(path.join(upstreamWorkflows, "ci.yml"), "utf8")) as {
+const ci = parse(readFileSync(path.join(workflowsDir, "ci.yml"), "utf8")) as {
   concurrency: { group: string; "cancel-in-progress": string };
   jobs: Record<string, WorkflowJob>;
 };

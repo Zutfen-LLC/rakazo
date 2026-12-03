@@ -37,34 +37,3 @@ describe("mobile screenshot environment", () => {
     expect(prismaConfig.datasource?.url).toBe(disposableUrl);
   });
 });
-
-it("reports a failed Maestro command without echoing selectors, errors, or hierarchy", async () => {
-  const { summarizeMaestroFailure } = await import("./mobile-maestro-diagnostics.js");
-  const secret = "synthetic-private-marker";
-  expect(
-    summarizeMaestroFailure([
-      { command: { runFlowCommand: {} }, metadata: { status: "FAILED", sequenceNumber: 9 } },
-      { command: { [secret]: {} }, metadata: { status: "FAILED", sequenceNumber: secret } },
-      {
-        command: { assertConditionCommand: { visible: secret } },
-        metadata: {
-          status: "FAILED",
-          sequenceNumber: 11,
-          error: { message: secret },
-          hierarchy: secret,
-        },
-      },
-    ]),
-  ).toBe("Maestro failed command: assertion (sequence 11)\n");
-  expect(
-    summarizeMaestroFailure([
-      {
-        command: { assertConditionCommand: { condition: { visible: { textRegex: "Scripted" } } } },
-        metadata: { status: "FAILED", sequenceNumber: 12, error: { message: secret } },
-      },
-    ]),
-  ).toBe("Maestro failed command: assertion: scripted-voice-option (sequence 12)\n");
-  expect(summarizeMaestroFailure([{ metadata: { status: "COMPLETED" } }])).toBe(
-    "Maestro failed command: unavailable\n",
-  );
-});

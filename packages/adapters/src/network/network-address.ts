@@ -1,10 +1,29 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import dns from "node:dns";
 import type { LookupFunction } from "node:net";
+import { isCloudMetadataAddress, isLinkLocalAddress, isNonPublicAddress } from "@rakazo/contracts";
 import { recordSecurityEvent } from "@rakazo/db";
 
 export type ResolvedAddress = { address: string; family: number };
 export type ResolveHostname = (hostname: string) => Promise<ResolvedAddress[]>;
+
+export function assertPrivateAddresses(addresses: ResolvedAddress[]): void {
+  if (addresses.length === 0) {
+    throw new Error("Private fetch URL did not resolve to any address");
+  }
+  // The classifiers read IPv4-mapped forms (dotted or hex) themselves, so
+  // ::ffff:a9fe:a9fe stays blocked as metadata.
+  if (
+    addresses.some(
+      ({ address }) =>
+        isCloudMetadataAddress(address) ||
+        isLinkLocalAddress(address) ||
+        !isNonPublicAddress(address),
+    )
+  ) {
+    throw new Error("Private fetch URL resolved to a non-private address");
+  }
+}
 
 type PinnedDns = { hostname: string; addresses: ResolvedAddress[] };
 

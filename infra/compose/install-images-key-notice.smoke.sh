@@ -13,12 +13,21 @@ mkdir -p "$tmp/bin" "$tmp/cwd"
 # Compose stub: `config --environment` echoes the .env the installer validates.
 cat > "$tmp/bin/docker" <<'STUB'
 #!/usr/bin/env bash
-for a in "$@"; do
-  if [[ "$a" == config ]]; then
-    cat >/dev/null
-    grep -E '^[A-Z_]+=' .env
-    exit 0
-  fi
+envfile=.env
+while (($#)); do
+  case "$1" in
+    --env-file) envfile=$2; shift ;;
+    config)
+      if [[ " $* " == *" --format json "* ]]; then
+        echo '{"services":{"postgres":{"environment":{"POSTGRES_USER":"rakazo","POSTGRES_DB":"rakazo"}},"api":{"environment":{"DATABASE_URL":"postgres://rakazo_app@postgres:5432/rakazo"}}}}'
+      else
+        cat >/dev/null
+        grep -E '^[A-Z_]+=' "$envfile"
+      fi
+      exit 0
+      ;;
+  esac
+  shift
 done
 exit 0
 STUB

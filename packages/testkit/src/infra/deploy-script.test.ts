@@ -7,6 +7,8 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 const repoRoot = path.resolve(import.meta.dirname, "../../../..");
 const COMPOSE = "docker compose --env-file .env -f infra/compose/docker-compose.prod.yml";
 const APP_IMAGE = "ghcr.example.test/rakazo/app:local";
+// Lists a service's containers with the label that marks the one-off ones `compose run` starts.
+const PS = `${COMPOSE} ps --all --no-trunc --format {{.ID}} {{.Label "com.docker.compose.oneoff"}}`;
 // Each rolled service gains one new container at a time, which must pass its health check before
 // the old one it replaces stops; the rest of the stack is reconciled afterwards.
 const RESTART_POLICIES =
@@ -16,44 +18,44 @@ const DRAIN_SIGNAL =
 const health = (name: string) =>
   `docker inspect --format {{.State.Status}}{{if .State.Health}} {{.State.Health.Status}}{{end}} ${name}`;
 const startOne = (service: string, scale = 2, name = `${service}-new`) => [
-  `${COMPOSE} ps --all --quiet ${service}`,
+  `${PS} ${service}`,
   `${COMPOSE} up -d --no-deps --no-recreate --no-start --scale ${service}=${scale} ${service}`,
-  `${COMPOSE} ps --all --quiet ${service}`,
+  `${PS} ${service}`,
   `docker start ${name}`,
   health(name),
 ];
 const rolloutSteps = (revision: string) => [
   // The image the running API uses, restored if the deploy fails.
-  `${COMPOSE} ps --all --quiet api`,
+  `${PS} api`,
   `${RESTART_POLICIES} api-old`,
   "docker inspect --format {{.Image}} api-old",
   `${COMPOSE} config --quiet`,
   `${COMPOSE} config`,
   `${COMPOSE} build --build-arg GIT_SHA=${revision}`,
   // No worker or API is still draining from an earlier deploy.
-  `${COMPOSE} ps --all --quiet worker`,
+  `${PS} worker`,
   `${RESTART_POLICIES} worker-old`,
-  `${COMPOSE} ps --all --quiet api`,
+  `${PS} api`,
   `${RESTART_POLICIES} api-old`,
   // Only this container gets the database owner login; the old API keeps serving meanwhile.
   `${COMPOSE} config --services`,
   `${COMPOSE} run --rm -T -e RAKAZO_DEPLOYED_MIGRATIONS= migrate`,
   // The old API stops taking requests and lets its chat turns end instead of being stopped.
-  `${COMPOSE} ps --all --quiet api`,
+  `${PS} api`,
   `${RESTART_POLICIES} api-old`,
-  `${COMPOSE} ps --all --quiet api`,
+  `${PS} api`,
   ...startOne("api"),
   `${DRAIN_SIGNAL} api-old`,
   "docker update --restart no api-old",
   "docker kill --signal SIGUSR2 api-old",
-  `${COMPOSE} ps --all --quiet web`,
+  `${PS} web`,
   ...startOne("web"),
   "docker stop --time 30 web-old",
   "docker rm web-old",
   // The old worker is told to finish its jobs instead of being stopped.
-  `${COMPOSE} ps --all --quiet worker`,
+  `${PS} worker`,
   `${RESTART_POLICIES} worker-old`,
-  `${COMPOSE} ps --all --quiet worker`,
+  `${PS} worker`,
   `${RESTART_POLICIES} worker-old`,
   ...startOne("worker"),
   "docker update --restart no worker-old",
@@ -62,11 +64,11 @@ const rolloutSteps = (revision: string) => [
 ];
 // After a healthy deploy, the deploy waits for the old worker and API to finish and removes them.
 const finishDraining = [
-  `${COMPOSE} ps --all --quiet worker`,
+  `${PS} worker`,
   `${RESTART_POLICIES} worker-old worker-new`,
   "docker stop worker-old",
   "docker rm worker-old",
-  `${COMPOSE} ps --all --quiet api`,
+  `${PS} api`,
   `${RESTART_POLICIES} api-old api-new`,
   "docker wait api-old",
   "docker stop --time 30 api-old",
@@ -111,7 +113,7 @@ function rollout(commands: string[]) {
     .map((line) => line.split(" @ ")[0] ?? line)
     .filter(
       (line) =>
-        / (config|build|up|ps) /.test(`${line} `) ||
+        (!line.includes(" config --format json") && / (config|build|up|ps) /.test(`${line} `)) ||
         line.includes(" run --rm -T -e RAKAZO_DEPLOYED_MIGRATIONS=") ||
         /^docker (inspect|stop|rm|update|kill|wait|start) /.test(line),
     );
@@ -127,7 +129,10 @@ function fixture() {
   git(upstream, "init", "-q", "-b", "main");
   const first = commit(upstream, "first");
   git(root, "clone", "-q", upstream, checkout);
-  write(path.join(checkout, ".env"), "RAKAZO_HOST=app.example.test\n");
+  write(
+    path.join(checkout, ".env"),
+    "RAKAZO_HOST=app.example.test\nPOSTGRES_APP_PASSWORD=inert-fixture\n",
+  );
   const log = path.join(root, "commands.log");
   // Record every privileged or network command instead of running it.
   write(path.join(bin, "sudo"), '#!/bin/bash\nexec "$@"\n', 0o755);
@@ -143,7 +148,51 @@ revision="$(<revision.txt)"
 echo "docker $* @ $revision" >> "$COMMAND_LOG"
 if [[ "$*" == *" build "* && "$revision" == "\${FAIL_BUILD:-}" ]]; then exit 1; fi
 if [[ "$1" == info ]]; then echo /var/lib/docker; fi
-if [[ "$*" == *" config" ]]; then printf "services:\\n  api:\\n    image: ${APP_IMAGE}\\n"; fi
+# The deployment's activation record: the deploy gate probes the running database before any
+# rollout step. "t" means the owner-written runtime cutover record exists.
+if [[ "$*" == *" exec -T postgres psql "* ]]; then
+  [[ -n "\${PROBE_FAILS:-}" ]] && exit 1
+  case "\${PROBE_ACTIVATED:-f}" in t|f) printf '%s\\n' "\${PROBE_ACTIVATED:-f}" ;; *) printf '%s\\n' "\${PROBE_ACTIVATED}" ;; esac
+  exit 0
+fi
+model_env=.env
+if [[ "$2" == --env-file ]]; then model_env="$3"; fi
+app_tag="$(sed -n 's/^RAKAZO_IMAGE_TAG=//p' "$model_env" | tail -n 1)"
+if [[ "$*" == *" config --format json"* ]]; then
+  [[ -z "\${CONFIG_FAILS:-}" ]] || exit 1
+  node - "$model_env" <<'RUNTIME_CONFIG'
+const fs = require("node:fs");
+const env = fs.readFileSync(process.argv[2], "utf8");
+const value = (name) => env.split("\\n").filter(line => line.replace(/^export /, "").startsWith(name + "=")).pop()?.split("=").slice(1).join("=").replace(/^["']|["']$/g, "");
+const owner = process.env.CONFIG_OWNER || value("POSTGRES_USER") || "rakazo";
+const dsn = process.env.CONFIG_DSN || "postgres://rakazo_app:inert@postgres:5432/rakazo";
+const migration = process.env.CONFIG_MIGRATION_DSN || "postgres://" + owner + ":inert@postgres:5432/rakazo";
+const role = process.env.CONFIG_RUNTIME_ROLE || value("POSTGRES_APP_USER") || "rakazo_app";
+const canonical = ${JSON.stringify(
+      readFileSync(path.join(repoRoot, "infra/compose/docker-compose.prod.yml"), "utf8")
+        .match(/ {8}if \[ "\$\$RAKAZO_COMPOSE_RUNTIME_ROLE".*(?:\n.*){6}\n/)?.[0]
+        .split("\n")
+        .map((line) => line.slice(8))
+        .join("\n"),
+    )};
+const image = "ghcr.example.test/rakazo/app:" + (value("RAKAZO_IMAGE_TAG") || "local");
+const services = {
+  postgres: { image: "postgres:18@sha256:edb0c08dc33befd0262ab3b5cf1c4f3f8cfd8b09e88c05b45adee29d6761ddb6", environment: { POSTGRES_USER: owner, POSTGRES_DB: "rakazo" }, networks: { data: {} } },
+  api: { image, environment: { DATABASE_URL: dsn }, networks: { data: {} } },
+  migrate: { image, working_dir: "/app/apps/api", command: ["sh", "-ec", process.env.CONFIG_CANONICAL ? canonical : "exec pnpm db:deploy"], environment: { DATABASE_URL: dsn, DATABASE_MIGRATION_URL: migration, RAKAZO_COMPOSE_RUNTIME_ROLE: role }, networks: { data: {} } },
+};
+if (process.env.CONFIG_EXTRA) services.worker = { environment: { DATABASE_MIGRATION_URL: "postgres://rakazo_runtime:inert@postgres:5432/rakazo" }, networks: { data: {} } };
+console.log(JSON.stringify({ services }));
+RUNTIME_CONFIG
+  exit 0
+fi
+if [[ "$*" == *" config" ]]; then printf 'services:\\n  api:\\n    image: ghcr.example.test/rakazo/app:%s\\n' "\${app_tag:-local}"; fi
+if [[ " $* " == *" image inspect --format {{json .Config}} "* ]]; then
+  if [[ -n "\${IMAGE_UNKNOWN:-}" && "$*" == *"runtime-proof-"* ]]; then echo '{}'; exit 0; fi
+  if [[ -n "\${RECOVERY_UNKNOWN:-}" && "$*" == *"sha256:previous" ]]; then echo '{}'; exit 0; fi
+  printf '%s\\n' '{"Labels":{"org.rakazo.compose-runtime":"1"},"Entrypoint":["docker-entrypoint.sh"]}'
+  exit 0
+fi
 if [[ "$1" == inspect && "$*" == *"{{.Image}}"* ]]; then
   [[ -n "\${PREVIOUS_IMAGE-sha256:previous}" ]] || exit 1
   echo "\${PREVIOUS_IMAGE-sha256:previous}"
@@ -163,13 +212,14 @@ elif [[ "$*" == *" config --services" ]]; then
   echo web
   [[ "$revision" == "\${NO_MIGRATE_REVISION:-}" ]] || echo migrate
 fi
-if [[ "$*" == *" run --rm -T -e RAKAZO_DEPLOYED_MIGRATIONS="* && ( -n "\${FAIL_MIGRATE:-}" || "$revision" == "\${NO_MIGRATE_REVISION:-}" ) ]]; then exit 1; fi
+if [[ "$*" == *" run "*"--rm -T -e RAKAZO_DEPLOYED_MIGRATIONS="* && ( -n "\${FAIL_MIGRATE:-}" || "$revision" == "\${NO_MIGRATE_REVISION:-}" ) ]]; then exit 1; fi
 if [[ "$1" == pull && -n "\${FAIL_PULL:-}" ]]; then exit 1; fi
 if [[ "$*" == *" images -q" ]]; then echo sha256:running; fi
 if [[ "$1" == tag && -n "\${FAIL_TAG:-}" ]]; then exit 1; fi
 # Containers as "<name> <restart policy> <state>", named after their service. Each rolled service
 # starts with one (two API and worker containers with TWO_OLD), --scale adds new ones, and
-# EXTRA_WORKER and EXTRA_API add one an earlier deploy drained.
+# EXTRA_WORKER and EXTRA_API add one an earlier deploy drained. ONEOFF_API adds a running
+# \`compose run api\` container, which Compose marks as one-off and leaves out of --scale.
 containers="$COMMAND_LOG.containers"
 if [[ ! -e "$containers" ]]; then
   : >"$containers"
@@ -178,17 +228,18 @@ if [[ ! -e "$containers" ]]; then
   [[ -z "\${TWO_OLD:-}" ]] || printf '%s unless-stopped running\n' api-old2 worker-old2 >>"$containers"
   [[ -z "\${EXTRA_WORKER:-}" ]] || echo "worker-older no \${EXTRA_WORKER}" >>"$containers"
   [[ -z "\${EXTRA_API:-}" ]] || echo "api-older no \${EXTRA_API}" >>"$containers"
+  [[ -z "\${ONEOFF_API:-}" ]] || echo "api-run-1234 no running oneoff" >>"$containers"
 fi
 service="\${*: -1}"
-if [[ "$*" == *" ps --all --quiet "* ]]; then
-  awk -v prefix="$service-" 'index($1, prefix) == 1 { print $1 }' "$containers"
+if [[ "$*" == *" ps --all --no-trunc "* ]]; then
+  awk -v prefix="$service-" 'index($1, prefix) == 1 { print $1, ($4 == "oneoff" ? "True" : "False") }' "$containers"
 fi
 if [[ "$*" == *" --scale "* ]]; then
   target="$*"
   target="\${target#*--scale $service=}"
   target="\${target%% *}"
   name="$service-new"
-  for (( count = $(grep -c "^$service-" "$containers"); count < target; count++ )); do
+  for (( count = $(grep -v " oneoff$" "$containers" | grep -c "^$service-"); count < target; count++ )); do
     while grep -q "^$name " "$containers"; do name="\${name}x"; done
     echo "$name unless-stopped running" >>"$containers"
   done
@@ -236,7 +287,7 @@ echo "/dev/fake 104857600 0 \${FREE_KB:-52428800} 0% /"
   );
   write(path.join(bin, "flock"), `#!/bin/bash\n[[ -z "\${LOCK_HELD:-}" ]]\n`, 0o755);
   const env = {
-    PATH: [bin, "/usr/bin", "/bin"].join(path.delimiter),
+    PATH: [bin, path.dirname(process.execPath), "/usr/bin", "/bin"].join(path.delimiter),
     HOME: root,
     COMMAND_LOG: log,
     RAKAZO_DEPLOY_DIR: checkout,
@@ -246,8 +297,8 @@ echo "/dev/fake 104857600 0 \${FREE_KB:-52428800} 0% /"
     upstream,
     checkout,
     first,
-    run(overrides: Record<string, string> = {}) {
-      const result = spawnSync("/bin/bash", [path.join(repoRoot, "infra/compose/deploy-main.sh")], {
+    run(overrides: Record<string, string> = {}, entryPoint = "deploy-main.sh") {
+      const result = spawnSync("/bin/bash", [path.join(repoRoot, "infra/compose", entryPoint)], {
         cwd: root,
         env: { ...env, ...overrides },
         encoding: "utf8",
@@ -269,6 +320,65 @@ echo "/dev/fake 104857600 0 \${FREE_KB:-52428800} 0% /"
 }
 
 describe("production deploy script", () => {
+  it("refuses unresolved Compose before publishing environment or starting a container", () => {
+    const deploy = fixture();
+    const env = path.join(deploy.checkout, ".env");
+    write(env, "RAKAZO_HOST=app.example.test\n");
+    const before = deploy.head();
+    commit(deploy.upstream, "unresolved");
+    expect(deploy.run({ CONFIG_FAILS: "1" }).status).not.toBe(0);
+    expect(deploy.head()).toBe(before);
+    expect(readFileSync(env, "utf8")).toBe("RAKAZO_HOST=app.example.test\n");
+    expect(deploy.commands().some((line) => / (run|up|build|tag|start) /.test(line))).toBe(false);
+  });
+
+  it("does not pin an unproven selected image or execute a target container to inspect it", () => {
+    const deploy = fixture();
+    const env = path.join(deploy.checkout, ".env");
+    const before = readFileSync(env, "utf8");
+    commit(deploy.upstream, "unknown-image");
+    const result = deploy.run({
+      CONFIG_CANONICAL: "1",
+      CONFIG_RUNTIME_ROLE: "rakazo_runtime",
+      IMAGE_UNKNOWN: "1",
+    });
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain("compatible Compose runtime label");
+    expect(readFileSync(env, "utf8")).toBe(before);
+    expect(
+      deploy
+        .commands()
+        .some((line) => line.includes(" image inspect ") && line.includes("runtime-proof-")),
+    ).toBe(true);
+    expect(deploy.commands().some((line) => / (run|up|tag|start) /.test(line))).toBe(false);
+  });
+
+  it.each([false, true])(
+    "gates the production recovery image independently (unproven=%s)",
+    (unproven) => {
+      const deploy = fixture();
+      commit(deploy.upstream, "failed-protected-target");
+      const result = deploy.run({
+        CONFIG_CANONICAL: "1",
+        CONFIG_RUNTIME_ROLE: "rakazo_runtime",
+        FAIL_MIGRATE: "1",
+        ...(unproven ? { RECOVERY_UNKNOWN: "1" } : {}),
+      });
+      expect(result.status).not.toBe(0);
+      const commands = deploy.commands();
+      expect(
+        commands.some((line) => line.includes(" run --pull never --rm -T -e ")),
+        `${result.stderr}\n${commands.join("\n")}`,
+      ).toBe(true);
+      const inspected = commands.findIndex(
+        (line) => line.includes("image inspect") && line.includes("sha256:previous"),
+      );
+      expect(inspected).toBeGreaterThan(-1);
+      const restored = commands.findIndex((line) => line.startsWith("docker tag sha256:previous"));
+      if (unproven) expect(restored).toBe(-1);
+      else expect(restored).toBeGreaterThan(inspected);
+    },
+  );
   it("fails instead of reporting success while another deploy holds the lock", () => {
     const deploy = fixture();
     const next = commit(deploy.upstream, "next");
@@ -284,9 +394,180 @@ describe("production deploy script", () => {
     write(path.join(deploy.checkout, ".last-deployed-revision"), `${deploy.first}\n`);
     const result = deploy.run();
     expect(result.status).toBe(0);
-    expect(deploy.commands().filter((line) => !/^(df|docker info) /.test(line))).toEqual([
+    // The runtime gate consults the deployment database before the no-op, so the psql probe
+    // is the only docker command; health is the only network command.
+    const commands = deploy.commands().filter((line) => !/^(df|docker info) /.test(line));
+    expect(commands.some((line) => line.includes(" exec -T postgres psql "))).toBe(true);
+    expect(commands.filter((line) => line.startsWith("curl "))).toEqual([
       "curl https://app.example.test/health",
     ]);
+  });
+
+  it("reads quoted and commented .env settings as Compose does", () => {
+    const deploy = fixture();
+    write(
+      path.join(deploy.checkout, ".env"),
+      "RAKAZO_HOST=\"app.example.test\"\r\nRAKAZO_API_REPLICAS='1' # one\nRAKAZO_WORKER_REPLICAS=1 # one\n",
+    );
+    write(path.join(deploy.checkout, ".last-deployed-revision"), `${deploy.first}\n`);
+
+    const result = deploy.run();
+
+    expect(result.status, result.stderr).toBe(0);
+    expect(deploy.commands()).toContain("curl https://app.example.test/health");
+  });
+
+  it("refuses a designated runtime when a deploy revision lacks the migration gate", () => {
+    const deploy = fixture();
+    write(
+      path.join(deploy.checkout, ".env"),
+      "RAKAZO_HOST=app.example.test\nPOSTGRES_APP_USER=rakazo_runtime\n",
+    );
+    const result = deploy.run();
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain("does not support the designated database runtime");
+    expect(deploy.commands().some((line) => / (run|up|build|tag|start) /.test(line))).toBe(false);
+  });
+
+  // An override-based cutover never sets POSTGRES_APP_USER: the gate must also consult the
+  // database's owner-written activation record before any rollout step.
+  it("refuses when the database activation record designates a runtime and .env does not", () => {
+    const deploy = fixture();
+    const result = deploy.run({ PROBE_ACTIVATED: "t" });
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain("does not support the designated database runtime");
+    expect(deploy.commands().some((line) => / (run|up|build|tag|start) /.test(line))).toBe(false);
+    expect(deploy.commands().some((line) => line.includes(" exec -T postgres psql "))).toBe(true);
+  });
+
+  it("deploys when the database reports no activation record and no runtime is declared", () => {
+    const deploy = fixture();
+    const result = deploy.run({ PROBE_ACTIVATED: "f" });
+    expect(result.status).toBe(0);
+    expect(deploy.commands().some((line) => line.includes(" exec -T postgres psql "))).toBe(true);
+    expect(rollout(deploy.commands()).length).toBeGreaterThan(0);
+  });
+
+  // A probe failure is not a legacy answer: the gate then reads the effective DSN login and
+  // runtime role from the merged Compose configuration and fails closed unless legacy.
+  it("refuses when the database probe fails and the merged configuration names the designated runtime", () => {
+    const deploy = fixture();
+    const result = deploy.run({
+      PROBE_FAILS: "1",
+      CONFIG_DSN: "postgres://rakazo_runtime:fixture@postgres:5432/rakazo",
+    });
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain("does not support the designated database runtime");
+    expect(rollout(deploy.commands()).some((line) => / (run|up|build) /.test(line))).toBe(false);
+    expect(deploy.commands().some((line) => line.includes(" exec -T postgres psql "))).toBe(false);
+    expect(deploy.commands().some((line) => line.includes(" config"))).toBe(true);
+  });
+
+  it("deploys when the database probe fails but the merged configuration stays legacy", () => {
+    const deploy = fixture();
+    const result = deploy.run({ PROBE_FAILS: "1" });
+    expect(result.status).toBe(0);
+    expect(rollout(deploy.commands()).length).toBeGreaterThan(0);
+    expect(deploy.commands().some((line) => line.includes(" config"))).toBe(true);
+  });
+
+  it("deploys when the database probe fails and the migration DSN names a custom quoted .env owner", () => {
+    const deploy = fixture();
+    write(
+      path.join(deploy.checkout, ".env"),
+      'RAKAZO_HOST=app.example.test\nexport POSTGRES_USER="custom_owner"\n',
+    );
+    const result = deploy.run({
+      PROBE_FAILS: "1",
+      CONFIG_OWNER: "custom_owner",
+      CONFIG_MIGRATION_DSN: "postgres://custom_owner:fixture@postgres:5432/rakazo",
+    });
+    expect(result.status).toBe(0);
+    expect(rollout(deploy.commands()).length).toBeGreaterThan(0);
+  });
+
+  it("refuses when the runtime DSN names the owner and the probe fails, whatever POSTGRES_USER says", () => {
+    const deploy = fixture();
+    write(
+      path.join(deploy.checkout, ".env"),
+      "RAKAZO_HOST=app.example.test\nPOSTGRES_USER=custom_owner\n",
+    );
+    const result = deploy.run({
+      PROBE_FAILS: "1",
+      CONFIG_DSN: "postgres://custom_owner:fixture@postgres:5432/rakazo",
+    });
+    // The runtime DSN never legitimately names the owner, so the owner exclusion cannot be
+    // laundered by matching POSTGRES_USER: an unanswerable database fails closed.
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain("does not support the designated database runtime");
+  });
+
+  it("connects the activation probe as the Compose default owner when POSTGRES_USER is empty", () => {
+    const deploy = fixture();
+    write(path.join(deploy.checkout, ".env"), "RAKAZO_HOST=app.example.test\nPOSTGRES_USER=\n");
+    const result = deploy.run({ PROBE_ACTIVATED: "t" });
+    // The fixture's revisions are pre-runtime-aware, so an activated record refuses — but the
+    // point under test is which login the probe attempted: Compose interpolates
+    // ${POSTGRES_USER:-rakazo} even when the assignment is present but empty, and the probe
+    // must not fall back to the postgres image default.
+    expect(result.stderr).toContain("does not support the designated database runtime");
+    expect(deploy.commands().some((c) => c.includes("-U rakazo"))).toBe(true);
+    expect(deploy.commands().some((c) => c.includes("-U postgres"))).toBe(false);
+  });
+
+  it("refuses when POSTGRES_USER names the runtime login itself and the probe fails", () => {
+    const deploy = fixture();
+    write(
+      path.join(deploy.checkout, ".env"),
+      "RAKAZO_HOST=app.example.test\nPOSTGRES_USER=rakazo_runtime\n",
+    );
+    const result = deploy.run({
+      PROBE_FAILS: "1",
+      CONFIG_DSN: "postgres://rakazo_runtime:fixture@postgres:5432/rakazo",
+      CONFIG_MIGRATION_DSN: "postgres://rakazo_runtime:fixture@postgres:5432/rakazo",
+    });
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain("does not support the designated database runtime");
+  });
+
+  it("refuses when an earlier service's legacy migration DSN would mask a designated later one", () => {
+    const deploy = fixture();
+    const result = deploy.run({
+      PROBE_FAILS: "1",
+      CONFIG_EXTRA:
+        "  api:\n    environment:\n      DATABASE_MIGRATION_URL: postgres://rakazo_app:fixture@postgres:5432/rakazo\n  worker:\n    environment:\n      DATABASE_MIGRATION_URL: postgres://rakazo_runtime:fixture@postgres:5432/rakazo",
+    });
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain("does not support the designated database runtime");
+  });
+
+  it("refuses when the database probe fails and only the migration DSN names the designated runtime", () => {
+    const deploy = fixture();
+    const result = deploy.run({
+      PROBE_FAILS: "1",
+      CONFIG_MIGRATION_DSN: "postgres://rakazo_runtime:fixture@postgres:5432/rakazo",
+    });
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain("does not support the designated database runtime");
+    expect(rollout(deploy.commands()).some((line) => / (run|up|build) /.test(line))).toBe(false);
+  });
+
+  it("deploys when the database probe fails and only the migration DSN names the owner", () => {
+    const deploy = fixture();
+    const result = deploy.run({
+      PROBE_FAILS: "1",
+      CONFIG_MIGRATION_DSN: "postgres://rakazo:fixture@postgres:5432/rakazo",
+    });
+    expect(result.status).toBe(0);
+    expect(rollout(deploy.commands()).length).toBeGreaterThan(0);
+    expect(deploy.commands().some((line) => line.includes(" config"))).toBe(true);
+  });
+
+  it("refuses when the database probe fails and the merged configuration declares a runtime role", () => {
+    const deploy = fixture();
+    const result = deploy.run({ PROBE_FAILS: "1", CONFIG_RUNTIME_ROLE: "rakazo_runtime" });
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain("does not support the designated database runtime");
   });
 
   it("deploys when the checkout matches but that revision was never recorded", () => {
@@ -331,6 +612,18 @@ describe("production deploy script", () => {
       "docker builder prune --force --keep-storage 3GB",
       ...finishDraining,
     ]);
+  });
+
+  it("leaves a one-off compose run of the API alone", () => {
+    const deploy = fixture();
+    const next = commit(deploy.upstream, "next");
+    const result = deploy.run({ ONEOFF_API: "1" });
+    expect(result.status, result.stderr).toBe(0);
+    expect(deploy.deployed()).toBe(next);
+    // Its restart policy of "no" must not make it look like a draining API, a replica to retire
+    // or one counted towards --scale.
+    expect(rollout(deploy.commands())).toEqual([...rolloutSteps(next), ...finishDraining]);
+    expect(deploy.commands().filter((line) => line.includes("api-run-"))).toEqual([]);
   });
 
   it("runs migrations when Compose is still listing services after migrate", () => {
@@ -403,7 +696,7 @@ describe("production deploy script", () => {
     expect(commands.slice(-7)).toEqual([
       "docker stop worker-old",
       "docker rm worker-old",
-      `${COMPOSE} ps --all --quiet api`,
+      `${PS} api`,
       `${RESTART_POLICIES} api-old api-new`,
       "docker wait api-old",
       "docker stop --time 30 api-old",
@@ -630,7 +923,7 @@ describe("production deploy script", () => {
       `${RESTART_POLICIES} worker-old worker-older`,
       "docker stop worker-older",
       "docker rm worker-older",
-      `${COMPOSE} ps --all --quiet api`,
+      `${PS} api`,
       `${RESTART_POLICIES} api-old`,
       `${COMPOSE} config --services`,
     ]);
@@ -679,7 +972,7 @@ describe("production deploy script", () => {
     ]);
     // The image to roll back to is the serving API's, not the draining one's.
     expect(commands.slice(0, 3)).toEqual([
-      `${COMPOSE} ps --all --quiet api`,
+      `${PS} api`,
       `${RESTART_POLICIES} api-old api-older`,
       "docker inspect --format {{.Image}} api-old",
     ]);
@@ -690,7 +983,7 @@ describe("production deploy script", () => {
     commit(deploy.upstream, "next");
     expect(deploy.run({ STOPPED_API: "1" }).status).toBe(0);
     expect(rollout(deploy.commands()).slice(0, 3)).toEqual([
-      `${COMPOSE} ps --all --quiet api`,
+      `${PS} api`,
       `${RESTART_POLICIES} api-stopped api-old`,
       "docker inspect --format {{.Image}} api-old",
     ]);
@@ -848,16 +1141,67 @@ describe("production deploy launcher", () => {
   let checkout: string;
   let tested: string;
   let later: string;
+  let bin: string;
+
+  it.each([false, true])(
+    "does not execute an unproven target driver (resolved model=%s)",
+    (resolved) => {
+      const deploy = fixture();
+      mkdirSync(path.join(deploy.checkout, "infra/compose"), { recursive: true });
+      write(path.join(deploy.upstream, "infra/compose/docker-compose.prod.yml"), "services: {}\n");
+      write(
+        path.join(deploy.upstream, "infra/compose/deploy-main.sh"),
+        "echo TARGET_DRIVER_EXECUTED\n",
+      );
+      git(deploy.upstream, "add", "infra/compose");
+      commit(deploy.upstream, "unattested target");
+      const before = deploy.head();
+      const result = deploy.run(
+        {
+          CONFIG_CANONICAL: "1",
+          CONFIG_RUNTIME_ROLE: "rakazo_runtime",
+          ...(resolved ? {} : { CONFIG_FAILS: "1" }),
+        },
+        "deploy-launcher.sh",
+      );
+      expect(result.status).not.toBe(0);
+      expect(result.stderr).toContain(
+        resolved ? "not attested" : "does not support the designated database runtime",
+      );
+      expect(result.stdout).not.toContain("TARGET_DRIVER_EXECUTED");
+      expect(deploy.head()).toBe(before);
+      expect(deploy.commands().some((line) => / (run|up|build|tag|start) /.test(line))).toBe(false);
+    },
+  );
 
   beforeAll(() => {
     root = mkdtempSync(path.join(os.tmpdir(), "rakazo-launcher-"));
     const upstream = path.join(root, "upstream");
     checkout = path.join(root, "checkout with spaces");
     const script = path.join("infra", "compose", "deploy-main.sh");
+    const compose = path.join("infra", "compose", "docker-compose.prod.yml");
+    bin = path.join(root, "bin");
     mkdirSync(upstream);
+    mkdirSync(bin);
+    write(path.join(bin, "sudo"), '#!/bin/bash\nexec "$@"\n', 0o755);
+    write(
+      path.join(bin, "docker"),
+      `#!/bin/bash
+if [[ "$*" == *" config --format json"* ]]; then
+  cat <<'JSON'
+{"services":{"postgres":{"environment":{"POSTGRES_USER":"rakazo","POSTGRES_DB":"rakazo"}},"api":{"environment":{"DATABASE_URL":"postgres://rakazo_app:fixture@postgres:5432/rakazo"}},"migrate":{"environment":{"DATABASE_MIGRATION_URL":"postgres://rakazo:fixture@postgres:5432/rakazo"}}}}
+JSON
+  exit 0
+fi
+if [[ "$*" == *" exec -T postgres psql "* ]]; then echo f; exit 0; fi
+exit 0
+`,
+      0o755,
+    );
     git(upstream, "init", "-q", "-b", "main");
+    write(path.join(upstream, compose), "services: {}\n");
     write(path.join(upstream, script), 'echo "stale $*"\n');
-    git(upstream, "add", script);
+    git(upstream, "add", script, compose);
     commit(upstream, "first");
     git(root, "clone", "-q", upstream, checkout);
     write(path.join(upstream, script), 'echo "deploy $RAKAZO_DEPLOY_REVISION $0 $*"\n');
@@ -872,7 +1216,7 @@ describe("production deploy launcher", () => {
     return spawnSync("/bin/bash", [launcher, ...args], {
       cwd: root,
       env: {
-        PATH: process.env.PATH,
+        PATH: [bin, path.dirname(process.execPath), process.env.PATH].join(path.delimiter),
         HOME: root,
         RAKAZO_DEPLOY_DIR: checkout,
         ...(command === undefined ? {} : { SSH_ORIGINAL_COMMAND: command }),
@@ -925,5 +1269,126 @@ describe("production deploy launcher", () => {
     });
     expect(result.status).toBe(1);
     expect(result.stderr).toContain("absolute path");
+  });
+
+  // The launcher is the only gate that runs before the target revision's own deploy script, so
+  // a rollback onto a pre-runtime-aware revision must be refused here even when .env never set
+  // POSTGRES_APP_USER: the gate consults the running database's activation record.
+  it("refuses a revision when the database activation record designates a runtime and .env does not", () => {
+    const bin = path.join(root, "launcher-bin");
+    mkdirSync(bin);
+    write(path.join(bin, "sudo"), '#!/bin/bash\nexec "$@"\n', 0o755);
+    write(
+      path.join(bin, "docker"),
+      '#!/bin/bash\necho "docker $*" >> "$COMMAND_LOG"\n' +
+        'if [[ "$*" == *" config --format json"* ]]; then echo \'{"services":{"postgres":{"environment":{"POSTGRES_USER":"rakazo","POSTGRES_DB":"rakazo"}},"api":{"environment":{"DATABASE_URL":"postgres://rakazo_app:fixture@postgres:5432/rakazo"}},"migrate":{"environment":{"DATABASE_MIGRATION_URL":"postgres://rakazo:fixture@postgres:5432/rakazo"}}}}\'; exit 0; fi\n' +
+        'if [[ "$*" == *" exec -T postgres psql "* ]]; then echo t; exit 0; fi\nexit 0\n',
+      0o755,
+    );
+    const log = path.join(root, "launcher-guard.log");
+    write(
+      path.join(checkout, ".env"),
+      "RAKAZO_HOST=app.example.test\nPOSTGRES_APP_PASSWORD=inert-fixture\n",
+    );
+    try {
+      const result = spawnSync("/bin/bash", [launcher], {
+        cwd: root,
+        env: {
+          PATH: [bin, path.dirname(process.execPath), "/usr/bin", "/bin"].join(path.delimiter),
+          HOME: root,
+          COMMAND_LOG: log,
+          RAKAZO_DEPLOY_DIR: checkout,
+        },
+        encoding: "utf8",
+        timeout: 20_000,
+      });
+      expect(result.status).toBe(1);
+      expect(result.stderr).toContain("does not support the designated database runtime");
+      expect(readFileSync(log, "utf8")).toContain(" exec -T postgres psql ");
+    } finally {
+      rmSync(path.join(checkout, ".env"));
+      rmSync(bin, { recursive: true, force: true });
+      rmSync(log, { force: true });
+    }
+  });
+
+  // A probe failure is not a legacy answer: when the database cannot be asked, the launcher
+  // reads the effective DSN login from the merged Compose configuration and fails closed.
+  it("refuses a revision when the database probe fails and only the migration DSN names the designated runtime", () => {
+    const bin = path.join(root, "launcher-bin");
+    mkdirSync(bin);
+    write(path.join(bin, "sudo"), '#!/bin/bash\nexec "$@"\n', 0o755);
+    write(
+      path.join(bin, "docker"),
+      '#!/bin/bash\necho "docker $*" >> "$COMMAND_LOG"\n' +
+        'if [[ "$*" == *" exec -T postgres psql "* ]]; then exit 1; fi\n' +
+        'if [[ "$*" == *" config" ]]; then printf "services:\\n  migrate:\\n    environment:\\n      DATABASE_MIGRATION_URL: postgres://rakazo_runtime:fixture@postgres:5432/rakazo\\n"; fi\n' +
+        "exit 0\n",
+      0o755,
+    );
+    const log = path.join(root, "launcher-guard.log");
+    write(
+      path.join(checkout, ".env"),
+      "RAKAZO_HOST=app.example.test\nPOSTGRES_APP_PASSWORD=inert-fixture\n",
+    );
+    try {
+      const result = spawnSync("/bin/bash", [launcher], {
+        cwd: root,
+        env: {
+          PATH: [bin, path.dirname(process.execPath), "/usr/bin", "/bin"].join(path.delimiter),
+          HOME: root,
+          COMMAND_LOG: log,
+          RAKAZO_DEPLOY_DIR: checkout,
+        },
+        encoding: "utf8",
+        timeout: 20_000,
+      });
+      expect(result.status).toBe(1);
+      expect(result.stderr).toContain("does not support the designated database runtime");
+    } finally {
+      rmSync(path.join(checkout, ".env"));
+      rmSync(bin, { recursive: true, force: true });
+      rmSync(log, { force: true });
+    }
+  });
+
+  it("refuses a revision when the database probe fails and the merged configuration names the designated runtime", () => {
+    const bin = path.join(root, "launcher-bin");
+    mkdirSync(bin);
+    write(path.join(bin, "sudo"), '#!/bin/bash\nexec "$@"\n', 0o755);
+    write(
+      path.join(bin, "docker"),
+      '#!/bin/bash\necho "docker $*" >> "$COMMAND_LOG"\n' +
+        'if [[ "$*" == *" exec -T postgres psql "* ]]; then exit 1; fi\n' +
+        'if [[ "$*" == *" config --format json"* ]]; then echo \'{"services":{"postgres":{"environment":{"POSTGRES_USER":"rakazo","POSTGRES_DB":"rakazo"}},"api":{"environment":{"DATABASE_URL":"postgres://rakazo_app@postgres:5432/rakazo?user=rakazo_runtime"}}}}\'; fi\n' +
+        "exit 0\n",
+      0o755,
+    );
+    const log = path.join(root, "launcher-guard.log");
+    write(
+      path.join(checkout, ".env"),
+      "RAKAZO_HOST=app.example.test\nPOSTGRES_APP_PASSWORD=inert-fixture\n",
+    );
+    try {
+      const result = spawnSync("/bin/bash", [launcher], {
+        cwd: root,
+        env: {
+          PATH: [bin, path.dirname(process.execPath), "/usr/bin", "/bin"].join(path.delimiter),
+          HOME: root,
+          COMMAND_LOG: log,
+          RAKAZO_DEPLOY_DIR: checkout,
+        },
+        encoding: "utf8",
+        timeout: 20_000,
+      });
+      expect(result.status).toBe(1);
+      expect(result.stderr).toContain("does not support the designated database runtime");
+      expect(readFileSync(log, "utf8")).not.toContain(" exec -T postgres psql ");
+      expect(readFileSync(log, "utf8")).toContain(" config");
+    } finally {
+      rmSync(path.join(checkout, ".env"));
+      rmSync(bin, { recursive: true, force: true });
+      rmSync(log, { force: true });
+    }
   });
 });

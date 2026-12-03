@@ -2,6 +2,24 @@
 # `node infra/compose/build-standalone.mjs`. Do not edit.
 # Starts with no .env: the first start generates the secrets (docs/self-host.md#from-a-docker-panel).
 name: rakazo
+configs:
+  fresh_database_roles:
+    content: |
+      \getenv app_login POSTGRES_APP_USER
+      SELECT :'app_login' = 'rakazo_runtime' AS initialize \gset
+      \if :initialize
+      DO $$fresh$$
+      BEGIN
+        IF current_database() IN ('postgres', 'template0', 'template1') OR
+           EXISTS (SELECT 1 FROM pg_roles WHERE rolname IN ('rakazo_app', 'rakazo_runtime')) THEN
+          RAISE EXCEPTION 'Fresh Rakazo roles require a new application database and unused role names';
+        END IF;
+        CREATE ROLE rakazo_app NOLOGIN NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE NOREPLICATION;
+        EXECUTE format('ALTER DATABASE %I SET rakazo.bot_memory_fresh_runtime_role TO %L',
+                       current_database(), 'rakazo_runtime');
+      END
+      $$fresh$$;
+      \endif
 services:
   postgres:
     image: ${POSTGRES_IMAGE:-postgres:16@sha256:e17e86066e5ef83e0952a9347f5c792b7ece00972e2aa787a6986f471b3dd3d5}
@@ -14,6 +32,10 @@ services:
       POSTGRES_USER: ${POSTGRES_USER:-rakazo}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-}
       POSTGRES_DB: ${POSTGRES_DB:-rakazo}
+      POSTGRES_APP_USER: ${POSTGRES_APP_USER:-rakazo_app}
+    configs:
+      - source: fresh_database_roles
+        target: /docker-entrypoint-initdb.d/10-rakazo-fresh-roles.sql
     volumes:
       - pgdata:/var/lib/postgresql/data
       - secrets-postgres:/run/rakazo-secrets:ro
@@ -22,7 +44,7 @@ services:
     healthcheck:
       test:
         - CMD-SHELL
-        - pg_isready -U ${POSTGRES_USER:-rakazo} -d ${POSTGRES_DB:-rakazo}
+        - pg_isready -h 127.0.0.1 -U ${POSTGRES_USER:-rakazo} -d ${POSTGRES_DB:-rakazo}
       interval: 5s
       timeout: 5s
       retries: 20
@@ -139,8 +161,16 @@ services:
     image: ${RAKAZO_IMAGE:-ghcr.io/elie222/rakazo/app}:${RAKAZO_IMAGE_TAG:-latest}
     working_dir: /app/apps/api
     command:
-      - pnpm
-      - db:deploy
+      - sh
+      - -ec
+      - |
+        if [ "$$RAKAZO_COMPOSE_RUNTIME_ROLE" = rakazo_app ]; then
+          case "$$DATABASE_URL" in
+            *\?*) ;;
+            postgres://rakazo_app:*) exec pnpm db:deploy ;;
+          esac
+        fi
+        exec pnpm db:deploy:compose-runtime
     restart: "no"
     security_opt:
       - no-new-privileges:true
@@ -149,7 +179,8 @@ services:
     pids_limit: 256
     mem_limit: 1536m
     environment:
-      DATABASE_URL: postgres://rakazo_app:${POSTGRES_APP_PASSWORD:-}@postgres:5432/${POSTGRES_DB:-rakazo}
+      DATABASE_URL: postgres://${POSTGRES_APP_USER:-rakazo_app}:${POSTGRES_APP_PASSWORD:-}@postgres:5432/${POSTGRES_DB:-rakazo}
+      RAKAZO_COMPOSE_RUNTIME_ROLE: ${POSTGRES_APP_USER:-rakazo_app}
       DATABASE_MIGRATION_URL: postgres://${POSTGRES_USER:-rakazo}:${POSTGRES_PASSWORD:-}@postgres:5432/${POSTGRES_DB:-rakazo}
     networks:
       - data
@@ -183,7 +214,7 @@ services:
       - host.docker.internal:host-gateway
     environment:
       NODE_ENV: production
-      DATABASE_URL: postgres://rakazo_app:${POSTGRES_APP_PASSWORD:-}@postgres:5432/${POSTGRES_DB:-rakazo}
+      DATABASE_URL: postgres://${POSTGRES_APP_USER:-rakazo_app}:${POSTGRES_APP_PASSWORD:-}@postgres:5432/${POSTGRES_DB:-rakazo}
       REALTIME_DATABASE_URL:
       DB_POOL_MAX:
       DATA_DIR: /data
@@ -218,6 +249,7 @@ services:
       AUTH_RATE_LIMIT_ENABLED:
       USER_DEVICES_ENABLED:
       RAKAZO_MESSAGE_USER_MAX_CHARS:
+      RAKAZO_BOT_MEMORY_MAX_KB:
       TEACH_RECORDING_TTL_MS:
       STUCK_WORK_NOTIFY_AFTER_MS:
       STUCK_WORK_EXPIRE_AFTER_MS:
@@ -268,6 +300,8 @@ services:
       OTEL_EXPORTER_OTLP_HEADERS:
       OTEL_EXPORTER_OTLP_TRACES_ENDPOINT:
       OTEL_EXPORTER_OTLP_TRACES_HEADERS:
+      OTEL_EXPORTER_OTLP_PROTOCOL:
+      OTEL_EXPORTER_OTLP_TRACES_PROTOCOL:
       OTEL_SERVICE_NAME:
       OTEL_CAPTURE_CONTENT:
       ANALYTICS_PROVIDER:
@@ -306,6 +340,7 @@ services:
       RAKAZO_AUTO_REVIEW_MODEL:
       RAKAZO_AUTO_REVIEW_MIN_CONFIDENCE:
       RAKAZO_AUTO_REVIEW_TIMEOUT_MS:
+      RAKAZO_CREDENTIAL_PROVIDER_ORIGINS:
       RELEASE_WATCH_EVAL_MODEL:
       FISH_TTS_MODEL:
       FISH_ASR_MODEL:
@@ -416,9 +451,12 @@ services:
       DAYTONA_SNAPSHOT:
       BOAT_API_KEY:
       BOAT_API_URL:
+      BOAT_OAUTH_CLIENT_ID:
+      BOAT_OAUTH_CLIENT_SECRET:
       BOXD_API_KEY:
       BOXD_ORG:
       INSTABOX_API_KEY:
+      DIGITALOCEAN_TOKEN:
       RAILWAY_API_TOKEN:
       RAILWAY_ENVIRONMENT_ID:
       RAILWAY_SANDBOX_REGION:
@@ -440,6 +478,11 @@ services:
       INCUS_SANDBOX_CPU_LIMIT:
       INCUS_SANDBOX_MEMORY_LIMIT:
       INCUS_SANDBOX_PROCESS_LIMIT:
+      EXE_SANDBOX_KEY:
+      EXE_SANDBOX_TAG:
+      EXE_SANDBOX_COMPUTER_IMAGE:
+      EXE_SANDBOX_CPUS:
+      EXE_SANDBOX_MEMORY:
       CREATEOS_SANDBOX_API_KEY:
       CREATEOS_SANDBOX_BASE_URL:
       CREATEOS_SANDBOX_ROOTFS:
@@ -450,6 +493,8 @@ services:
       PAYMENT_WALLET_CLIENT_ID: ${PAYMENT_WALLET_CLIENT_ID:-}
       CURSOR_API_KEY: ${CURSOR_API_KEY:-}
       WEB_PROVIDER:
+      WEB_SEARCH_API_KEY:
+      WEB_SEARCH_URL:
       KEENABLE_API_KEY:
       PARALLEL_API_KEY:
       COMPOSIO_API_KEY:
@@ -458,6 +503,7 @@ services:
       PIPEDREAM_CLIENT_SECRET:
       PIPEDREAM_PROJECT_ID:
       PIPEDREAM_ENVIRONMENT:
+      DIGITALOCEAN_ACTION_GATEWAY_TOKEN:
       MCP_STDIO_ENABLED:
       MCP_STDIO_ALLOWED_COMMANDS:
       MCP_STDIO_INSTALL_TIMEOUT_MS:
@@ -623,7 +669,7 @@ services:
       - host.docker.internal:host-gateway
     environment:
       NODE_ENV: production
-      DATABASE_URL: postgres://rakazo_app:${POSTGRES_APP_PASSWORD:-}@postgres:5432/${POSTGRES_DB:-rakazo}
+      DATABASE_URL: postgres://${POSTGRES_APP_USER:-rakazo_app}:${POSTGRES_APP_PASSWORD:-}@postgres:5432/${POSTGRES_DB:-rakazo}
       REALTIME_DATABASE_URL:
       DB_POOL_MAX:
       DATA_DIR: /data
@@ -658,6 +704,7 @@ services:
       AUTH_RATE_LIMIT_ENABLED:
       USER_DEVICES_ENABLED:
       RAKAZO_MESSAGE_USER_MAX_CHARS:
+      RAKAZO_BOT_MEMORY_MAX_KB:
       TEACH_RECORDING_TTL_MS:
       STUCK_WORK_NOTIFY_AFTER_MS:
       STUCK_WORK_EXPIRE_AFTER_MS:
@@ -708,6 +755,8 @@ services:
       OTEL_EXPORTER_OTLP_HEADERS:
       OTEL_EXPORTER_OTLP_TRACES_ENDPOINT:
       OTEL_EXPORTER_OTLP_TRACES_HEADERS:
+      OTEL_EXPORTER_OTLP_PROTOCOL:
+      OTEL_EXPORTER_OTLP_TRACES_PROTOCOL:
       OTEL_SERVICE_NAME:
       OTEL_CAPTURE_CONTENT:
       ANALYTICS_PROVIDER:
@@ -746,6 +795,7 @@ services:
       RAKAZO_AUTO_REVIEW_MODEL:
       RAKAZO_AUTO_REVIEW_MIN_CONFIDENCE:
       RAKAZO_AUTO_REVIEW_TIMEOUT_MS:
+      RAKAZO_CREDENTIAL_PROVIDER_ORIGINS:
       RELEASE_WATCH_EVAL_MODEL:
       FISH_TTS_MODEL:
       FISH_ASR_MODEL:
@@ -856,9 +906,12 @@ services:
       DAYTONA_SNAPSHOT:
       BOAT_API_KEY:
       BOAT_API_URL:
+      BOAT_OAUTH_CLIENT_ID:
+      BOAT_OAUTH_CLIENT_SECRET:
       BOXD_API_KEY:
       BOXD_ORG:
       INSTABOX_API_KEY:
+      DIGITALOCEAN_TOKEN:
       RAILWAY_API_TOKEN:
       RAILWAY_ENVIRONMENT_ID:
       RAILWAY_SANDBOX_REGION:
@@ -880,6 +933,11 @@ services:
       INCUS_SANDBOX_CPU_LIMIT:
       INCUS_SANDBOX_MEMORY_LIMIT:
       INCUS_SANDBOX_PROCESS_LIMIT:
+      EXE_SANDBOX_KEY:
+      EXE_SANDBOX_TAG:
+      EXE_SANDBOX_COMPUTER_IMAGE:
+      EXE_SANDBOX_CPUS:
+      EXE_SANDBOX_MEMORY:
       CREATEOS_SANDBOX_API_KEY:
       CREATEOS_SANDBOX_BASE_URL:
       CREATEOS_SANDBOX_ROOTFS:
@@ -890,6 +948,8 @@ services:
       PAYMENT_WALLET_CLIENT_ID: ${PAYMENT_WALLET_CLIENT_ID:-}
       CURSOR_API_KEY: ${CURSOR_API_KEY:-}
       WEB_PROVIDER:
+      WEB_SEARCH_API_KEY:
+      WEB_SEARCH_URL:
       KEENABLE_API_KEY:
       PARALLEL_API_KEY:
       COMPOSIO_API_KEY:
@@ -898,6 +958,7 @@ services:
       PIPEDREAM_CLIENT_SECRET:
       PIPEDREAM_PROJECT_ID:
       PIPEDREAM_ENVIRONMENT:
+      DIGITALOCEAN_ACTION_GATEWAY_TOKEN:
       MCP_STDIO_ENABLED:
       MCP_STDIO_ALLOWED_COMMANDS:
       MCP_STDIO_INSTALL_TIMEOUT_MS:
@@ -1040,6 +1101,30 @@ services:
     depends_on:
       api:
         condition: service_healthy
+  tailscale:
+    image: ${TAILSCALE_IMAGE:-tailscale/tailscale:v1.94.2@sha256:95e528798bebe75f39b10e74e7051cf51188ee615934f232ba7ad06a3390ffa1}
+    profiles:
+      - tailscale
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      TS_AUTHKEY: ${TAILSCALE_AUTH_KEY:-}
+      TS_HOSTNAME: ${TAILSCALE_HOSTNAME:-rakazo}
+      TS_STATE_DIR: /var/lib/tailscale
+      TS_USERSPACE: "true"
+      TS_SERVE_CONFIG: /tmp/serve.json
+      RAKAZO_SERVE_CONFIG: '{"TCP": {"443": {"HTTPS": true}}, "Web": {"$${TS_CERT_DOMAIN}:443": {"Handlers": {"/": {"Proxy": "http://web:5173"}}}}}'
+    entrypoint:
+      - /bin/sh
+      - -c
+      - printf "%s" "$$RAKAZO_SERVE_CONFIG" > /tmp/serve.json && exec /usr/local/bin/containerboot
+    volumes:
+      - tailscale-state:/var/lib/tailscale
+    networks:
+      - app
+    depends_on:
+      - web
   secrets:
     image: ${BUSYBOX_IMAGE:-busybox:1}
     command:
@@ -1113,6 +1198,7 @@ services:
 volumes:
   ingress:
   tailscale-ingress-state:
+  tailscale-state:
   pgdata:
   appdata:
   webassets:

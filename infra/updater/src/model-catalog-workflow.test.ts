@@ -15,7 +15,7 @@ import { parse } from "yaml";
 
 const workflow = parse(
   readFileSync(
-    path.resolve(import.meta.dirname, "../../../.github/upstream-workflows/model-catalog-bump.yml"),
+    path.resolve(import.meta.dirname, "../../../.github/workflows/model-catalog-bump.yml"),
     "utf8",
   ),
 ) as { jobs: { publish: { steps: Array<{ name?: string; run?: string }> } } };

@@ -12,8 +12,9 @@ English | [简体中文](./zh-CN/self-host.md)
 - A server with 2 vCPUs and 4 GB of RAM. Rakazo itself uses about 1 GB; each running bot computer
   can use up to 2 GB (`RAKAZO_COMPUTER_MEMORY`), so add memory for several busy bots or use a
   remote computer provider.
-- Docker Engine 26 or newer with the Compose plugin, curl and OpenSSL. On Linux, running the
-  installer as root installs Docker for you. Nothing else is needed for the published images.
+- Docker Engine 26 or newer with the Compose plugin, curl, OpenSSL, and Node.js 18 or newer
+  for the installer's local configuration checks. On Linux, running the installer as root
+  installs Docker for you.
 - A model: an OpenRouter key, a connection added in the app after signup, or a model server you
   run yourself ([models](./self-host-models.md)).
 - For a public host, a domain and TLS ([production deployment](./self-host-production.md)).
@@ -21,7 +22,9 @@ English | [简体中文](./zh-CN/self-host.md)
 ## Published images (no checkout)
 
 Pull Postgres and `ghcr.io/elie222/rakazo/app` into any empty folder. No clone or image build.
-Requires Docker Engine 26+ (API 1.45+ for bot home volume subpaths), the Compose plugin, curl, and OpenSSL.
+Requires Docker Engine 26+ (API 1.45+ for bot home volume subpaths), the Compose plugin, curl,
+OpenSSL, and Node.js 18 or newer. The installer checks the merged configuration locally; it
+does not start the selected application image to determine database runtime compatibility.
 
 ```bash
 mkdir -p rakazo && cd rakazo &&
@@ -41,7 +44,7 @@ from that release instead of `main`.
 `SANDBOX_PROVIDER` defaults to `docker`. The images Compose file runs a sandbox supervisor
 (from the app image, on the internal network only) and pulls `ghcr.io/elie222/rakazo/computer`.
 Signup and local Docker computers work without an E2B account. Optional remote providers: set
-`SANDBOX_PROVIDER` to `e2b`, `novita`, `daytona`, `createos`, or `boat` and add the matching API key. The published-images
+`SANDBOX_PROVIDER` to `e2b`, `novita`, `daytona`, `createos`, `boat`, or `digitalocean` and add the matching API key. The published-images
 Compose stack requires `SANDBOX_SUPERVISOR_TOKEN` for every provider; leave it empty and `compose up` fails closed.
 
 Optional: set `OPENROUTER_API_KEY` or connect a model in the UI after signup. Claude Pro or Max
@@ -96,7 +99,13 @@ generated one, so set it before the first start or not at all: a changed databas
 
 Set `RAKAZO_PUBLIC_URL` to the address people open, such as `https://app.example.com`, whenever
 they reach Rakazo by anything but `127.0.0.1`: it sets `BETTER_AUTH_URL`, `WEB_ORIGIN` and `API_URL`
-and allows its host, and without it the app refuses that address. Optional variables:
+and allows its host, and without it the app refuses that address.
+
+For a **new database** with per-bot memory configuration, set `POSTGRES_APP_USER=rakazo_runtime`
+in the panel before first start and use a [compatible release and new volume](./memory-lifecycle.md#new-compose-database).
+On an existing database keep its previous setting; changing this variable alone cannot cut it over.
+
+Optional variables:
 
 - `OPENROUTER_API_KEY`, or add a model in the app after signup.
 - `RAKAZO_WEB_BIND`: the web port stays on `127.0.0.1:5173`, so nothing is public until you choose.
@@ -243,6 +252,24 @@ one line, `{"botId","url","key","created"}`, for piping into another program so 
 out of chat and logs. Each new key is recorded as a `credential.changed`
 [security event](./self-host-observability.md#security-events) with `by: operator`.
 
+### Pausing a Space
+
+```sh
+node dist/cli/admin.js space pause <space-id>
+node dist/cli/admin.js space status <space-id>
+node dist/cli/admin.js space resume <space-id>
+```
+
+`space pause` freezes a Space, for example while its database is copied elsewhere. Its runs in
+progress are cancelled. No new run starts from any trigger, its routines and queued jobs wait,
+and its members and API keys get a "This space is paused" error. Chat messages, emails and
+webhooks sent to it are accepted and dropped, so nothing replays when it resumes. Its computers
+are left as they are. `space status` reports whether runs are still active; run `space pause`
+again if any are. A stopped run's worker can finish its current step for a few minutes, so when
+`status` names a time, wait until then before copying. `space resume` restores it as it was:
+waiting jobs run, and routines that came due while it was paused run once. Both are recorded in
+the audit log.
+
 ### Account deletion and billing
 
 Grant complimentary own-key access with `node dist/cli/admin.js access grant <email> <free-months> [standard|pro|max|ultra]`.
@@ -278,9 +305,16 @@ Attach a diagnostics report to a [self-host issue](https://github.com/elie222/ra
 docker compose -f docker-compose.images.yml exec api node dist/cli/diagnostics.js
 ```
 
-From a checkout, use `-f infra/compose/docker-compose.yml` (or the production file) instead. The
-report lists the revision, which features are on, migration status, each bot's MCP servers with
-their health, and the latest runs. It prints no secrets, settings values, names, addresses,
+From a checkout, run this from the repository root instead, with
+`infra/compose/docker-compose.prod.yml` for a production deployment:
+
+```bash
+docker compose --env-file .env -f infra/compose/docker-compose.yml exec api node dist/cli/diagnostics.js
+```
+
+The report lists the revision, which features are on, migration status, job queue health, each
+bot's MCP servers with their health, failed runs from the last day grouped by kind, and the latest
+runs. It prints no secrets, settings values, names, addresses,
 paths or message content; servers, bots and runs appear only as short hashes.
 
 When a user asks their bot to report a bug or send feedback, the report is saved on your server
