@@ -18,6 +18,23 @@ vi.mock("../../../components/credential-providers/LoginBotSettings", () => ({
 vi.mock("../../../lib/query/rpc", () => {
   const rpc = {
     voice: { voices: vi.fn(async () => []) },
+    memory: {
+      botProviderConfig: {
+        queryOptions: vi.fn((_input?: unknown) => ({
+          queryKey: ["memory", "bot-config"],
+          queryFn: async () => ({ mode: "INHERIT", revision: null }),
+        })),
+      },
+      providers: {
+        queryOptions: vi.fn(() => ({ queryKey: ["memory", "providers"], queryFn: async () => [] })),
+      },
+      providerConfig: {
+        queryOptions: vi.fn(() => ({
+          queryKey: ["memory", "space-config"],
+          queryFn: async () => ({ configured: false, provider: null }),
+        })),
+      },
+    },
     models: { credentials: vi.fn(async () => []), list: vi.fn(async () => []) },
     me: vi.fn(async () => ({})),
     bots: { emailAddress: vi.fn(async () => null), get: vi.fn(async () => ({})) },
