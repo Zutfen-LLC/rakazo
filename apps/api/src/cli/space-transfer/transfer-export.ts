@@ -33,7 +33,7 @@ export async function assertNoSourceOnlyMemoryRows(client: PoolClient, scope: Tr
     );
     if (rows[0]!.count !== "0")
       throw new TransferError(
-        `Space transfer is unsupported for these Spaces: ${rows[0]!.count} source-only ${table} row(s) retain memory custody. No data was moved or deleted.`,
+        `Space transfer is unsupported for these Spaces: ${rows[0]!.count} source-only ${table} row(s) retain memory custody. This operation made no changes.`,
       );
   }
 }
