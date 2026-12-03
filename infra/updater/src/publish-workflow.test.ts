@@ -3,7 +3,7 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
 
-const workflowsDir = path.resolve(import.meta.dirname, "../../../.github/workflows");
+const workflowsDir = path.resolve(import.meta.dirname, "../../../.github/upstream-workflows");
 const workflowText = readFileSync(path.join(workflowsDir, "publish-server-image.yml"), "utf8");
 const publisherDir = path.resolve(workflowsDir, "../actions/publish-image");
 const publisherText = readFileSync(path.join(publisherDir, "action.yml"), "utf8");
@@ -52,6 +52,25 @@ const publisher = parse(publisherText) as { runs: { steps: WorkflowStep[] } };
 const publicationAction = "./.github/actions/publish-image";
 
 describe("server image publish workflow", () => {
+  it("keeps active organization CI validation-only", () => {
+    const activeCi = parse(
+      readFileSync(path.resolve(workflowsDir, "../workflows/ci.yml"), "utf8"),
+    ) as { jobs: Record<string, WorkflowJob>; on: Record<string, unknown> };
+    expect(activeCi.on).toHaveProperty("push");
+    const activePublisher = parse(
+      readFileSync(path.resolve(workflowsDir, "../workflows/publish-server-image.yml"), "utf8"),
+    ) as { on: Record<string, unknown>; jobs: Record<string, WorkflowJob> };
+    expect(Object.keys(activeCi.jobs).some((name) => /publish|deploy/i.test(name))).toBe(false);
+    expect(Object.keys(activePublisher.on)).toEqual(["pull_request"]);
+    expect(Object.keys(activePublisher.jobs).some((name) => /publish|deploy/i.test(name))).toBe(
+      false,
+    );
+    const validateBuild = activePublisher.jobs.validate?.steps.find((step) =>
+      step.uses?.startsWith("docker/build-push-action@"),
+    );
+    expect(validateBuild?.with?.push).toBe(false);
+  });
+
   it("builds every architecture natively instead of emulating arm64", () => {
     expect(workflowText).not.toContain("setup-qemu-action");
     const build = workflow.jobs.build;
