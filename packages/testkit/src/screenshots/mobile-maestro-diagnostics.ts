@@ -34,10 +34,28 @@ const assertionLabels = new Map<string, string>([
   ["Microphone is active", "microphone-service-notification"],
 ]);
 
+const keyboardAssertionLabels = new Set([
+  "keyboard-custom-server-sign-in",
+  "keyboard-custom-server",
+  "keyboard-initial-draft",
+  "keyboard-initial-send",
+  "keyboard-resumed-draft",
+  "keyboard-resumed-send",
+  "keyboard-restarted-draft",
+  "keyboard-restarted-send",
+  "keyboard-signed-in-again-draft",
+  "keyboard-signed-in-again-send",
+]);
+
 function assertionLabel(command: Record<string, unknown>): string | undefined {
   const assertion = command.assertConditionCommand as
-    | { condition?: { visible?: { textRegex?: unknown }; notVisible?: { textRegex?: unknown } } }
+    | {
+        label?: unknown;
+        condition?: { visible?: { textRegex?: unknown }; notVisible?: { textRegex?: unknown } };
+      }
     | undefined;
+  const label = assertion?.label;
+  if (typeof label === "string" && keyboardAssertionLabels.has(label)) return label;
   const text =
     assertion?.condition?.visible?.textRegex ?? assertion?.condition?.notVisible?.textRegex;
   return typeof text === "string" ? assertionLabels.get(text) : undefined;

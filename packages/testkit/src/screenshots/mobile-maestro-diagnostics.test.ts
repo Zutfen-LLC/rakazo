@@ -26,3 +26,20 @@ it("identifies a known assertion using its public fixture label", () => {
     ]),
   ).toBe("Maestro failed command: assertion: scripted-voice-option (sequence 12)\n");
 });
+
+it("publishes only allowlisted keyboard assertion labels", () => {
+  function result(label: string) {
+    return summarizeMaestroFailure([
+      {
+        command: {
+          assertConditionCommand: { label, condition: { visible: { textRegex: "private-text" } } },
+        },
+        metadata: { status: "FAILED", sequenceNumber: 58 },
+      },
+    ]);
+  }
+  expect(result("keyboard-resumed-draft")).toBe(
+    "Maestro failed command: assertion: keyboard-resumed-draft (sequence 58)\n",
+  );
+  expect(result("keyboard-private-text")).toBe("Maestro failed command: assertion (sequence 58)\n");
+});

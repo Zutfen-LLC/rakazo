@@ -27,10 +27,14 @@ tags:
       notVisible:
         id: "server-address"
     commands:
-      - assertVisible: "Sign in to Rakazo"
+      - assertVisible:
+          text: "Sign in to Rakazo"
+          label: keyboard-custom-server-sign-in
       - takeScreenshot: "01-sign-in"
       - tapOn: "Use a custom server"
-- assertVisible: "Server"
+- assertVisible:
+    text: "Server"
+    label: keyboard-custom-server
 - takeScreenshot: "03-server"
 - runFlow: helpers/server.yaml
 
@@ -55,15 +59,23 @@ tags:
 - inputText: "Keyboard lifecycle check"
 - pressKey: Enter
 - inputText: "Second line"
-- assertVisible: 'Keyboard lifecycle check\nSecond line'
-- assertVisible: "Send"
+- assertVisible:
+    text: 'Keyboard lifecycle check\nSecond line'
+    label: keyboard-initial-draft
+- assertVisible:
+    text: "Send"
+    label: keyboard-initial-send
 - takeScreenshot: "keyboard-initial"
 - pressKey: Home
 - launchApp:
     stopApp: false
 - tapOn: "Message Researcher"
-- assertVisible: 'Keyboard lifecycle check\nSecond line'
-- assertVisible: "Send"
+- assertVisible:
+    text: 'Keyboard lifecycle check\nSecond line'
+    label: keyboard-resumed-draft
+- assertVisible:
+    text: "Send"
+    label: keyboard-resumed-send
 - takeScreenshot: "keyboard-resumed"
 - stopApp
 - launchApp
@@ -76,8 +88,12 @@ tags:
     timeout: 15000
 # The unsent draft survives a restart.
 - tapOn: "Message Researcher"
-- assertVisible: 'Keyboard lifecycle check\nSecond line'
-- assertVisible: "Send"
+- assertVisible:
+    text: 'Keyboard lifecycle check\nSecond line'
+    label: keyboard-restarted-draft
+- assertVisible:
+    text: "Send"
+    label: keyboard-restarted-send
 - takeScreenshot: "keyboard-restarted"
 - hideKeyboard
 - openLink: "rakazo:///account"
@@ -106,7 +122,11 @@ tags:
 - inputText: "Keyboard lifecycle check"
 - pressKey: Enter
 - inputText: "Second line"
-- assertVisible: 'Keyboard lifecycle check\nSecond line'
-- assertVisible: "Send"
+- assertVisible:
+    text: 'Keyboard lifecycle check\nSecond line'
+    label: keyboard-signed-in-again-draft
+- assertVisible:
+    text: "Send"
+    label: keyboard-signed-in-again-send
 - takeScreenshot: "keyboard-signed-in-again"
 - hideKeyboard
