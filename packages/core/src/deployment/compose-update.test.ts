@@ -527,8 +527,16 @@ describe("update plans", () => {
     });
     const remote = steps.find((step) => step.id === "remote");
     expect(remote?.args).toEqual(["remote", "set-url", "origin", repoUrl]);
-    const recreate = steps.find((step) => step.id === "recreate");
-    expect(recreate?.args.some((arg) => arg.includes(repoUrl))).toBe(false);
+    const otherSteps = composeUpdatePlan({
+      strategy: "build",
+      target,
+      repoUrl: "https://github.com/another/rakazo",
+      branch: "main",
+      repointRemote: true,
+    });
+    expect(steps.filter((step) => step.id !== "remote")).toEqual(
+      otherSteps.filter((step) => step.id !== "remote"),
+    );
   });
 });
 

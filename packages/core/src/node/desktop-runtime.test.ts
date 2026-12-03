@@ -227,6 +227,12 @@ describe("shared Linux desktop lifecycle", () => {
     expect(terminalCommand("control", "terminal", "/work")).toContain("127.0.0.1:6080 8>&-");
   });
 
+  it("places the shell view-token variable in the socket path", () => {
+    expect(ensureScreenCommand(0, "bot", "view")).toContain(
+      `/tmp/rakazo/sockets/view-1-${"$"}{desktop_view_token}`,
+    );
+  });
+
   it("sends screen changes sooner only while a person has control", () => {
     expect(interactiveScreenCommand(true, "control")).toMatch(
       /x11vnc -display [^\n]* -wait 5 -defer 5 /,

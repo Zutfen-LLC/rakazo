@@ -3,7 +3,34 @@ import type { PrismaClient } from "@rakazo/db";
 import { bestEffort } from "@rakazo/logging";
 import { userTimeZone } from "../tools/schedule-tools.js";
 
-const STAMP = /\s*\(saved (\d{4}-\d{2}-\d{2})(?:, ends (.+))?\)$/;
+const SAVED = "(saved ";
+const ENDS = ", ends ";
+const DATE = /^\d{4}-\d{2}-\d{2}$/;
+
+function savedStamp(entry: string) {
+  if (!entry.endsWith(")")) return;
+  const lastBreak = Math.max(
+    entry.lastIndexOf("\n"),
+    entry.lastIndexOf("\r"),
+    entry.lastIndexOf("\u2028"),
+    entry.lastIndexOf("\u2029"),
+  );
+  const close = entry.length - 1;
+  for (
+    let start = entry.indexOf(SAVED, lastBreak + 1);
+    start !== -1;
+    start = entry.indexOf(SAVED, start + SAVED.length)
+  ) {
+    const dateStart = start + SAVED.length;
+    const dateEnd = dateStart + 10;
+    if (!DATE.test(entry.slice(dateStart, dateEnd))) continue;
+    if (dateEnd === close) return { start, end: undefined };
+    const endStart = dateEnd + ENDS.length;
+    if (endStart < close && entry.startsWith(ENDS, dateEnd)) {
+      return { start, end: entry.slice(endStart, close) };
+    }
+  }
+}
 
 /** Today for the run's user; a failed time zone lookup falls back to UTC instead of failing the run. */
 export async function userMemoryDate(
@@ -44,23 +71,26 @@ export function stampMemoryEntry(content: string, today: string, until = ""): st
 }
 
 export function withoutStamp(entry: string): string {
-  return entry.replace(STAMP, "");
+  const stamp = savedStamp(entry);
+  return stamp ? entry.slice(0, stamp.start).trimEnd() : entry;
 }
 
 /** The fact and its end without the saved date, so saving the same entry another day is a repeat. */
 export function withoutSavedDate(entry: string): string {
-  const stamp = STAMP.exec(entry);
-  return stamp ? `${withoutStamp(entry)}${stamp[2] ? ` (ends ${stamp[2]})` : ""}` : entry;
+  const stamp = savedStamp(entry);
+  return stamp
+    ? `${entry.slice(0, stamp.start).trimEnd()}${stamp.end ? ` (ends ${stamp.end})` : ""}`
+    : entry;
 }
 
 function isDate(text: string): boolean {
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(text)) return false;
+  if (!DATE.test(text)) return false;
   const date = new Date(`${text}T00:00:00Z`);
   return !Number.isNaN(date.getTime()) && date.toISOString().startsWith(text);
 }
 
 function endDate(line: string): string | null {
-  const end = STAMP.exec(line.trimEnd())?.[2];
+  const end = savedStamp(line.trimEnd())?.end;
   return end && isDate(end) ? end : null;
 }
 

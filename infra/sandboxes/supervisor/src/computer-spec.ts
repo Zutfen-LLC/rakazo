@@ -363,7 +363,10 @@ export const DENIED_MOUNT_SOURCES = [
 
 // normalize keeps a trailing slash; Docker reports mounts without one.
 function cleanMountPath(value: string) {
-  return path.posix.normalize(value).replace(/(.)\/+$/, "$1");
+  const normalized = path.posix.normalize(value);
+  let end = normalized.length;
+  while (end > 1 && normalized.charCodeAt(end - 1) === 47) end--;
+  return normalized.slice(0, end);
 }
 
 function pathsOverlap(a: string, b: string) {
