@@ -237,7 +237,7 @@ function startDeviceControlServer(
         res.end("ok");
       },
       (error: unknown) => {
-        console.error(`Device control ${req.url} failed`, error);
+        console.error("Device control %s failed", req.url, error);
         res.writeHead(500, { "content-type": "text/plain; charset=utf-8" });
         res.end("failed");
       },

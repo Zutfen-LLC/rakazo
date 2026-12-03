@@ -176,13 +176,30 @@ export function dedupeSearchHits(hits: readonly SearchHit[]): SearchHit[] {
   return unique;
 }
 
-// data:[<mediatype>][;base64],<data>. The comma is required, so `data:image/png`
-// stays text; an omitted mediatype (`data:,hello`, `data:;base64,...`) still matches.
-const DATA_URI = /(?<![\w])data:[^)\s,]*,[^\s)]*/gi;
+function removeTruncatedDataImage(snippet: string): string {
+  const lastParen = snippet.lastIndexOf(")");
+  let imageStart: number | undefined;
+  for (const marker of snippet.matchAll(/!\[|\]\(\s*data:|\]/gi)) {
+    if (marker[0] === "![") {
+      imageStart ??= marker.index;
+    } else {
+      if (marker[0] !== "]" && imageStart !== undefined && marker.index > lastParen) {
+        return `${snippet.slice(0, imageStart)} `;
+      }
+      imageStart = undefined;
+    }
+  }
+  return snippet;
+}
 
 /** One plain line for a search row: no markdown syntax, no data: URI text. */
 export function searchHitPreview(snippet: string): string {
-  const cleaned = snippet.replace(/!\[[^\]]*]\(\s*data:[^)]*$/gi, " ").replace(DATA_URI, " ");
+  // Within each whitespace/parenthesis-delimited token, the first data: with a comma
+  // after it starts a URI that consumes the rest of that token. Search each token once.
+  const cleaned = removeTruncatedDataImage(snippet).replace(/[^\s)]+/g, (token) => {
+    const start = token.search(/(?<!\w)data:/i);
+    return start >= 0 && token.indexOf(",", start) !== -1 ? `${token.slice(0, start)} ` : token;
+  });
   return plainTextFromMarkdown(cleaned);
 }
 
