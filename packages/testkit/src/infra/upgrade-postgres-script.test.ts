@@ -31,7 +31,7 @@ const args = process.argv.slice(2);
 if (args[0] === "compose" && args.includes("run")) {
   const cmd = args.at(-1) || "";
   if (cmd.includes("PG_VERSION")) {
-    console.log(["-", "16", "rakazo", "rakazo", "1000", "10000000", "none"].join("\\n"));
+    console.log(["-", "16", "rakazo", "rakazo", "rakazo_app", "1000", "10000000", "none"].join(String.fromCharCode(10)));
   }
 } else if (args[0] === "inspect") {
   console.log("fake-volume");

@@ -45,6 +45,8 @@ const LOCAL_VM = "Mac VM computers, which only the desktop app's native stack ru
 const PROTECTED_BROWSER_HOST =
   "the protected sign-in launcher uses host paths and runs on the container engine host";
 const NOT_PASSED: Record<string, string> = {
+  RAKAZO_COMPOSE_RUNTIME_ROLE:
+    "read only by the migration CLI; passed to migrate, never the serving API or worker",
   USER_DEVICE_FORWARD_ORIGIN:
     "set per socket-owning API instance, since a shared Compose service can have multiple replicas",
   VITEST: "set by the test runner",
