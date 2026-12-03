@@ -1,6 +1,6 @@
 import { execFile, execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { mkdir, rm, writeFile } from "node:fs/promises";
+import { appendFile, mkdir, rm, writeFile } from "node:fs/promises";
 import type { Server } from "node:http";
 import { createServer } from "node:http";
 import path from "node:path";
@@ -20,6 +20,7 @@ import { disposableDatabaseEnv } from "../cli/postgres.js";
 import { runProcess } from "../cli/process.js";
 import { sessionCookieHeader } from "../index.js";
 import { ensureMcpServer } from "./mcp-server-fixture.js";
+import { maestroFailureReceipt } from "./mobile-maestro-diagnostics.js";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../..");
 const REPORT_DIR = path.join(ROOT, "test-report", "mobile-screenshots");
@@ -53,20 +54,33 @@ const FLOWS: { name: string; window?: { size: string; density: string } }[] = [
 
 type App = { request: (input: string, init?: RequestInit) => Response | Promise<Response> };
 
+async function recordAndroidProgress(stage: string) {
+  const report = process.env.MOBILE_ANDROID_PROGRESS;
+  if (!report) return;
+  try {
+    await writeFile(report, `${stage}\n`);
+  } catch {
+    console.error("Could not write Android progress receipt");
+  }
+}
+
 /** Capture app screenshots and the notification demo against an isolated, disposable backend. */
 async function main() {
   process.chdir(ROOT);
+  await recordAndroidProgress("configure-fixture");
   configureEnvironment();
   await rm(REPORT_DIR, { recursive: true, force: true });
   await rm(DATA_DIR, { recursive: true, force: true });
   await mkdir(REPORT_DIR, { recursive: true });
   await mkdir(DATA_DIR, { recursive: true });
 
+  await recordAndroidProgress("database-migration");
   execFileSync("pnpm", ["--filter", "@rakazo/db", "exec", "prisma", "migrate", "deploy"], {
     cwd: path.join(ROOT, "packages", "db"),
     env: process.env,
     stdio: "inherit",
   });
+  await recordAndroidProgress("api-initialization");
   const thirdParties = new ThirdPartyConnectorEmulator();
   const pipedream = new PipedreamConnector(
     {
@@ -93,6 +107,7 @@ async function main() {
     },
   });
 
+  await recordAndroidProgress("seed-fixture");
   const fixture = await seedFixture(handles.app, handles.prisma);
   const server = serve({
     fetch: handles.app.fetch,
@@ -102,7 +117,9 @@ async function main() {
   const deviceControl = startDeviceControlServer(handles.app, handles.prisma, fixture);
 
   try {
+    await recordAndroidProgress("api-health");
     await waitForHealth(`${HOST_API_URL}/health`, 15_000);
+    await recordAndroidProgress("prepare-picker");
     await pushPickerFiles();
     for (const { name: flow, window } of process.env.MOBILE_KEYBOARD_ONLY === "true"
       ? [{ name: "keyboard-lifecycle", window: undefined }]
@@ -111,8 +128,11 @@ async function main() {
       let flowFailed = false;
       let flowError: unknown;
       try {
+        await recordAndroidProgress(`settle:${flow}`);
         await settleApp();
+        if (window) await recordAndroidProgress(`resize:${flow}`);
         if (window) resizeEmulator(window.size, window.density);
+        await recordAndroidProgress(`maestro:${flow}`);
         await runFlow(flow, fixture);
       } catch (error) {
         flowFailed = true;
@@ -120,6 +140,7 @@ async function main() {
       }
       if (window) {
         try {
+          if (!flowFailed) await recordAndroidProgress(`reset-window:${flow}`);
           resizeEmulator("reset", "reset");
         } catch (resetError) {
           if (!flowFailed) throw resetError;
@@ -128,10 +149,12 @@ async function main() {
       }
       if (flowFailed) throw flowError;
     }
+    await recordAndroidProgress("write-suite-summary");
     await writeFile(
       path.join(REPORT_DIR, "summary.json"),
       `${JSON.stringify({ ok: true }, null, 2)}\n`,
     );
+    await recordAndroidProgress("device-assertions-completed");
   } finally {
     await new Promise<void>((resolve) => {
       server.close(() => resolve());
@@ -160,6 +183,7 @@ function resizeEmulator(size: string, density: string) {
 }
 
 async function runFlow(flow: string, fixture: Awaited<ReturnType<typeof seedFixture>>) {
+  const debugDir = path.join(REPORT_DIR, "debug", flow);
   await runProcess(
     "maestro",
     [
@@ -167,7 +191,7 @@ async function runFlow(flow: string, fixture: Awaited<ReturnType<typeof seedFixt
       "--no-ansi",
       "--flatten-debug-output",
       "--debug-output",
-      path.join(REPORT_DIR, "debug", flow),
+      debugDir,
       "--test-output-dir",
       REPORT_DIR,
       "--format",
@@ -195,7 +219,17 @@ async function runFlow(flow: string, fixture: Awaited<ReturnType<typeof seedFixt
       path.join(FLOW_DIR, `${flow}.yaml`),
     ],
     process.env,
-  );
+  ).catch(async (error: unknown) => {
+    const report = process.env.MOBILE_ANDROID_PROGRESS;
+    if (report) {
+      try {
+        await appendFile(report, await maestroFailureReceipt(debugDir));
+      } catch {
+        console.error("Could not write Android failure receipt");
+      }
+    }
+    throw error;
+  });
 }
 
 /**

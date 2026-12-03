@@ -30,14 +30,24 @@ if [[ "${R01_NATIVE_QUALIFICATION:-}" == true ]]; then
   exit "$status"
 fi
 
-exec > >(tee "$run_log") 2>&1
+(umask 077; : > "$run_log"; : > "$android_log")
+exec > "$run_log" 2>&1
 
 cleanup() {
+  local status=$? state api
   if [[ -n "$android_log_pid" ]]; then
     kill "$android_log_pid" 2>/dev/null || true
   fi
-  cp "$android_log" "$report_dir/android.log" 2>/dev/null || true
-  cp "$run_log" "$report_dir/run.log" 2>/dev/null || true
+  if (( status != 0 )); then
+    state=$(timeout 4 adb get-state 2>/dev/null || true)
+    case "$state" in device|offline|unknown) ;; *) state=unavailable ;; esac
+    api=$(timeout 4 adb shell getprop ro.build.version.sdk 2>/dev/null || true)
+    if [[ "$api" == 34 ]]; then api=yes; else api=no; fi
+    timeout 4 adb logcat -d -t 500 >> "$android_log" 2>/dev/null || true
+    printf 'ADB state: %s\nAndroid API 34: %s\n' "$state" "$api" \
+      > "$PWD/test-report/mobile-android-ci/device.txt" || true
+  fi
+  exit "$status"
 }
 trap cleanup EXIT
 
