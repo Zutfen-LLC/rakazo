@@ -35,6 +35,16 @@ const assertionLabels = new Map<string, string>([
 ]);
 
 const keyboardAssertionLabels = new Set([
+  "custom-server-ready",
+  "keyboard-cold-launch",
+  "keyboard-sign-up",
+  "keyboard-initial-inbox",
+  "keyboard-initial-composer",
+  "keyboard-restarted-inbox",
+  "keyboard-restarted-composer",
+  "keyboard-sign-out-completed",
+  "keyboard-signed-in-again-inbox",
+  "keyboard-signed-in-again-composer",
   "keyboard-custom-server-sign-in",
   "keyboard-custom-server",
   "keyboard-initial-draft",

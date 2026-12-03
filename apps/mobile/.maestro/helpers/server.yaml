@@ -15,6 +15,7 @@ appId: com.rakazo.app
 # through TextInput.onSubmitEditing while its keyboard remains focused.
 - pressKey: Enter
 - extendedWaitUntil:
+    label: custom-server-ready
     notVisible:
       id: "server-address"
     timeout: 15000
