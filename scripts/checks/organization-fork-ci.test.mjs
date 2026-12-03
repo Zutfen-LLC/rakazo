@@ -50,7 +50,7 @@ test("allowed events and reusable workflows cannot enter inherited release or de
     ci: ["push", "pull_request", "workflow_dispatch"],
     "computer-replay": ["pull_request", "workflow_dispatch"],
     "dependency-security": ["pull_request", "push", "schedule", "workflow_dispatch"],
-    "desktop-macos-screenshot": ["push", "pull_request"],
+
     "mobile-android-screenshots": ["workflow_dispatch", "pull_request"],
     "mobile-ios-simulator": ["pull_request", "workflow_dispatch"],
     "nightly-verification": ["schedule", "workflow_dispatch"],
