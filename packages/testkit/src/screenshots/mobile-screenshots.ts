@@ -20,7 +20,12 @@ import { disposableDatabaseEnv } from "../cli/postgres.js";
 import { runProcess } from "../cli/process.js";
 import { sessionCookieHeader } from "../index.js";
 import { ensureMcpServer } from "./mcp-server-fixture.js";
-import { maestroFailureReceipt } from "./mobile-maestro-diagnostics.js";
+import type { SignOutTrace } from "./mobile-maestro-diagnostics.js";
+import {
+  maestroFailureReceipt,
+  markSignOutStage,
+  signOutTraceReceipt,
+} from "./mobile-maestro-diagnostics.js";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../..");
 const REPORT_DIR = path.join(ROOT, "test-report", "mobile-screenshots");
@@ -109,12 +114,48 @@ async function main() {
 
   await recordAndroidProgress("seed-fixture");
   const fixture = await seedFixture(handles.app, handles.prisma);
+  const authTracePath = process.env.MOBILE_ANDROID_AUTH_TRACE;
+  let signOutTrace: SignOutTrace = {};
+  let signOutWrite = Promise.resolve();
+  const recordSignOutStage = async (
+    stage: Parameters<typeof markSignOutStage>[1],
+    value?: string,
+  ) => {
+    signOutTrace = markSignOutStage(signOutTrace, stage, value);
+    if (!authTracePath) return;
+    // Serialize API and Maestro writes so an older snapshot cannot overwrite a later stage.
+    signOutWrite = signOutWrite
+      .then(() => writeFile(authTracePath, signOutTraceReceipt(signOutTrace), { mode: 0o600 }))
+      .catch(() => {
+        // Diagnostics must never alter the synthetic fixture's API behavior.
+      });
+    await signOutWrite;
+  };
+  const appFetch = async (request: Request) => {
+    const url = new URL(request.url);
+    const isFixtureSignOut = request.method === "POST" && url.pathname === "/api/auth/sign-out";
+    if (!isFixtureSignOut) return handles.app.fetch(request);
+    await recordSignOutStage("Sign-out POST");
+    try {
+      const response = await handles.app.fetch(request);
+      await recordSignOutStage("Sign-out response", `http-${response.status}`);
+      return response;
+    } catch (error) {
+      await recordSignOutStage("Sign-out response", "unavailable");
+      throw error;
+    }
+  };
   const server = serve({
-    fetch: handles.app.fetch,
+    fetch: appFetch,
     hostname: "0.0.0.0",
     port: API_PORT,
   }) as Server;
-  const deviceControl = startDeviceControlServer(handles.app, handles.prisma, fixture);
+  const deviceControl = startDeviceControlServer(
+    handles.app,
+    handles.prisma,
+    fixture,
+    recordSignOutStage,
+  );
 
   try {
     await recordAndroidProgress("api-health");
@@ -241,10 +282,24 @@ function startDeviceControlServer(
   app: App,
   prisma: PrismaClient,
   fixture: Awaited<ReturnType<typeof seedFixture>>,
+  recordSignOutStage: (
+    stage: Parameters<typeof markSignOutStage>[1],
+    value?: string,
+  ) => Promise<void>,
 ): Server {
   function dispatch(method: string | undefined, route: string | undefined) {
     if (method !== "GET") return undefined;
     switch (route) {
+      case "/keyboard-trace/account-open":
+        return recordSignOutStage("Account screen");
+      case "/keyboard-trace/sign-out-button-visible":
+        return recordSignOutStage("Sign-out button");
+      case "/keyboard-trace/sign-out-tap-dispatched":
+        return recordSignOutStage("Sign-out tap", "dispatched");
+      case "/keyboard-trace/confirmation-visible":
+        return recordSignOutStage("Confirmation dialog");
+      case "/keyboard-trace/sign-in-visible":
+        return recordSignOutStage("Sign-in screen");
       case "/expand-notifications":
         return adb(["shell", "cmd", "statusbar", "expand-notifications"]);
       case "/share-text":

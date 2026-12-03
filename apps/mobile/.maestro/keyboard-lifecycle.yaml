@@ -103,14 +103,35 @@ tags:
 - takeScreenshot: "keyboard-restarted"
 - hideKeyboard
 - openLink: "rakazo:///account"
+- assertVisible:
+    text: "General"
+    label: keyboard-account-open
+- evalScript: ${output.trace = http.get(RAKAZO_DEVICE_CONTROL_URL + '/keyboard-trace/account-open')}
 - scrollUntilVisible:
     element: "Sign out"
     direction: DOWN
+- assertVisible:
+    text: "Sign out"
+    label: keyboard-sign-out-button-visible
+- evalScript: ${output.trace = http.get(RAKAZO_DEVICE_CONTROL_URL + '/keyboard-trace/sign-out-button-visible')}
 - tapOn: "Sign out"
+- evalScript: ${output.trace = http.get(RAKAZO_DEVICE_CONTROL_URL + '/keyboard-trace/sign-out-tap-dispatched')}
+- runFlow:
+    when:
+      visible: "Unsent messages"
+    commands:
+      - assertVisible:
+          text: "Unsent messages"
+          label: keyboard-unsent-confirmation
+      - assertVisible:
+          text: "Sign out anyway"
+          label: keyboard-sign-out-confirmation-visible
+      - evalScript: ${output.trace = http.get(RAKAZO_DEVICE_CONTROL_URL + '/keyboard-trace/confirmation-visible')}
 - extendedWaitUntil:
     visible: "Sign in to Rakazo"
     timeout: 15000
     label: keyboard-sign-out-completed
+- evalScript: ${output.trace = http.get(RAKAZO_DEVICE_CONTROL_URL + '/keyboard-trace/sign-in-visible')}
 - tapOn: "Email"
 - inputText: ${RAKAZO_SCREENSHOT_EMAIL}
 - tapOn: "Password"

@@ -74,7 +74,16 @@ cleanup() {
 trap cleanup EXIT
 
 export MOBILE_ANDROID_PROGRESS="$PWD/test-report/mobile-android-ci/interaction.txt"
+export MOBILE_ANDROID_AUTH_TRACE="$PWD/test-report/mobile-android-ci/auth-trace.txt"
 mkdir -p "$(dirname "$MOBILE_ANDROID_PROGRESS")"
+(umask 077; printf '%s\n' \
+  'Account screen: not-observed' \
+  'Sign-out button: not-observed' \
+  'Sign-out tap: not-observed' \
+  'Confirmation dialog: not-observed' \
+  'Sign-out POST: not-observed' \
+  'Sign-out response: not-observed' \
+  'Sign-in screen: not-observed' > "$MOBILE_ANDROID_AUTH_TRACE")
 printf 'install-apk\n' > "$MOBILE_ANDROID_PROGRESS"
 adb install -r apps/mobile/android/app/build/outputs/apk/release/app-release.apk
 printf 'device-log-setup\n' > "$MOBILE_ANDROID_PROGRESS"
