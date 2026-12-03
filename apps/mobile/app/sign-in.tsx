@@ -8,7 +8,13 @@ import {
   suggestEmailCorrection,
 } from "@rakazo/core";
 import { fetchFresh } from "@rakazo/core/query";
-import { Redirect, useFocusEffect, useLocalSearchParams, useRouter } from "expo-router";
+import {
+  Redirect,
+  useFocusEffect,
+  useLocalSearchParams,
+  useRootNavigationState,
+  useRouter,
+} from "expo-router";
 import { useCallback, useContext, useEffect, useState } from "react";
 import {
   AccessibilityInfo,
@@ -47,6 +53,7 @@ import { passkeysAvailable, signInWithPasskey } from "../lib/auth/passkey";
 import { continueWithSso } from "../lib/auth/sso";
 import { CallKeyboardContext } from "../lib/calls/call-keyboard-context";
 import { hasIncomingShare } from "../lib/composer/incoming-share";
+import { getActiveUiLocale } from "../lib/i18n/i18n";
 import { FORM_COLUMN_WIDTH } from "../lib/layout/adaptive-layout";
 import { useMobileTokens } from "../lib/native/native";
 import { queryClient, rpcQuery } from "../lib/query/query";
@@ -59,6 +66,8 @@ export default function SignIn() {
   const { t } = useLingui();
   const tokens = useMobileTokens();
   const router = useRouter();
+  const rootState = useRootNavigationState();
+  const activeRootRoute = rootState?.routes[rootState.index]?.name;
   const { mode: requestedMode } = useLocalSearchParams<{ mode?: string | string[] }>();
   const [mode, setMode] = useState<AuthMode>(() => initialAuthMode(requestedMode));
   const [name, setName] = useState("");
@@ -98,6 +107,23 @@ export default function SignIn() {
     if (ready)
       nativeAuthDiagnostic(hasSession ? "signin-ready-has-session" : "signin-ready-no-session");
   }, [ready, hasSession]);
+
+  useEffect(() => {
+    if (!ready || hasSession) return;
+    nativeAuthDiagnostic(
+      activeRootRoute === "sign-in"
+        ? "signin-root-active"
+        : activeRootRoute === undefined
+          ? "signin-root-unavailable"
+          : "signin-root-other",
+    );
+    nativeAuthDiagnostic(
+      getActiveUiLocale() === "en" ? "signin-locale-english" : "signin-locale-other",
+    );
+    nativeAuthDiagnostic(
+      mode === "in" ? "signin-mode-in" : mode === "up" ? "signin-mode-up" : "signin-mode-forgot",
+    );
+  }, [ready, hasSession, activeRootRoute, mode]);
 
   useFocusEffect(
     useCallback(() => {
@@ -285,7 +311,15 @@ export default function SignIn() {
   const fieldBackground = presented ? tokens.background : tokens.muted;
 
   return (
-    <SafeAreaView style={{ flex: 1, backgroundColor: tokens.background }}>
+    <SafeAreaView
+      testID="rakazo-auth-screen"
+      onLayout={({ nativeEvent: { layout } }) => {
+        nativeAuthDiagnostic(
+          layout.width > 0 && layout.height > 0 ? "signin-layout-nonzero" : "signin-layout-zero",
+        );
+      }}
+      style={{ flex: 1, backgroundColor: tokens.background }}
+    >
       <KeyboardAvoidingView
         enabled={!call}
         style={{ flex: 1 }}

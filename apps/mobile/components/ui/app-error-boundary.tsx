@@ -4,6 +4,7 @@ import type { ReactNode } from "react";
 import { Component } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 import { mobileTokens } from "../../lib/appearance/appearance";
+import { nativeAuthDiagnostic } from "../../lib/auth/native-auth-diagnostics";
 import { reportMobileError } from "../../lib/platform/monitoring";
 import { completeMobileStartup } from "../../lib/platform/startup";
 
@@ -19,6 +20,7 @@ export class AppErrorBoundary extends Component<Props, State> {
   }
 
   override componentDidCatch(error: Error) {
+    nativeAuthDiagnostic("app-render-boundary");
     reportMobileError(error, "react.render");
     void SplashScreen.hideAsync()
       .then(completeMobileStartup)
@@ -29,7 +31,10 @@ export class AppErrorBoundary extends Component<Props, State> {
     if (!this.state.failed) return this.props.children;
     const tokens = mobileTokens();
     return (
-      <View style={[styles.screen, { backgroundColor: tokens.background }]}>
+      <View
+        testID="rakazo-auth-error"
+        style={[styles.screen, { backgroundColor: tokens.background }]}
+      >
         <Text accessibilityRole="header" style={[styles.title, { color: tokens.foreground }]}>
           {t`Could not load`}
         </Text>

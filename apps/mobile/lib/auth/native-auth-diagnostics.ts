@@ -13,6 +13,17 @@ export const nativeAuthDiagnosticStages = [
   "signin-focused",
   "signin-ready-no-session",
   "signin-ready-has-session",
+  "signin-root-active",
+  "signin-root-other",
+  "signin-root-unavailable",
+  "signin-locale-english",
+  "signin-locale-other",
+  "signin-mode-in",
+  "signin-mode-up",
+  "signin-mode-forgot",
+  "signin-layout-nonzero",
+  "signin-layout-zero",
+  "app-render-boundary",
 ] as const;
 export type NativeAuthDiagnosticStage = (typeof nativeAuthDiagnosticStages)[number];
 const allowed = new Set<string>(nativeAuthDiagnosticStages);

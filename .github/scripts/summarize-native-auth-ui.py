@@ -31,9 +31,19 @@ def receipt(xml):
         for node in root.iter()
         for attribute in ("text", "content-desc")
     }
+    classifications = {key: value in values for key, value in LABELS.items()}
+    ids = {node.attrib.get("resource-id", "") for node in root.iter()}
+    classifications.update({
+        "signin-root-id": "rakazo-auth-screen" in ids,
+        "render-fallback-id": "rakazo-auth-error" in ids,
+        "render-fallback-title": "Could not load" in values,
+        "render-fallback-action": "Try again" in values,
+        "hierarchy-has-nodes": any(node.tag == "node" for node in root.iter()),
+        "hierarchy-has-text": any(values),
+    })
     return "UI hierarchy available: yes\n" + "".join(
-        f"{key}: {'observed' if value in values else 'not-observed'}\n"
-        for key, value in LABELS.items()
+        f"{key}: {'observed' if present else 'not-observed'}\n"
+        for key, present in classifications.items()
     )
 
 

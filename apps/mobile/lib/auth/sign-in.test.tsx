@@ -32,6 +32,7 @@ vi.mock("expo-router", () => ({
     return null;
   },
   useRouter: () => router,
+  useRootNavigationState: () => ({ index: 0, routes: [{ name: "sign-in" }] }),
   useLocalSearchParams: () => route,
   useFocusEffect: (effect: () => void) => {
     server.refocus = effect;

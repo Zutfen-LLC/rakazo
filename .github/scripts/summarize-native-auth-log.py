@@ -10,6 +10,16 @@ STAGES = (
     "account-signout-started", "account-signout-resolved", "account-signout-rejected",
     "navigation-dispatched", "signin-mounted", "signin-focused",
     "signin-ready-no-session", "signin-ready-has-session",
+    "signin-root-active", "signin-root-other", "signin-root-unavailable",
+    "signin-locale-english", "signin-locale-other",
+    "signin-mode-in", "signin-mode-up", "signin-mode-forgot",
+    "signin-layout-nonzero", "signin-layout-zero", "app-render-boundary",
+)
+SNAPSHOT_GROUPS = (
+    {"signin-root-active", "signin-root-other", "signin-root-unavailable"},
+    {"signin-locale-english", "signin-locale-other"},
+    {"signin-mode-in", "signin-mode-up", "signin-mode-forgot"},
+    {"signin-layout-nonzero", "signin-layout-zero"},
 )
 MARKER = re.compile(r"\[NATIVE_AUTH_DIAG\] ([a-z-]+)\r?$")
 
@@ -23,6 +33,10 @@ def receipt(lines):
         stage = match[1]
         if stage == "account-signout-started":
             observed.clear()
+        # Snapshot groups describe their latest state, not every historical state.
+        for group in SNAPSHOT_GROUPS:
+            if stage in group:
+                observed.difference_update(group)
         observed.add(stage)
     return "".join(
         f"{stage}: {'observed' if stage in observed else 'not-observed'}\n"
