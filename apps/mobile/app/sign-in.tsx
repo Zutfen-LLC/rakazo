@@ -48,7 +48,7 @@ import {
 } from "../lib/auth/api-auth";
 import type { AuthMode } from "../lib/auth/auth-routing";
 import { initialAuthMode } from "../lib/auth/auth-routing";
-import { nativeAuthDiagnostic } from "../lib/auth/native-auth-diagnostics";
+import { nativeAuthDiagnostic, nativeAuthRootStage } from "../lib/auth/native-auth-diagnostics";
 import { passkeysAvailable, signInWithPasskey } from "../lib/auth/passkey";
 import { continueWithSso } from "../lib/auth/sso";
 import { CallKeyboardContext } from "../lib/calls/call-keyboard-context";
@@ -67,7 +67,7 @@ export default function SignIn() {
   const tokens = useMobileTokens();
   const router = useRouter();
   const rootState = useRootNavigationState();
-  const activeRootRoute = rootState?.routes[rootState.index]?.name;
+  const rootStage = nativeAuthRootStage(rootState);
   const { mode: requestedMode } = useLocalSearchParams<{ mode?: string | string[] }>();
   const [mode, setMode] = useState<AuthMode>(() => initialAuthMode(requestedMode));
   const [name, setName] = useState("");
@@ -110,20 +110,14 @@ export default function SignIn() {
 
   useEffect(() => {
     if (!ready || hasSession) return;
-    nativeAuthDiagnostic(
-      activeRootRoute === "sign-in"
-        ? "signin-root-active"
-        : activeRootRoute === undefined
-          ? "signin-root-unavailable"
-          : "signin-root-other",
-    );
+    nativeAuthDiagnostic(rootStage);
     nativeAuthDiagnostic(
       getActiveUiLocale() === "en" ? "signin-locale-english" : "signin-locale-other",
     );
     nativeAuthDiagnostic(
       mode === "in" ? "signin-mode-in" : mode === "up" ? "signin-mode-up" : "signin-mode-forgot",
     );
-  }, [ready, hasSession, activeRootRoute, mode]);
+  }, [ready, hasSession, rootStage, mode]);
 
   useFocusEffect(
     useCallback(() => {

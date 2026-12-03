@@ -32,7 +32,10 @@ vi.mock("expo-router", () => ({
     return null;
   },
   useRouter: () => router,
-  useRootNavigationState: () => ({ index: 0, routes: [{ name: "sign-in" }] }),
+  useRootNavigationState: () => ({
+    index: 0,
+    routes: [{ name: "__root", state: { index: 0, routes: [{ name: "sign-in" }] } }],
+  }),
   useLocalSearchParams: () => route,
   useFocusEffect: (effect: () => void) => {
     server.refocus = effect;
@@ -236,6 +239,19 @@ async function press(label: string) {
 function expectBefore(first: Element, second: Element) {
   expect(first.compareDocumentPosition(second) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 }
+
+it("classifies the app route inside Expo's generated root wrapper", async () => {
+  vi.stubEnv("EXPO_PUBLIC_NATIVE_AUTH_DIAGNOSTICS", "true");
+  const info = vi.spyOn(console, "info").mockImplementation(() => {});
+  try {
+    await render();
+    expect(info).toHaveBeenCalledWith("[NATIVE_AUTH_DIAG] signin-root-active");
+    expect(info).not.toHaveBeenCalledWith("[NATIVE_AUTH_DIAG] signin-root-other");
+  } finally {
+    info.mockRestore();
+    vi.unstubAllEnvs();
+  }
+});
 
 it.each(["in", "up"])("offers a provider before the email form in %s mode", async (mode) => {
   route.mode = mode;

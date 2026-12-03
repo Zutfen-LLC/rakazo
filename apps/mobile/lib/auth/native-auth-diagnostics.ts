@@ -30,6 +30,25 @@ const allowed = new Set<string>(nativeAuthDiagnosticStages);
 export function isNativeAuthDiagnosticStage(value: string): value is NativeAuthDiagnosticStage {
   return allowed.has(value);
 }
+type AuthNavigationState = {
+  index?: number;
+  routes?: readonly { name: string; state?: AuthNavigationState }[];
+};
+
+/** Expo 58 adds a generated __root slot outside the app's own root navigator. */
+export function nativeAuthRootStage(
+  state: AuthNavigationState | undefined,
+): NativeAuthDiagnosticStage {
+  for (let depth = 0; depth < 8; depth++) {
+    const route = state?.routes?.[state.index ?? 0];
+    if (!route) return "signin-root-unavailable";
+    if (route.name !== "__root")
+      return route.name === "sign-in" ? "signin-root-active" : "signin-root-other";
+    state = route.state;
+  }
+  return "signin-root-unavailable";
+}
+
 export function nativeAuthDiagnostic(stage: NativeAuthDiagnosticStage): void {
   if (
     process.env.EXPO_PUBLIC_NATIVE_AUTH_DIAGNOSTICS === "true" &&

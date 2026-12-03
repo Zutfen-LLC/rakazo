@@ -50,6 +50,22 @@ record_keyboard_state() {
   printf 'Window focus: %s\nIME service state: %s\n' "$focus" "$ime"
 }
 
+# This frame can contain synthetic fixture UI, unlike the content-free receipts.
+# Never capture an arbitrary endpoint, a login form before clearing, or an old sign-in mount.
+capture_post_signout_frame() {
+  local stages=$1 frame=$2 marker
+  if [[ "${CI:-}" != 1 || "${EXPO_PUBLIC_NATIVE_AUTH_DIAGNOSTICS:-}" != true ||
+        "${EXPO_PUBLIC_API_URL:-}" != http://10.0.2.2:3110 ]]; then return 0; fi
+  for marker in local-session-clear-success account-signout-started account-signout-resolved signin-mounted signin-ready-no-session; do
+    if ! grep -Fxq "$marker: observed" "$stages"; then return 0; fi
+  done
+  if timeout 4 adb exec-out screencap -p > "$frame.partial" 2>/dev/null && [[ -s "$frame.partial" ]]; then
+    mv "$frame.partial" "$frame"
+  else
+    rm -f "$frame.partial"
+  fi
+}
+
 cleanup() {
   local status=$? state api
   if [[ -n "$android_log_pid" ]]; then
@@ -80,6 +96,8 @@ cleanup() {
       fi
     } > "$PWD/test-report/mobile-android-ci/native-auth-ui.txt" || true
     timeout 4 adb shell rm -f /sdcard/rakazo-ci-auth.xml >/dev/null 2>&1 || true
+    capture_post_signout_frame "$PWD/test-report/mobile-android-ci/native-auth-stages.txt" \
+      "$PWD/test-report/mobile-android-ci/post-signout-fixture.png" || true
   fi
   exit "$status"
 }
