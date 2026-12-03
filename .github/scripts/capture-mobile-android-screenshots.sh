@@ -33,6 +33,23 @@ fi
 (umask 077; : > "$run_log"; : > "$android_log")
 exec > "$run_log" 2>&1
 
+record_keyboard_state() {
+  local window_dump ime_dump focus=unavailable ime=unavailable
+  window_dump=$(timeout 4 adb shell dumpsys window 2>/dev/null || true)
+  ime_dump=$(timeout 4 adb shell dumpsys input_method 2>/dev/null || true)
+  if grep -Eq '^[[:space:]]*mCurrentFocus=Window\{[^}]*[[:space:]]com\.rakazo\.app/' <<< "$window_dump"; then
+    focus=rakazo
+  elif grep -Eq '^[[:space:]]*mCurrentFocus=' <<< "$window_dump"; then
+    focus=other-or-none
+  fi
+  if grep -Eq '^[[:space:]]*mInputShown=true([[:space:]]|$)' <<< "$ime_dump"; then
+    ime=shown
+  elif grep -Eq '^[[:space:]]*mInputShown=false([[:space:]]|$)' <<< "$ime_dump"; then
+    ime=hidden
+  fi
+  printf 'Window focus: %s\nIME service state: %s\n' "$focus" "$ime"
+}
+
 cleanup() {
   local status=$? state api
   if [[ -n "$android_log_pid" ]]; then
@@ -43,9 +60,14 @@ cleanup() {
     case "$state" in device|offline|unknown) ;; *) state=unavailable ;; esac
     api=$(timeout 4 adb shell getprop ro.build.version.sdk 2>/dev/null || true)
     if [[ "$api" == 34 ]]; then api=yes; else api=no; fi
+    {
+      printf 'ADB state: %s\nAndroid API 34: %s\n' "$state" "$api"
+      if [[ -n "${MOBILE_ANDROID_PROGRESS:-}" ]] &&
+        grep -Fxq 'maestro:keyboard-lifecycle' "$MOBILE_ANDROID_PROGRESS"; then
+        record_keyboard_state
+      fi
+    } > "$PWD/test-report/mobile-android-ci/device.txt" || true
     timeout 4 adb logcat -d -t 500 >> "$android_log" 2>/dev/null || true
-    printf 'ADB state: %s\nAndroid API 34: %s\n' "$state" "$api" \
-      > "$PWD/test-report/mobile-android-ci/device.txt" || true
   fi
   exit "$status"
 }

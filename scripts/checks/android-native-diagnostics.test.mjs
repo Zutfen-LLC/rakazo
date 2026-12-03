@@ -22,12 +22,22 @@ test("preserves the native suite status and retains private logs plus a bounded 
   mkdirSync(runner);
   writeFileSync(
     path.join(bin, "adb"),
-    '#!/bin/bash\ncase "$*" in "get-state") echo device;; "shell getprop ro.build.version.sdk") echo 34;; "logcat -d -t 500") echo private-device-output;; esac\n',
+    `#!/bin/bash
+case "$*" in
+  "get-state") echo device;;
+  "shell getprop ro.build.version.sdk") echo 34;;
+  "shell dumpsys window") echo '  mCurrentFocus=Window{private-window-id u0 com.rakazo.app/.MainActivity}';;
+  "shell dumpsys input_method") printf '  mInputShown=true\n  private-input-text\n';;
+  "logcat -d -t 500") echo private-device-output;;
+esac
+`,
     { mode: 0o700 },
   );
-  writeFileSync(path.join(bin, "pnpm"), "#!/bin/bash\necho private-test-output\nexit 47\n", {
-    mode: 0o700,
-  });
+  writeFileSync(
+    path.join(bin, "pnpm"),
+    '#!/bin/bash\nprintf "maestro:keyboard-lifecycle\\n" > "$MOBILE_ANDROID_PROGRESS"\necho private-test-output\nexit 47\n',
+    { mode: 0o700 },
+  );
   const result = spawnSync("bash", [capture], {
     cwd: root,
     env: {
@@ -51,7 +61,7 @@ test("preserves the native suite status and retains private logs plus a bounded 
   );
   assert.equal(
     readFileSync(path.join(root, "test-report/mobile-android-ci/device.txt"), "utf8"),
-    "ADB state: device\nAndroid API 34: yes\n",
+    "ADB state: device\nAndroid API 34: yes\nWindow focus: rakazo\nIME service state: shown\n",
   );
   assert.equal(existsSync(path.join(root, "test-report/mobile-screenshots/android.log")), false);
 });
