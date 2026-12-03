@@ -68,6 +68,8 @@ cleanup() {
       fi
     } > "$PWD/test-report/mobile-android-ci/device.txt" || true
     timeout 4 adb logcat -d -t 500 >> "$android_log" 2>/dev/null || true
+    python3 .github/scripts/summarize-native-auth-log.py "$android_log" \
+      > "$PWD/test-report/mobile-android-ci/native-auth-stages.txt" || true
   fi
   exit "$status"
 }

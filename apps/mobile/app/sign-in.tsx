@@ -42,6 +42,7 @@ import {
 } from "../lib/auth/api-auth";
 import type { AuthMode } from "../lib/auth/auth-routing";
 import { initialAuthMode } from "../lib/auth/auth-routing";
+import { nativeAuthDiagnostic } from "../lib/auth/native-auth-diagnostics";
 import { passkeysAvailable, signInWithPasskey } from "../lib/auth/passkey";
 import { continueWithSso } from "../lib/auth/sso";
 import { CallKeyboardContext } from "../lib/calls/call-keyboard-context";
@@ -89,8 +90,18 @@ export default function SignIn() {
     setEmailStep(false);
   }, [apiBase]);
 
+  useEffect(() => {
+    nativeAuthDiagnostic("signin-mounted");
+  }, []);
+
+  useEffect(() => {
+    if (ready)
+      nativeAuthDiagnostic(hasSession ? "signin-ready-has-session" : "signin-ready-no-session");
+  }, [ready, hasSession]);
+
   useFocusEffect(
     useCallback(() => {
+      nativeAuthDiagnostic("signin-focused");
       setApiBase(currentApiBase());
     }, []),
   );

@@ -38,6 +38,7 @@ import {
 import { authResponseErrorText, sessionSaveErrorText } from "../api/user-error";
 import { getActiveUiLocale } from "../i18n/i18n";
 import { resumeLiveNotifications } from "../notifications/live-notifications";
+import { nativeAuthDiagnostic } from "./native-auth-diagnostics";
 
 async function postAuth(path: string, input: object, apiBase = currentApiBase()) {
   return fetchMobileJson<unknown>(
@@ -289,14 +290,19 @@ export async function signOut() {
   // The local session clears first: a server that accepts the connection but never answers
   // must not keep this device signed in for the delivery's request timeout.
   const sessionCleared = await clearSessionToken();
+  nativeAuthDiagnostic(
+    sessionCleared ? "local-session-clear-success" : "local-session-clear-failure",
+  );
   const spaceCleared = await clearSpace();
+  nativeAuthDiagnostic(spaceCleared ? "space-clear-success" : "space-clear-failure");
   if (!sessionCleared || !spaceCleared) throw new Error(t`Could not clear the local session`);
   // Delivery waits on the same silent server, so it cannot hold the visible sign-out either.
   // The persisted record covers an attempt that dies with the process.
   if (revocation.token) void deliverSignOutRecord(revocation, persisted);
   // A switch that rolled back can leave a copy kept for this server, which launch would sign in with.
-  if (!(await revokeServerSession(apiBase, revocation.headers)))
-    throw new Error(t`Could not clear the local session`);
+  const revoked = await revokeServerSession(apiBase, revocation.headers);
+  nativeAuthDiagnostic(revoked ? "saved-server-revoke-success" : "saved-server-revoke-failure");
+  if (!revoked) throw new Error(t`Could not clear the local session`);
 }
 export async function deleteAccount(password?: string, token?: string) {
   // No push unregistration: deleting the user removes the registrations on the server,
