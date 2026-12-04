@@ -10,7 +10,9 @@ import {
   postgresAvailable,
   readStoredRequest,
 } from "@rakazo/adapters/external-execution-test-support";
+import { ExternalExecutionObservation } from "@rakazo/contracts";
 import { abortableDelay, deadlineSignal, withAbort } from "@rakazo/core";
+import { readJsonColumn } from "@rakazo/db";
 import { redactSensitiveText } from "@rakazo/logging";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { NativeQualificationCase, Worker } from "./native-qualification.test-support.js";
@@ -62,6 +64,7 @@ describeNative("native external execution through the actual bot and Graphile wo
       try {
         if (qualificationPrepared && f) {
           const execution = await f.db.externalExecution.findFirst();
+          const outcomes = await f.db.externalExecutionOutcome.findMany();
           await qualificationHooks!.recordQualificationEvidence(
             "native-positive-originating-turn",
             {
@@ -82,15 +85,19 @@ describeNative("native external execution through the actual bot and Graphile wo
                 where: { id: f.a.runId },
                 select: { id: true, status: true, taskId: true },
               }),
-              outcomes: await f.db.externalExecutionOutcome.findMany({
-                select: {
-                  id: true,
-                  version: true,
-                  outcome: true,
-                  effectCertainty: true,
-                  sourceVersion: true,
-                },
-              }),
+              outcomes: outcomes.map((outcome) => ({
+                id: outcome.id,
+                version: outcome.version,
+                outcome: outcome.outcome,
+                effectCertainty: outcome.effectCertainty,
+                sourceVersion: outcome.sourceVersion,
+                runtime: readJsonColumn(
+                  ExternalExecutionObservation,
+                  outcome.evidence,
+                  { table: "external_execution_outcomes", column: "evidence", id: outcome.id },
+                  "reject",
+                ).runtime,
+              })),
               decisions: await f.db.externalExecutionDecision.findMany({
                 select: { id: true, runId: true, botId: true, kind: true, outcomeVersion: true },
               }),
@@ -182,6 +189,16 @@ describeNative("native external execution through the actual bot and Graphile wo
     const execution = await f.db.externalExecution.findFirstOrThrow();
     // The isolated provider must hold completion long enough to observe this invariant.
     expect(execution.outcomeVersion).toBe(0);
+    if (qualificationPrepared)
+      await qualificationHooks!.recordQualificationEvidence("native-positive-originating-turn", {
+        phase: "positive-origin-ended",
+        expected: { originEndedBeforeNativeTerminal: true },
+        execution: { id: execution.id, outcomeVersion: execution.outcomeVersion },
+        originatingRun: await f.db.run.findUniqueOrThrow({
+          where: { id: f.a.runId },
+          select: { id: true, status: true },
+        }),
+      });
     await waitForWorker(
       async () =>
         expect(
@@ -201,6 +218,14 @@ describeNative("native external execution through the actual bot and Graphile wo
     });
     expect(outcome.outcome).toBe("success");
     expect(outcome.effectCertainty).toBe("unknown");
+    expect(
+      readJsonColumn(
+        ExternalExecutionObservation,
+        outcome.evidence,
+        { table: "external_execution_outcomes", column: "evidence", id: outcome.id },
+        "reject",
+      ).runtime,
+    ).toMatchObject({ provider: expect.any(String), model: expect.any(String) });
     expect(await f.db.externalExecutionFixtureReceipt.count()).toBe(0);
     expect(
       (
