@@ -42,10 +42,13 @@ container logs, default no-new-privileges, and the kernel NAT path instead of Do
    from Cloudflare's [published IP ranges](https://www.cloudflare.com/ips/); reconcile those ranges
    whenever Cloudflare publishes a change. A Cloudflare Tunnel can replace the public web listeners.
 2. Clone the repository on the VM and create a root `.env` with production-only values. At minimum set
-   `POSTGRES_PASSWORD`, `BETTER_AUTH_SECRET`, `ENCRYPTION_KEY`, `SCREEN_PROXY_SECRET`,
-   `OPENROUTER_API_KEY`, the API key for your selected sandbox provider,
+   `POSTGRES_PASSWORD`, `POSTGRES_APP_PASSWORD`, `BETTER_AUTH_SECRET`, `ENCRYPTION_KEY`,
+   `SCREEN_PROXY_SECRET`, `OPENROUTER_API_KEY`, the API key for your selected sandbox provider,
    `RAKAZO_HOST`, and the three public origins. Set `RAKAZO_DEPLOY_DIR` when the checkout is not at
-   the supported Linux default, `/srv/rakazo`. Use URL-safe random values for database credentials.
+   the supported Linux default, `/srv/rakazo`. Use distinct URL-safe random values for
+   `POSTGRES_PASSWORD` and `POSTGRES_APP_PASSWORD`. For a new database, set
+   `POSTGRES_APP_USER=rakazo_runtime`. On existing databases, keep the current runtime selection
+   and follow the [operator cutover](./memory-lifecycle.md#existing-database) separately.
    If you enable the `updater` profile, also set a dedicated `RAKAZO_UPDATER_TOKEN` (at least 32
    characters) that differs from `BETTER_AUTH_SECRET`, `SANDBOX_SUPERVISOR_TOKEN`, and
    `SCREEN_PROXY_SECRET`.
@@ -74,9 +77,12 @@ RAKAZO_IMAGE_TAG=local
 # RAKAZO_UPDATER_TOKEN=replace-with-32-plus-character-updater-token
 ```
 
-4. Build the images from your checkout and start the stack, then verify its public health endpoint:
+4. Pull the database and proxy images, build the app images from your checkout and start the stack,
+   then verify its public health endpoint:
 
 ```bash
+docker compose --env-file .env -f infra/compose/docker-compose.prod.yml \
+  pull --ignore-buildable
 docker compose --env-file .env -f infra/compose/docker-compose.prod.yml \
   build --build-arg GIT_SHA="$(git rev-parse HEAD)"
 docker compose --env-file .env -f infra/compose/docker-compose.prod.yml \
@@ -84,9 +90,11 @@ docker compose --env-file .env -f infra/compose/docker-compose.prod.yml \
 curl --fail https://app.example.com/health
 ```
 
-**Build, do not pull, for a first deployment.** `RAKAZO_IMAGE_TAG` ships as `local`, a tag no
-registry serves, so the commands above build `api`, `worker`, and `web` from the checkout you just
-cloned. The opt-in command under [Updater sidecar](./self-host-upgrading.md#updater-sidecar) builds `updater` when needed.
+**Build the app images, do not pull them, for a first deployment.** `RAKAZO_IMAGE_TAG` ships as
+`local`, a tag no registry serves, so the commands above build `api`, `worker`, and `web` from the
+checkout you just cloned. `pull --ignore-buildable` fetches only Postgres and Caddy, which are not
+built. The opt-in command under [Updater sidecar](./self-host-upgrading.md#updater-sidecar) builds
+`updater` when needed.
 
 The public `/health` only reports liveness. Runtime, sandbox, and revision details stay on the API
 port at `/internal/health`, which the edge does not route:
@@ -150,6 +158,7 @@ The guard does not protect arbitrary direct `ufw` commands or SSH daemon configu
 
 ## Deploying from CI
 
+Install Node.js 18 or newer on the deploy host for local Compose configuration checks.
 To deploy from CI, install `infra/compose/deploy-launcher.sh` as `/usr/local/sbin/rakazo-deploy-main`
 and give CI a key restricted to it in the deploy user's `authorized_keys`
 (`restrict,command="/usr/local/sbin/rakazo-deploy-main" ssh-ed25519 …`). CI deploys a main commit
@@ -175,9 +184,12 @@ previous app images (the previous ones tagged `rakazo-rollback`), removes untagg
 trims the build cache that fallback builds leave to `RAKAZO_DEPLOY_BUILD_CACHE_GB` (8 GB by default).
 For a checkout outside `/srv/rakazo`, put `RAKAZO_DEPLOY_DIR=/absolute/path` (and any of these
 settings) in a root-owned `/etc/rakazo/deploy.env` readable by the deploy user. The launcher runs
-`infra/compose/deploy-main.sh` from `origin/main`, so deploy changes apply on the next deploy; only
-a change to the launcher itself needs
+`infra/compose/deploy-main.sh` from the selected revision. For deployments that cannot prove
+legacy database authority, the launcher only runs the deploy driver it was built with. Install
+the new launcher if that driver changes, using
 `sudo install -m 0755 infra/compose/deploy-launcher.sh /usr/local/sbin/rakazo-deploy-main`.
+The driver verifies the effective migration command and locally selected images before rollout;
+an unlabeled app image is not accepted as a recovery image for a protected database.
 
 ## Docker computers on the production stack
 

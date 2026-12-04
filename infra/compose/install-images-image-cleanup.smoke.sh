@@ -30,6 +30,10 @@ for a in "$@"; do
   case "$a" in
     --help) echo "--pull --wait --wait-timeout"; exit 0 ;;
     config)
+      if [[ " $* " == *" --format json "* ]]; then
+        echo '{"services":{"postgres":{"environment":{"POSTGRES_USER":"rakazo","POSTGRES_DB":"rakazo"}},"api":{"environment":{"DATABASE_URL":"postgres://rakazo_app@postgres:5432/rakazo"}}}}'
+        exit 0
+      fi
       if [[ " $* " == *" --images "* ]]; then
         printf '%s\n' \
           ghcr.io/elie222/rakazo/app:edge \

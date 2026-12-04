@@ -57,6 +57,35 @@ function firstPartyImageNames(value: unknown): string[] {
  * an in-stack supervisor (app image + docker.sock) that stays unpublished on the host.
  */
 describe("the images compose file", () => {
+  it("uses one runtime identity across the published and checkout Compose paths", () => {
+    for (const variant of ["", ".prod", ".images", ".standalone"]) {
+      const file = path.join(repoRoot, `infra/compose/docker-compose${variant}.yml`);
+      const stack = parse(readFileSync(file, "utf8"), { merge: true });
+      const { api, worker, migrate, postgres } = stack.services;
+      expect(migrate.environment.DATABASE_URL).toContain(
+        interpolated("POSTGRES_APP_USER", "rakazo_app"),
+      );
+      for (const service of [api, worker]) {
+        expect(service.environment.DATABASE_URL).toBe(migrate.environment.DATABASE_URL);
+        expect(service.environment).not.toHaveProperty("DATABASE_MIGRATION_URL");
+        expect(service.environment.REALTIME_DATABASE_URL).toBeNull();
+      }
+      expect(postgres.configs).toContainEqual({
+        source: "fresh_database_roles",
+        target: "/docker-entrypoint-initdb.d/10-rakazo-fresh-roles.sql",
+      });
+      expect(postgres.environment.POSTGRES_APP_USER).toBe(
+        interpolated("POSTGRES_APP_USER", "rakazo_app"),
+      );
+      expect(migrate.environment.RAKAZO_COMPOSE_RUNTIME_ROLE).toBe(
+        postgres.environment.POSTGRES_APP_USER,
+      );
+      expect(stack.configs.fresh_database_roles.content).toBe(
+        parse(readFileSync(composeFile, "utf8")).configs.fresh_database_roles.content,
+      );
+    }
+  });
+
   it("runs postgres, app roles, supervisor, and a published computer image", () => {
     expect(Object.keys(compose.services).sort()).toEqual([
       "api",
@@ -65,6 +94,7 @@ describe("the images compose file", () => {
       "migrate",
       "postgres",
       "supervisor",
+      "tailscale",
       "tailscale-ingress",
       "updater",
       "web",

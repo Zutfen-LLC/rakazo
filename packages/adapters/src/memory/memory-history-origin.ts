@@ -2,7 +2,8 @@ import { createHash } from "node:crypto";
 import type { AdapterContext, SemanticMemoryProvider } from "@rakazo/adapter-kit";
 import { deadlineSignal } from "@rakazo/core";
 import type { PrismaClient } from "@rakazo/db";
-import { runAsSystem } from "@rakazo/db";
+import { isOwnerRole, runAsSystem, runAsSystemInTransaction } from "@rakazo/db";
+import { ACCOUNT_MEMORY_PROVIDER_KIND } from "./account-memory-provider.js";
 
 export function secretVersion(ciphertext: string): string {
   return createHash("sha256").update(ciphertext).digest("hex");
@@ -25,6 +26,7 @@ export async function removeRetiredMemoryHistory(
     provider: string;
     settings: unknown;
     secret: { id: string; ciphertext: string };
+    accountOwned: boolean;
   }) => Promise<SemanticMemoryProvider | null>,
 ): Promise<HistoryCleanupResult> {
   // Only records retired by the source transaction are executable. Queue or caller parameters
@@ -65,14 +67,36 @@ export async function removeRetiredMemoryHistory(
           await set("ambiguous");
           return "blocked";
         }
-        const [secret] = await tx.$queryRaw<
-          Array<{ id: string; ciphertext: string; remainingMs: number }>
-        >`
+        type OriginSecret = { id: string; ciphertext: string; remainingMs: number };
+        const accountOwned = item.secretKind === ACCOUNT_MEMORY_PROVIDER_KIND;
+        let secret: OriginSecret | undefined;
+        if (accountOwned) {
+          const [owner] = await tx.$queryRaw<Array<{ role: string }>>`
+            SELECT role FROM space_members WHERE "spaceId" = ${item.spaceId}
+            AND "userId" = ${item.accountSecretOwnerId} FOR SHARE
+          `;
+          if (owner && isOwnerRole(owner.role)) {
+            [secret] = await runAsSystemInTransaction(
+              tx,
+              "open an exact account memory cleanup origin",
+              () =>
+                tx.$queryRaw<OriginSecret[]>`
+                SELECT id, ciphertext,
+                  GREATEST(0, LEAST(30000, COALESCE(FLOOR(EXTRACT(EPOCH FROM ("memoryCleanupUntil" - clock_timestamp())) * 1000), 30000)))::integer AS "remainingMs"
+                FROM secrets WHERE id = ${item.secretId} AND "userId" = ${item.accountSecretOwnerId}
+                AND "spaceId" IS NULL AND "organizationId" IS NULL AND kind = ${ACCOUNT_MEMORY_PROVIDER_KIND}
+                FOR SHARE
+              `,
+            );
+          }
+        } else {
+          [secret] = await tx.$queryRaw<OriginSecret[]>`
         SELECT id, ciphertext,
           GREATEST(0, LEAST(30000, COALESCE(FLOOR(EXTRACT(EPOCH FROM ("memoryCleanupUntil" - clock_timestamp())) * 1000), 30000)))::integer AS "remainingMs"
         FROM secrets WHERE id = ${item.secretId} AND "spaceId" = ${item.spaceId}
           AND kind = ${item.secretKind} FOR SHARE
       `;
+        }
         if (
           !secret ||
           secret.remainingMs <= 0 ||
@@ -82,7 +106,12 @@ export async function removeRetiredMemoryHistory(
           return "blocked";
         }
         const signal = deadlineSignal(secret.remainingMs, context.signal);
-        const provider = await open({ provider: item.provider, settings: item.settings, secret });
+        const provider = await open({
+          provider: item.provider,
+          settings: item.settings,
+          secret,
+          accountOwned,
+        });
         if (!provider || signal.aborted) return "retry";
         const capabilities = provider.describe().capabilities;
         if (

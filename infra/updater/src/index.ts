@@ -10,7 +10,6 @@ import type { ComposeUpdateStep } from "@rakazo/core";
 import {
   chooseUpdateStrategy,
   commitImageTag,
-  composeUpArgv,
   composeUpdatePlan,
   DEFAULT_UPDATE_REMOTE,
   forkImageTag,
@@ -24,7 +23,6 @@ import {
   normalizeUpdateBranch,
   OFFICIAL_REPO_URL,
   OFFICIAL_SERVER_IMAGE,
-  PREVIOUS_IMAGE_TAG_ENV,
   parseGitNameOnly,
   parseGitStatusPorcelain,
   parseLsRemoteReleases,
@@ -37,18 +35,16 @@ import {
 } from "@rakazo/core";
 import { hasValidBearerToken } from "@rakazo/core/node/secrets-guard";
 import type { Logger } from "@rakazo/logging";
-import { bestEffort, SERVICE_NAMES } from "@rakazo/logging";
+import { SERVICE_NAMES } from "@rakazo/logging";
 import { createRootLogger } from "@rakazo/logging/axiom";
 import { requestLogging } from "@rakazo/logging/hono";
 import type { Context } from "hono";
 import { Hono } from "hono";
+import { resolveRuntimeAuthority } from "./runtime-authority.js";
 import type { ComputerTagChange } from "./runtime-state.js";
 import {
   COMPUTER_TAG_ENV,
-  cacheComputerImage,
   cacheRuntimeBaseline,
-  PREVIOUS_COMPUTER_TAG_ENV,
-  pruneUpdateImages,
   readManualComputer,
   readRollbackComputer,
   readScheduledComputer,
@@ -58,9 +54,9 @@ import { applyStableUpdate, startUpdateSchedule } from "./schedule.js";
 
 export { applyStableUpdate } from "./schedule.js";
 
+import { createUpdateExecutor } from "./update-execution.js";
 import type { UpdaterConfig } from "./updater-logic.js";
 import {
-  missingSecretAssignments,
   readTagState,
   resolveUpdaterConfig,
   scheduledImageEnvironment,
@@ -219,6 +215,17 @@ export function createUpdaterApp(
     projectName: config.projectName,
     services: config.updateServices,
   };
+  const execute = createUpdateExecutor({
+    config,
+    composeTarget,
+    run,
+    git,
+    readEnvFile,
+    writeEnvAssignments,
+    runStep,
+    restoreCheckoutArgv,
+  });
+
   let running = false;
   let planInFlight: Promise<unknown> | null = null;
   /** Survives API recreate so Settings can confirm apply after the proxy drops. */
@@ -620,9 +627,16 @@ export function createUpdaterApp(
               repoIdentity(checkout.remoteUrl) !== repoIdentity(request.repoUrl),
           });
 
+    const currentAuthority = await resolveRuntimeAuthority(
+      envContents,
+      run,
+      composeTarget,
+      config.deployDir,
+    );
     return rememberRun(
       await execute({
         request,
+        currentAuthority,
         recoveryAllowed,
         imageEnvironment,
         computerTags,
@@ -659,9 +673,16 @@ export function createUpdaterApp(
     const steps = composeUpdatePlan({ strategy: "pull", target: composeTarget }).filter(
       (step) => step.id !== "pull",
     );
+    const currentAuthority = await resolveRuntimeAuthority(
+      env,
+      run,
+      composeTarget,
+      config.deployDir,
+    );
     return rememberRun(
       await execute({
         request: { repoUrl: "", branch: "" },
+        currentAuthority,
         recoveryAllowed: computerTags?.sourceAvailable !== false,
         computerTags,
         strategy: "pull",
@@ -683,215 +704,6 @@ export function createUpdaterApp(
     return record;
   }
 
-  /**
-   * Pins the tag, runs the plan, and un-pins it again if the run failed, so a failed update never
-   * leaves the deployment's `.env` pointing at an image the host does not have.
-   */
-  async function execute(input: {
-    request: { repoUrl: string; branch: string };
-    strategy: "pull" | "build";
-    recoveryAllowed?: boolean;
-    imageEnvironment?: Record<string, string>;
-    computerTags?: ComputerTagChange;
-    fromTag: string;
-    originalPreviousTag: string | null;
-    toTag: string | null;
-    fromCommit: string | null;
-    fromBranch: string | null;
-    toCommit: string | null;
-    restoreRemoteUrl: string | null;
-    steps: ComposeUpdateStep[];
-    restartAdvice: string;
-  }): Promise<ServerUpdateRun> {
-    const preserveComputerHistory =
-      input.computerTags?.sourceAvailable === false ||
-      (input.computerTags?.fromTag === input.computerTags?.toTag && input.fromTag === input.toTag);
-    let cachedComputerTag = input.computerTags?.fromTag ?? "";
-    if (input.computerTags && !preserveComputerHistory) {
-      cachedComputerTag = await cacheComputerImage(
-        config,
-        upsertEnvAssignments(await readEnvFile(), input.imageEnvironment ?? {}),
-        input.computerTags.fromTag,
-        run,
-      );
-    }
-    const record: ServerUpdateRun = {
-      startedAt: new Date().toISOString(),
-      finishedAt: null,
-      ok: false,
-      fromCommit: input.fromCommit,
-      toCommit: input.toCommit,
-      fromTag: input.fromTag,
-      toTag: input.toTag,
-      strategy: input.strategy,
-      repoUrl: input.request.repoUrl,
-      branch: input.request.branch,
-      restart: "not-required",
-      restartAdvice: input.restartAdvice,
-      error: null,
-      steps: [],
-    };
-    const revertAssignments = {
-      [IMAGE_TAG_ENV]: input.fromTag,
-      [PREVIOUS_IMAGE_TAG_ENV]: input.originalPreviousTag ?? input.fromTag,
-      ...(input.computerTags
-        ? {
-            [COMPUTER_TAG_ENV]: input.computerTags.restoreTag ?? input.computerTags.fromTag,
-            [PREVIOUS_COMPUTER_TAG_ENV]: input.computerTags.previousTag ?? "",
-          }
-        : {}),
-    };
-    // A failed Git command can still change files. Restore once before Compose recovery, or in
-    // finally for failures that never reached Compose.
-    let checkoutNeedsRestore = false;
-    async function restoreCheckout() {
-      if (!checkoutNeedsRestore) return true;
-      checkoutNeedsRestore = false;
-      if (input.fromCommit === null || !isGitCommit(input.fromCommit)) return false;
-      return runStep(
-        record,
-        {
-          id: "restore-checkout",
-          label: "Restore the previous checkout",
-          command: "git",
-          args: restoreCheckoutArgv(input.fromBranch, input.fromCommit),
-        },
-        undefined,
-        false,
-      );
-    }
-    try {
-      const gitSteps = input.steps.filter((step) => step.command === "git");
-      const composeSteps = input.steps.filter((step) => step.command !== "git");
-
-      for (const step of gitSteps) {
-        if (step.id === "checkout" || step.id === "merge") checkoutNeedsRestore = true;
-        if (!(await runStep(record, step))) return record;
-      }
-
-      // The build path only knows its tag after the fast-forward, because the tag is the commit.
-      let toTag = input.toTag;
-      if (input.strategy === "build") {
-        const head = await git(["rev-parse", "HEAD"]);
-        const commit = head.ok ? head.stdout.trim() : "";
-        if (!isGitCommit(commit)) {
-          record.error = "Could not read the commit to build.";
-          return record;
-        }
-        record.toCommit = commit;
-        toTag = forkImageTag(commit);
-        record.toTag = toTag;
-      }
-      if (toTag === null) {
-        record.error = "Could not resolve a target image tag.";
-        return record;
-      }
-
-      try {
-        await writeEnvAssignments({
-          ...missingSecretAssignments(await readEnvFile()),
-          [IMAGE_TAG_ENV]: toTag,
-          [PREVIOUS_IMAGE_TAG_ENV]:
-            input.fromTag === toTag || input.computerTags?.sourceAvailable === false
-              ? (input.originalPreviousTag ?? input.fromTag)
-              : input.fromTag,
-          ...(input.computerTags
-            ? {
-                [COMPUTER_TAG_ENV]: input.computerTags.toTag,
-                [PREVIOUS_COMPUTER_TAG_ENV]: preserveComputerHistory
-                  ? (input.computerTags.previousTag ?? "")
-                  : cachedComputerTag,
-              }
-            : {}),
-        });
-      } catch {
-        record.error = "Could not persist the target image tag in the deployment environment.";
-        record.restartAdvice = `${record.error} Nothing was recreated.`;
-        return record;
-      }
-      const composeEnv: Record<string, string> = {
-        ...input.imageEnvironment,
-        [IMAGE_TAG_ENV]: toTag,
-        ...(input.computerTags ? { [COMPUTER_TAG_ENV]: input.computerTags.toTag } : {}),
-      };
-      if (record.toCommit !== null) composeEnv.GIT_SHA = record.toCommit;
-
-      for (const step of composeSteps) {
-        if (!(await runStep(record, step, composeEnv))) {
-          const primaryError = record.error ?? `${step.label} failed.`;
-          // The failed revision may have changed Compose or files it references. The old image
-          // must be recreated from the old checkout, using the same configured Compose target.
-          const checkoutRestored = await restoreCheckout();
-          const envRestored = await writeEnvAssignments(revertAssignments).then(
-            () => true,
-            () => false,
-          );
-          if (step.id === "recreate" && input.recoveryAllowed === false) {
-            record.restart = "manual";
-            record.restartAdvice = `${primaryError} Reconciliation failed without a distinct, uniform previous release to restore. The failed target was not retried as recovery. Manual intervention is required${envRestored ? "" : "; environment pins also need repair"}.`;
-          } else if (step.id === "recreate") {
-            const previous = composeUpArgv(composeTarget);
-            const recovered =
-              checkoutRestored &&
-              (await runStep(
-                record,
-                {
-                  id: "recover",
-                  label: `Restore the previously running ${input.fromTag} image`,
-                  command: previous.command,
-                  args: previous.args,
-                },
-                {
-                  ...input.imageEnvironment,
-                  [IMAGE_TAG_ENV]: input.fromTag,
-                  ...(input.computerTags ? { [COMPUTER_TAG_ENV]: cachedComputerTag } : {}),
-                },
-                false,
-              ));
-            record.restart = recovered ? "not-required" : "manual";
-            record.restartAdvice = recovered
-              ? `${primaryError} The updater restored the previously running ${input.fromTag} image${envRestored ? " and its environment pin" : ", but could not restore the environment pin"}. Read the failed step output before retrying.`
-              : `${primaryError} Automatic recovery to ${input.fromTag} ${checkoutRestored ? "also failed" : "was skipped because the previous checkout could not be restored"}${envRestored ? "" : ", and the environment pin could not be restored"}. The runtime may contain a mix of versions; use the recorded commands to recover it manually.`;
-          } else {
-            record.restartAdvice = `${primaryError} No service was recreated${envRestored ? ", and the prior environment pin was restored" : ", but the prior environment pin could not be restored"}. Read the failed step output before retrying.`;
-          }
-          record.error = primaryError;
-          return record;
-        }
-      }
-      record.ok = true;
-      record.restart = "recreated";
-      await bestEffort(
-        "prune obsolete update images",
-        readEnvFile().then((env) =>
-          pruneUpdateImages(config, upsertEnvAssignments(env, input.imageEnvironment ?? {}), run),
-        ),
-      );
-      return record;
-    } finally {
-      if (!record.ok && checkoutNeedsRestore && !(await restoreCheckout())) {
-        record.restartAdvice = `${record.restartAdvice} The previous checkout also could not be restored; fix it before retrying.`;
-      }
-      if (!record.ok && input.restoreRemoteUrl !== null) {
-        const restored = await runStep(
-          record,
-          {
-            id: "restore-remote",
-            label: `Restore the previous ${DEFAULT_UPDATE_REMOTE} remote`,
-            command: "git",
-            args: ["remote", "set-url", DEFAULT_UPDATE_REMOTE, input.restoreRemoteUrl],
-          },
-          undefined,
-          false,
-        );
-        if (!restored) {
-          record.restartAdvice = `${record.restartAdvice} The previous Git remote also could not be restored; fix it before retrying.`;
-        }
-      }
-      record.finishedAt = new Date().toISOString();
-    }
-  }
-
   async function runStep(
     record: ServerUpdateRun,
     step: ComposeUpdateStep,
@@ -908,7 +720,13 @@ export function createUpdaterApp(
       label: step.label,
       ok: result.ok,
       exitCode: result.exitCode,
-      output: result.output,
+      output:
+        step.command === "docker"
+          ? result.output.replace(
+              /^.*(?:postgres(?:ql)?:|DATABASE_(?:MIGRATION_)?URL|POSTGRES_(?:APP_)?PASSWORD).*$/gim,
+              "[redacted database diagnostic]",
+            )
+          : result.output,
     });
     if (!result.ok && setError) record.error = `${step.label} failed.`;
     return result.ok;

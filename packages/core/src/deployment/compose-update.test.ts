@@ -5,8 +5,10 @@ import {
   chooseUpdateStrategy,
   commitImageTag,
   compareReleaseTags,
+  composeConfigArgv,
   composePsArgv,
   composePullArgv,
+  composeServiceRunArgv,
   composeUpArgv,
   composeUpdatePlan,
   DEFAULT_COMPOSE_PROJECT_NAME,
@@ -199,12 +201,59 @@ describe("compose argv construction", () => {
       composePullArgv(overlaid),
       composeUpArgv(overlaid),
       composePsArgv(overlaid),
+      composeServiceRunArgv(overlaid, "migrate", ["node", "-e", "probe"]),
+      composeConfigArgv(overlaid),
     ]) {
       const files = invocation.args.flatMap((arg, index) =>
         arg === "--file" ? [invocation.args[index + 1]] : [],
       );
       expect(files).toEqual(overlaid.composeFiles);
     }
+  });
+
+  it("reads the merged configuration as JSON with no container or database needed", () => {
+    expect(composeConfigArgv(target)).toEqual({
+      command: "docker",
+      args: [
+        "compose",
+        "-p",
+        "rakazo-prod",
+        "--env-file",
+        "/srv/rakazo/.env",
+        "--file",
+        "/srv/rakazo/infra/compose/docker-compose.prod.yml",
+        "config",
+        "--format",
+        "json",
+      ],
+    });
+  });
+
+  it("runs one service probe without dependencies, the local image, or a TTY", () => {
+    expect(composeServiceRunArgv(target, "migrate", ["node", "-e", "probe()"])).toEqual({
+      command: "docker",
+      args: [
+        "compose",
+        "-p",
+        DEFAULT_COMPOSE_PROJECT_NAME,
+        "--env-file",
+        "/srv/rakazo/.env",
+        "--file",
+        ...target.composeFiles,
+        "run",
+        "--rm",
+        "-T",
+        "--no-deps",
+        "--pull",
+        "never",
+        "migrate",
+        "node",
+        "-e",
+        "probe()",
+      ],
+    });
+    expect(() => composeServiceRunArgv(target, "", [])).toThrow();
+    expect(() => composeServiceRunArgv(target, "-p", [])).toThrow();
   });
 
   it("refuses a target with no Compose file rather than running against the default stack", () => {
@@ -478,8 +527,16 @@ describe("update plans", () => {
     });
     const remote = steps.find((step) => step.id === "remote");
     expect(remote?.args).toEqual(["remote", "set-url", "origin", repoUrl]);
-    const recreate = steps.find((step) => step.id === "recreate");
-    expect(recreate?.args.some((arg) => arg.includes(repoUrl))).toBe(false);
+    const otherSteps = composeUpdatePlan({
+      strategy: "build",
+      target,
+      repoUrl: "https://github.com/another/rakazo",
+      branch: "main",
+      repointRemote: true,
+    });
+    expect(steps.filter((step) => step.id !== "remote")).toEqual(
+      otherSteps.filter((step) => step.id !== "remote"),
+    );
   });
 });
 

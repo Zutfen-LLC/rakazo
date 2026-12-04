@@ -1,0 +1,76 @@
+runtime_guard_js() {
+  node -e "$(cat <<'RAKAZO_RUNTIME_GUARD_JS'
+@RUNTIME_TRANSITION_MODULE@
+const { readFileSync } = require("node:fs");
+try {
+  const input = readFileSync(0, "utf8");
+  switch (process.argv[1]) {
+    case "authority": {
+      const { state, probe } = authorityConfig(input);
+      console.log([state, ...probe].join("\t"));
+      break;
+    }
+    case "images": {
+      const images = runtimeImages(input);
+      if (images.length === 0) process.exitCode = 1;
+      else console.log(images.join("\n"));
+      break;
+    }
+    case "service-image": {
+      const service = parseModel(input)?.[process.argv[2]];
+      if (typeof service?.image !== "string" || service.build || service.post_start?.length || service.pre_stop?.length)
+        process.exitCode = 1;
+      else console.log(service.image);
+      break;
+    }
+    case "probe-args": console.log(probeArgs(process.argv[2], process.argv[3]).at(-1)); break;
+    case "verdict": console.log(activationVerdict(input)); break;
+    case "image": if (!compatibleImage(input)) process.exitCode = 1; break;
+    default: process.exitCode = 1;
+  }
+} catch {
+  process.exitCode = 1;
+}
+RAKAZO_RUNTIME_GUARD_JS
+)" "$@"
+}
+
+runtime_authority() {
+  local merged authority state owner database sql report verdict
+  if ! merged=$(guard_compose config --format json 2>/dev/null) ||
+    ! authority=$(printf '%s' "$merged" | runtime_guard_js authority 2>/dev/null); then
+    printf 'unknown\n'
+    return
+  fi
+  IFS=$'\t' read -r state owner database <<<"$authority"
+  if [[ "$state" == legacy && -n "$owner" && -n "$database" ]] &&
+    sql=$(runtime_guard_js probe-args "$owner" "$database" </dev/null 2>/dev/null) &&
+    report=$(guard_compose exec -T postgres psql -X -w -At -h /var/run/postgresql \
+      -U "$owner" -d "$database" -v ON_ERROR_STOP=1 -c "$sql" </dev/null 2>/dev/null && printf '.'); then
+    # Preserve trailing newlines when validating the complete probe response.
+    verdict=$(printf '%s' "${report%.}" | runtime_guard_js verdict 2>/dev/null) || verdict=unknown
+    [[ "$verdict" == unknown ]] || state="$verdict"
+  fi
+  printf '%s\n' "$state"
+}
+
+runtime_selected_images() {
+  local merged
+  merged=$(guard_compose config --format json 2>/dev/null) || return 1
+  printf '%s' "$merged" | runtime_guard_js images 2>/dev/null
+}
+
+runtime_migration_path() {
+  runtime_selected_images >/dev/null
+}
+
+runtime_compatible() {
+  local images image inspected
+  images=$(runtime_selected_images) || return 1
+  [[ -n "$images" ]] || return 1
+  while IFS= read -r image; do
+    if [[ -n "${1:-}" && "$image" == "$1" ]]; then image="$2"; fi
+    inspected=$(guard_docker image inspect --format '{{json .Config}}' "$image" 2>/dev/null) || return 1
+    printf '%s' "$inspected" | runtime_guard_js image 2>/dev/null || return 1
+  done <<<"$images"
+}

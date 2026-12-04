@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import type {
   AdapterContext,
   DurableMemoryScope,
@@ -10,9 +11,13 @@ import { settingsFieldProblem, visibleSettingsFields } from "@rakazo/core";
 import type { PrismaClient } from "@rakazo/db";
 import { effectiveMemoryScope } from "@rakazo/db";
 import { getLogger } from "@rakazo/logging";
+import {
+  findSpaceOwnerAccountMemoryProvider,
+  openAccountMemoryProvider,
+} from "./account-memory-provider.js";
 import { guardBotMemoryProvider } from "./bot-memory-generation.js";
 import type { HistoryCleanupResult, HistoryCleanupTarget } from "./memory-history-origin.js";
-import { removeRetiredMemoryHistory } from "./memory-history-origin.js";
+import { removeRetiredMemoryHistory, secretVersion } from "./memory-history-origin.js";
 import type { MemoryProviderDefinition } from "./memory-provider-descriptor.js";
 import { memoryConnectionIdentity } from "./memory-provider-descriptor.js";
 import { knownMemoryProvider, memoryProviders } from "./memory-providers.js";
@@ -213,9 +218,80 @@ export async function loadMemoryProviderCredentials(
   return decodeCredentials(provider, await secrets.load(secret.ciphertext, secret.id));
 }
 
+/** How a Space's own connection reads, from its row. */
+export function spaceMemoryConnection(
+  config: {
+    provider: string;
+    settings: unknown;
+    defaultMemoryScope: string;
+    secret: { id: string; ciphertext: string };
+  },
+  secrets: Pick<SecretStore, "load">,
+) {
+  return {
+    provider: config.provider,
+    settings: toStringRecord(config.settings),
+    defaultMemoryScope: (config.defaultMemoryScope === "shared" ? "shared" : "isolated") as
+      | "isolated"
+      | "shared",
+    loadCredentials: () => loadMemoryProviderCredentials(secrets, config.provider, config.secret),
+  };
+}
+
+type EffectiveMemoryClient = Pick<PrismaClient, "spaceMemoryConfig" | "spaceMember" | "secret">;
+
+export interface EffectiveMemoryProvider {
+  provider: string;
+  settings: Record<string, string>;
+  defaultMemoryScope: "isolated" | "shared";
+  /** Changes when the stored connection does, so work bound to the old one stops. */
+  connectionVersion: string;
+  loadCredentials(): Promise<Record<string, string>>;
+}
+
+/**
+ * The connection a Space's memory goes through: its own when it has one, else its owner's account
+ * one. A shared Space keeps one provider for every member, the one its owner chose, as a Space's
+ * own provider has always been the owner's to set.
+ */
+export async function findEffectiveMemoryProvider(
+  prisma: EffectiveMemoryClient,
+  secrets: Pick<SecretStore, "load">,
+  spaceId: string,
+): Promise<EffectiveMemoryProvider | null> {
+  const own = await prisma.spaceMemoryConfig.findUnique({
+    where: { spaceId },
+    include: { secret: true },
+  });
+  if (own) {
+    return {
+      ...spaceMemoryConnection(own, secrets),
+      // Memory connection saves create a new secret ID when credentials change.
+      connectionVersion: JSON.stringify([own.id, own.secretId, own.provider]),
+    };
+  }
+  const account = await findSpaceOwnerAccountMemoryProvider(prisma, secrets, spaceId);
+  if (!account) return null;
+  const credentials = Object.entries(account.credentials).sort(([a], [b]) => a.localeCompare(b));
+  return {
+    provider: account.provider,
+    settings: account.settings,
+    defaultMemoryScope: account.defaultMemoryScope,
+    // Every save seals a new record, so the version follows the credentials, not the record.
+    connectionVersion: JSON.stringify([
+      "account",
+      account.ownerId,
+      account.provider,
+      createHash("sha256").update(JSON.stringify(credentials)).digest("hex"),
+    ]),
+    loadCredentials: async () => account.credentials,
+  };
+}
+
 export class SpaceMemoryProviderResolver implements MemoryProviderResolver {
   constructor(
-    private readonly prisma: Pick<PrismaClient, "spaceMemoryConfig" | "$transaction"> &
+    private readonly prisma: EffectiveMemoryClient &
+      Pick<PrismaClient, "$transaction"> &
       Partial<Pick<PrismaClient, "bot" | "botMemoryConnection" | "secret">>,
     private readonly secrets: SecretStore,
   ) {}
@@ -228,9 +304,9 @@ export class SpaceMemoryProviderResolver implements MemoryProviderResolver {
       this.prisma,
       context,
       target,
-      async ({ provider, settings, secret }) => {
+      async ({ provider, settings, secret, accountOwned }) => {
         const adapter = knownMemoryProvider(provider);
-        if (!adapter) return null;
+        if (!adapter || (accountOwned && adapter.botOnly)) return null;
         const values = toStringRecord(settings);
         if (
           adapter.requiresPrivateEndpoint(values) &&
@@ -239,7 +315,17 @@ export class SpaceMemoryProviderResolver implements MemoryProviderResolver {
           return null;
         try {
           await adapter.revalidate?.(values);
-          const credentials = await loadMemoryProviderCredentials(this.secrets, provider, secret);
+          const account = accountOwned
+            ? await openAccountMemoryProvider(this.secrets, secret)
+            : null;
+          if (
+            account &&
+            (account.provider !== provider || !isDeepStrictEqual(account.settings, values))
+          )
+            return null;
+          const credentials =
+            account?.credentials ??
+            (await loadMemoryProviderCredentials(this.secrets, provider, secret));
           return createMemoryProvider(provider, values, credentials);
         } catch {
           return null;
@@ -311,8 +397,31 @@ export class SpaceMemoryProviderResolver implements MemoryProviderResolver {
       where: { spaceId },
       include: { secret: true },
     });
-    if (!config) return null;
-    return this.resolveConfig(spaceId, botId, config, overrideRevision, "INHERIT", botMemoryScope);
+    if (config) {
+      return this.resolveConfig(
+        spaceId,
+        botId,
+        config,
+        overrideRevision,
+        "INHERIT",
+        botMemoryScope,
+      );
+    }
+    const account = await findSpaceOwnerAccountMemoryProvider(this.prisma, this.secrets, spaceId);
+    if (!account) return null;
+    return this.resolveConfig(
+      spaceId,
+      botId,
+      {
+        ...account,
+        id: account.secret.id,
+        secretId: account.secret.id,
+        account,
+      },
+      overrideRevision,
+      "INHERIT",
+      botMemoryScope,
+    );
   }
 
   private async resolveConfig(
@@ -326,6 +435,7 @@ export class SpaceMemoryProviderResolver implements MemoryProviderResolver {
       defaultMemoryScope: string;
       principalBinding?: string | null;
       secret: { id: string; ciphertext: string };
+      account?: { ownerId: string; credentials: Record<string, string> };
     },
     overrideRevision?: string,
     mode: "INHERIT" | "CUSTOM" = "INHERIT",
@@ -345,11 +455,9 @@ export class SpaceMemoryProviderResolver implements MemoryProviderResolver {
       )
         return null;
       await adapter.revalidate?.(settings);
-      const credentials = await loadMemoryProviderCredentials(
-        this.secrets,
-        config.provider,
-        config.secret,
-      );
+      const credentials =
+        config.account?.credentials ??
+        (await loadMemoryProviderCredentials(this.secrets, config.provider, config.secret));
       const target = adapter.credentialTarget(settings);
       const version = JSON.stringify([
         spaceId,
@@ -359,6 +467,9 @@ export class SpaceMemoryProviderResolver implements MemoryProviderResolver {
         config.secretId,
         config.provider,
         target,
+        ...(config.account
+          ? ["account", config.account.ownerId, secretVersion(config.secret.ciphertext)]
+          : []),
       ]);
       const provider = createMemoryProvider(config.provider, settings, credentials, version);
       if (!provider.connectionIdentity) {
@@ -381,6 +492,7 @@ export class SpaceMemoryProviderResolver implements MemoryProviderResolver {
             memoryScope: botMemoryScope,
             secretId: config.secretId,
             ciphertext: config.secret.ciphertext,
+            accountOwnerId: config.account?.ownerId,
           },
           provider,
           credentials,

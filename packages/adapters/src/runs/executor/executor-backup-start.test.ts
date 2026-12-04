@@ -214,6 +214,9 @@ async function runTurn({
           nextMessageSeq: 2,
         })),
       },
+      steeringMessage: {
+        findMany: vi.fn(async () => []),
+      },
       message: {
         findMany: vi.fn(async () => []),
         findUnique: vi.fn(async () => null),
@@ -294,7 +297,7 @@ async function runTurn({
   // The run's lease runs in a transaction too.
   Object.assign(tx, {
     $queryRaw: vi.fn(async () => []),
-    space: { findUnique: vi.fn(async () => null) },
+    space: { findUnique: vi.fn(async () => null), findFirst: vi.fn(async () => null) },
     run: prisma.run,
   });
   const finalizeRun = vi.fn(async () => ({ continuationRunId: null }));

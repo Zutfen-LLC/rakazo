@@ -8,7 +8,13 @@ import {
   suggestEmailCorrection,
 } from "@rakazo/core";
 import { fetchFresh } from "@rakazo/core/query";
-import { Redirect, useFocusEffect, useLocalSearchParams, useRouter } from "expo-router";
+import {
+  Redirect,
+  useFocusEffect,
+  useLocalSearchParams,
+  useRootNavigationState,
+  useRouter,
+} from "expo-router";
 import { useCallback, useContext, useEffect, useState } from "react";
 import {
   AccessibilityInfo,
@@ -29,7 +35,7 @@ import { NativeActionButton } from "../components/native/native-action-button";
 import { SocialSignInButtons } from "../components/settings/social-sign-in-buttons";
 import { currentApiBase } from "../lib/api/api";
 import { displayApiHost, usesCustomApiBase } from "../lib/api/endpoint";
-import { loadSessionToken } from "../lib/api/session";
+import { settledSessionToken } from "../lib/api/session";
 import { credentialIssueText, errorText } from "../lib/api/user-error";
 import type { PasswordResetCapabilities } from "../lib/auth/api-auth";
 import {
@@ -42,10 +48,12 @@ import {
 } from "../lib/auth/api-auth";
 import type { AuthMode } from "../lib/auth/auth-routing";
 import { initialAuthMode } from "../lib/auth/auth-routing";
+import { nativeAuthDiagnostic, nativeAuthRootStage } from "../lib/auth/native-auth-diagnostics";
 import { passkeysAvailable, signInWithPasskey } from "../lib/auth/passkey";
 import { continueWithSso } from "../lib/auth/sso";
 import { CallKeyboardContext } from "../lib/calls/call-keyboard-context";
 import { hasIncomingShare } from "../lib/composer/incoming-share";
+import { getActiveUiLocale } from "../lib/i18n/i18n";
 import { FORM_COLUMN_WIDTH } from "../lib/layout/adaptive-layout";
 import { useMobileTokens } from "../lib/native/native";
 import { queryClient, rpcQuery } from "../lib/query/query";
@@ -58,6 +66,8 @@ export default function SignIn() {
   const { t } = useLingui();
   const tokens = useMobileTokens();
   const router = useRouter();
+  const rootState = useRootNavigationState();
+  const rootStage = nativeAuthRootStage(rootState);
   const { mode: requestedMode } = useLocalSearchParams<{ mode?: string | string[] }>();
   const [mode, setMode] = useState<AuthMode>(() => initialAuthMode(requestedMode));
   const [name, setName] = useState("");
@@ -89,18 +99,45 @@ export default function SignIn() {
     setEmailStep(false);
   }, [apiBase]);
 
+  useEffect(() => {
+    nativeAuthDiagnostic("signin-mounted");
+  }, []);
+
+  useEffect(() => {
+    if (ready)
+      nativeAuthDiagnostic(hasSession ? "signin-ready-has-session" : "signin-ready-no-session");
+  }, [ready, hasSession]);
+
+  useEffect(() => {
+    if (!ready || hasSession) return;
+    nativeAuthDiagnostic(rootStage);
+    nativeAuthDiagnostic(
+      getActiveUiLocale() === "en" ? "signin-locale-english" : "signin-locale-other",
+    );
+    nativeAuthDiagnostic(
+      mode === "in" ? "signin-mode-in" : mode === "up" ? "signin-mode-up" : "signin-mode-forgot",
+    );
+  }, [ready, hasSession, rootStage, mode]);
+
   useFocusEffect(
     useCallback(() => {
+      nativeAuthDiagnostic("signin-focused");
       setApiBase(currentApiBase());
     }, []),
   );
 
+  // A switch on the Server screen can bring back a session kept for the server chosen.
   useEffect(() => {
-    void loadSessionToken().then((token) => {
+    let active = true;
+    void settledSessionToken().then((token) => {
+      if (!active) return;
       setHasSession(Boolean(token));
       setReady(true);
     });
-  }, []);
+    return () => {
+      active = false;
+    };
+  }, [apiBase]);
 
   useEffect(() => {
     let active = true;
@@ -268,7 +305,15 @@ export default function SignIn() {
   const fieldBackground = presented ? tokens.background : tokens.muted;
 
   return (
-    <SafeAreaView style={{ flex: 1, backgroundColor: tokens.background }}>
+    <SafeAreaView
+      testID="rakazo-auth-screen"
+      onLayout={({ nativeEvent: { layout } }) => {
+        nativeAuthDiagnostic(
+          layout.width > 0 && layout.height > 0 ? "signin-layout-nonzero" : "signin-layout-zero",
+        );
+      }}
+      style={{ flex: 1, backgroundColor: tokens.background }}
+    >
       <KeyboardAvoidingView
         enabled={!call}
         style={{ flex: 1 }}

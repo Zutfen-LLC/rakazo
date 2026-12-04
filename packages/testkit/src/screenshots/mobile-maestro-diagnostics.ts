@@ -34,10 +34,73 @@ const assertionLabels = new Map<string, string>([
   ["Microphone is active", "microphone-service-notification"],
 ]);
 
+const keyboardAssertionLabels = new Set([
+  "custom-server-ready",
+  "keyboard-cold-launch",
+  "keyboard-sign-up",
+  "keyboard-initial-inbox",
+  "keyboard-initial-composer",
+  "keyboard-restarted-inbox",
+  "keyboard-restarted-composer",
+  "keyboard-account-open",
+  "keyboard-sign-out-button-visible",
+  "keyboard-unsent-confirmation",
+  "keyboard-sign-out-confirmation-visible",
+  "keyboard-sign-out-completed",
+  "keyboard-signed-in-again-inbox",
+  "keyboard-signed-in-again-composer",
+  "keyboard-custom-server-sign-in",
+  "keyboard-custom-server",
+  "keyboard-initial-draft",
+  "keyboard-initial-send",
+  "keyboard-resumed-draft",
+  "keyboard-resumed-send",
+  "keyboard-restarted-draft",
+  "keyboard-restarted-send",
+  "keyboard-signed-in-again-draft",
+  "keyboard-signed-in-again-send",
+]);
+
+const signOutStageLabels = [
+  "Account screen",
+  "Sign-out button",
+  "Sign-out tap",
+  "Confirmation dialog",
+  "Sign-out POST",
+  "Sign-out response",
+  "Sign-in screen",
+] as const;
+type SignOutStage = (typeof signOutStageLabels)[number];
+export type SignOutTrace = Partial<Record<SignOutStage, string>>;
+
+/** Format only fixed stage names and bounded HTTP status values for artifact upload. */
+export function signOutTraceReceipt(trace: SignOutTrace = {}): string {
+  return signOutStageLabels
+    .map((label) => {
+      const value = trace[label];
+      if (label === "Sign-out response" && value && /^http-[1-5][0-9]{2}$/.test(value))
+        return `${label}: ${value}`;
+      if (["observed", "dispatched", "not-observed", "unavailable"].includes(value ?? ""))
+        return `${label}: ${value}`;
+      return `${label}: not-observed`;
+    })
+    .join("\n")
+    .concat("\n");
+}
+
+export function markSignOutStage(trace: SignOutTrace, stage: SignOutStage, value = "observed") {
+  return { ...trace, [stage]: value };
+}
+
 function assertionLabel(command: Record<string, unknown>): string | undefined {
   const assertion = command.assertConditionCommand as
-    | { condition?: { visible?: { textRegex?: unknown }; notVisible?: { textRegex?: unknown } } }
+    | {
+        label?: unknown;
+        condition?: { visible?: { textRegex?: unknown }; notVisible?: { textRegex?: unknown } };
+      }
     | undefined;
+  const label = assertion?.label;
+  if (typeof label === "string" && keyboardAssertionLabels.has(label)) return label;
   const text =
     assertion?.condition?.visible?.textRegex ?? assertion?.condition?.notVisible?.textRegex;
   return typeof text === "string" ? assertionLabels.get(text) : undefined;

@@ -8,6 +8,10 @@ import type {
 import { deadlineSignal, redactedRanges } from "@rakazo/core";
 import type { Prisma, PrismaClient } from "@rakazo/db";
 import { effectiveMemoryScope } from "@rakazo/db";
+import {
+  ACCOUNT_MEMORY_PROVIDER_KIND,
+  admitAccountMemoryProvider,
+} from "./account-memory-provider.js";
 import { secretVersion } from "./memory-history-origin.js";
 
 export interface BotMemoryGeneration {
@@ -23,6 +27,7 @@ export interface BotMemoryGeneration {
   memoryScope: string | null;
   secretId: string;
   ciphertext: string;
+  accountOwnerId?: string;
 }
 
 const unavailable = {
@@ -102,6 +107,14 @@ export function guardBotMemoryProvider(
       async function run<V>(onAuthorized: (tx: Prisma.TransactionClient) => Promise<V>) {
         return prisma.$transaction(
           async (tx) => {
+            if (bound.accountOwnerId) {
+              // Take the parent lock before checking absent rows. A first Space config or
+              // membership insert cannot commit past the foreign key check until admission ends.
+              const [space] = await tx.$queryRaw<Array<{ id: string }>>`
+                SELECT id FROM spaces WHERE id = ${bound.spaceId} FOR UPDATE
+              `;
+              if (!space || bound.mode !== "INHERIT") return refused;
+            }
             const [bot] = await tx.$queryRaw<Array<{ id: string; memoryScope: string | null }>>`
           SELECT id, "memoryScope" FROM bots WHERE id = ${bound.botId} AND "spaceId" = ${bound.spaceId} FOR SHARE
         `;
@@ -141,31 +154,42 @@ export function guardBotMemoryProvider(
               SELECT id, provider, settings, "secretId", "defaultMemoryScope"
               FROM space_memory_configs WHERE "spaceId" = ${bound.spaceId} FOR SHARE
             `;
-            if (
-              !config ||
-              config.id !== bound.configId ||
-              config.secretId !== bound.secretId ||
-              config.provider !== bound.provider ||
-              config.defaultMemoryScope !== bound.defaultScope ||
-              !config.settings ||
-              !sameSettings(config.settings, bound.settings)
-            )
-              return refused;
-            const [secret] = await tx.$queryRaw<Array<{ ciphertext: string }>>`
+            if (bound.accountOwnerId) {
+              if (
+                config ||
+                !(await admitAccountMemoryProvider(
+                  tx,
+                  bound.spaceId,
+                  bound.accountOwnerId,
+                  bound.secretId,
+                  bound.ciphertext,
+                ))
+              )
+                return refused;
+            } else {
+              if (
+                !config ||
+                config.id !== bound.configId ||
+                config.secretId !== bound.secretId ||
+                config.provider !== bound.provider ||
+                config.defaultMemoryScope !== bound.defaultScope ||
+                !config.settings ||
+                !sameSettings(config.settings, bound.settings)
+              )
+                return refused;
+              const [secret] = await tx.$queryRaw<Array<{ ciphertext: string }>>`
           SELECT ciphertext FROM secrets WHERE id = ${bound.secretId} AND "spaceId" = ${bound.spaceId}
           AND kind = ${bound.mode === "CUSTOM" ? "bot-memory-provider" : "memory-provider"}
           AND "memoryCleanupUntil" IS NULL FOR SHARE
         `;
-            if (!secret || secret.ciphertext !== bound.ciphertext || signal.aborted) return refused;
+              if (!secret || secret.ciphertext !== bound.ciphertext) return refused;
+            }
             if (requestScope === "shared") {
               // The request's own scope is a claim, never authorization: the effective scope of
               // the rows this admission holds under lock decides. A shared request while the
               // locked current authority is isolated refuses, so the bounded retry re-resolves
               // the connection and narrows; an isolated request always fits the narrower bank.
-              const authorizedScope = effectiveMemoryScope(
-                bot.memoryScope,
-                config.defaultMemoryScope,
-              );
+              const authorizedScope = effectiveMemoryScope(bot.memoryScope, bound.defaultScope);
               if (authorizedScope !== "shared") return refused;
             }
             if (history) {
@@ -196,7 +220,14 @@ export function guardBotMemoryProvider(
               provider: bound.provider,
               settings: bound.settings,
               secretId: bound.secretId,
-              secretKind: bound.mode === "CUSTOM" ? "bot-memory-provider" : "memory-provider",
+              ...(bound.accountOwnerId
+                ? {
+                    secretKind: ACCOUNT_MEMORY_PROVIDER_KIND,
+                    accountSecretOwnerId: bound.accountOwnerId,
+                  }
+                : {
+                    secretKind: bound.mode === "CUSTOM" ? "bot-memory-provider" : "memory-provider",
+                  }),
               secretVersion: secretVersion(bound.ciphertext),
             },
           });

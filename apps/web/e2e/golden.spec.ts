@@ -13,6 +13,7 @@ import {
   rpc,
   signup,
 } from "./helpers/helpers";
+import { isExpectedFailedRequest } from "./helpers/request-failures";
 
 function sidebarBotButton(page: Page, name: RegExp | string) {
   return page.locator("[data-sidebar-group] [data-roster-bot-id]").filter({
@@ -414,16 +415,10 @@ test("sign-in, spawn, and stop work in the shell", async ({ page }, testInfo) =>
     if (message.type() === "error") browserErrors.push(message.text());
   });
   page.on("requestfailed", (request) => {
-    // Leaving a page closes its live streams. Refetching can replace in-flight account and skill reads.
+    // Leaving a page closes live streams. Shell refreshes also cancel superseded reads;
+    // fetchFresh replaces the composer's in-flight routines read during initial hydration.
     const pathname = new URL(request.url()).pathname;
-    if (
-      (pathname === "/rpc/notifications/subscribe" ||
-        pathname === "/rpc/notifications/subscribeCalls" ||
-        pathname === "/rpc/me" ||
-        pathname === "/rpc/agentSkills/list") &&
-      request.failure()?.errorText === "net::ERR_ABORTED"
-    )
-      return;
+    if (isExpectedFailedRequest(pathname, request.failure()?.errorText ?? "")) return;
     failedRequests.push(
       `${request.method()} ${request.url()} ${request.failure()?.errorText ?? ""}`,
     );

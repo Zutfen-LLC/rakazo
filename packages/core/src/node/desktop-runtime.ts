@@ -42,6 +42,7 @@ export const COMPUTER_CACHE_ENV = {
   PIP_CACHE_DIR: "/tmp/rakazo-cache/pip",
   PLAYWRIGHT_BROWSERS_PATH: "/tmp/rakazo-cache/ms-playwright",
   UV_CACHE_DIR: "/tmp/rakazo-cache/uv",
+  GOMODCACHE: "/tmp/rakazo-cache/go-mod",
 };
 
 function gatewayHost(host = "127.0.0.1") {
@@ -823,7 +824,7 @@ function renderEnsureScreenCommand(
           "fi",
         ];
   const targetFile = `${TARGETS}/view-${layout.displayNumber}`;
-  const socket = `/tmp/rakazo/sockets/view-${layout.displayNumber}-\${desktop_view_token}`;
+  const socket = `/tmp/rakazo/sockets/view-${layout.displayNumber}-${"$"}{desktop_view_token}`;
   const setupView = [
     `mkdir -p ${TARGETS} /tmp/rakazo/sockets`,
     // The viewer takes no keys: -repeat leaves X key autorepeat to the control process, which

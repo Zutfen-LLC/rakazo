@@ -1,9 +1,23 @@
 # Upgrading
 
+Keep the original `POSTGRES_APP_USER` on update. An existing installation that needs per-bot
+memory configuration must complete the [operator cutover](./memory-lifecycle.md#existing-database).
+Once activated, recover with a compatible release and the same designated runtime; do not roll
+back to an older memory resolver or give it the designated runtime or migration credentials.
+Use the current installer or updater, a Compose definition that supports the designated runtime,
+and compatible rollback images. Disable any older updater or deploy launcher before cutover.
+
 Move a deployment to a new release, handle one-time migrations, and let the updater sidecar do it
 for you.
 
 English | [简体中文](./zh-CN/self-host-upgrading.md)
+
+## Knowing you are behind
+
+When the server was built from an official commit (`GIT_SHA` is set, as in published images), the
+`/admin` page shows how many days that build is behind the newest stable release. The API looks
+this up from the public GitHub API at most once every six hours, only when an admin opens the page.
+Without network access the lookup fails quietly and no notice appears.
 
 ## Upgrade
 
@@ -52,7 +66,7 @@ validation with `Set POSTGRES_APP_PASSWORD in .env`. On first start, the API cre
 upgrade does not rewrite any data.
 
 If a feature misbehaves under row-level security, run `ALTER ROLE <login> BYPASSRLS;` on the login
-in `DATABASE_URL` (`rakazo_app` in Compose) as a superuser (the Compose owner is one), then
+in `DATABASE_URL` (`POSTGRES_APP_USER` in Compose, or legacy `rakazo_app` if unset) as a superuser (the Compose owner is one), then
 restart the API and worker. Role attributes are not inherited, so granting it to `rakazo_app` does
 nothing for a separate login. The app then runs as before, with a startup warning, and later
 migrations leave that login alone. Undo it with

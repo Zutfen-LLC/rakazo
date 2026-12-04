@@ -9,7 +9,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import SignIn from "../../app/sign-in";
 import { rpc } from "../api/api";
 import type * as Endpoint from "../api/endpoint";
-import { loadSessionToken } from "../api/session";
+import { settledSessionToken } from "../api/session";
 import type { NativeActionButtonProps } from "../native/native-controls";
 import { confirmUnsentSendLoss } from "../thread/send/unsent-send-warning";
 import {
@@ -32,6 +32,10 @@ vi.mock("expo-router", () => ({
     return null;
   },
   useRouter: () => router,
+  useRootNavigationState: () => ({
+    index: 0,
+    routes: [{ name: "__root", state: { index: 0, routes: [{ name: "sign-in" }] } }],
+  }),
   useLocalSearchParams: () => route,
   useFocusEffect: (effect: () => void) => {
     server.refocus = effect;
@@ -159,7 +163,7 @@ vi.mock("../api/endpoint", async (importOriginal) => ({
 }));
 vi.mock("../api/session", () => ({
   currentSessionGeneration: () => 1,
-  loadSessionToken: vi.fn().mockResolvedValue(null),
+  settledSessionToken: vi.fn().mockResolvedValue(null),
 }));
 vi.mock("./api-auth", () => ({
   passwordResetCapabilities: vi.fn(),
@@ -235,6 +239,19 @@ async function press(label: string) {
 function expectBefore(first: Element, second: Element) {
   expect(first.compareDocumentPosition(second) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 }
+
+it("classifies the app route inside Expo's generated root wrapper", async () => {
+  vi.stubEnv("EXPO_PUBLIC_NATIVE_AUTH_DIAGNOSTICS", "true");
+  const info = vi.spyOn(console, "info").mockImplementation(() => {});
+  try {
+    await render();
+    expect(info).toHaveBeenCalledWith("[NATIVE_AUTH_DIAG] signin-root-active");
+    expect(info).not.toHaveBeenCalledWith("[NATIVE_AUTH_DIAG] signin-root-other");
+  } finally {
+    info.mockRestore();
+    vi.unstubAllEnvs();
+  }
+});
 
 it.each(["in", "up"])("offers a provider before the email form in %s mode", async (mode) => {
   route.mode = mode;
@@ -658,7 +675,7 @@ it("returns to the pending share after SSO", async () => {
 
 it("returns an existing session to the pending share", async () => {
   route.waiting = true;
-  vi.mocked(loadSessionToken).mockResolvedValue("fake-session");
+  vi.mocked(settledSessionToken).mockResolvedValue("fake-session");
   await render();
   expect(route.redirect).toHaveBeenCalledWith("/share");
 });

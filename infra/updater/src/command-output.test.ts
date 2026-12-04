@@ -21,11 +21,28 @@ const tags = [
 function commandOutput(stdout: string, stderr = "", error: ExecFileException | null = null) {
   execFile.mockImplementation(
     (
-      _command,
-      _args,
+      command,
+      args,
       _options,
       done: (error: ExecFileException | null, stdout: string, stderr: string) => void,
     ) => {
+      if (command === "docker" && args.includes("--format") && args.includes("json")) {
+        done(
+          null,
+          JSON.stringify({
+            services: {
+              postgres: { environment: { POSTGRES_USER: "rakazo", POSTGRES_DB: "rakazo" } },
+              api: { environment: { DATABASE_URL: "postgres://rakazo_app@postgres:5432/rakazo" } },
+            },
+          }),
+          "",
+        );
+        return;
+      }
+      if (command === "docker" && args.includes("psql")) {
+        done(null, "f\n", "");
+        return;
+      }
       done(error, stdout, stderr);
     },
   );
@@ -79,7 +96,7 @@ describe("command output", () => {
       toCommit: latestCommit,
       steps: [],
     });
-    expect(execFile.mock.calls.every(([command]) => command === "git")).toBe(true);
+    expect(execFile.mock.calls.some(([command]) => command === "git")).toBe(true);
   });
 
   it("retains the peeled commit of an annotated release before the diagnostic tail", async () => {

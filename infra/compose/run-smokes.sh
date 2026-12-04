@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Run every infra/compose/*.smoke.sh (bash-only; no Docker/pnpm).
+# Run every infra/compose/*.smoke.sh (no Docker daemon or pnpm required).
 set -euo pipefail
 root="$(cd "$(dirname "$0")" && pwd)"
+node "$root/render-runtime-guard.mjs"
 shopt -s nullglob
 scripts=("$root"/*.smoke.sh)
 if ((${#scripts[@]} == 0)); then

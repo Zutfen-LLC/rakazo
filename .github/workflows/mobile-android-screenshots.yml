@@ -55,6 +55,7 @@ jobs:
       EXPO_NO_TELEMETRY: "1"
       DATABASE_URL: postgres://rakazo:rakazo@127.0.0.1:5433/r01_android
       EXPO_PUBLIC_API_URL: http://10.0.2.2:3110
+      EXPO_PUBLIC_NATIVE_AUTH_DIAGNOSTICS: "true"
 
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5

@@ -28,6 +28,7 @@ import type { MobileMe } from "../../lib/api/mobile-types";
 import { errorText } from "../../lib/api/user-error";
 import { signOut } from "../../lib/auth/api-auth";
 import { replaceWithSignIn } from "../../lib/auth/auth-routing";
+import { nativeAuthDiagnostic } from "../../lib/auth/native-auth-diagnostics";
 import { selfHosted, showSelfHostedSupport } from "../../lib/billing/self-hosted-support";
 import { endCallBeforeSessionEnd } from "../../lib/calls/call-session";
 import { dateLocaleForUi, useUiLocale } from "../../lib/i18n/i18n";
@@ -231,14 +232,18 @@ export default function Account() {
       signOutStarted.current = false;
       return;
     }
+    nativeAuthDiagnostic("account-signout-started");
     setSigningOut(true);
     setSignOutError(null);
     try {
       // Hang up while the session still exists, so the server records the call's end.
       await endCallBeforeSessionEnd();
       await signOut();
+      nativeAuthDiagnostic("account-signout-resolved");
       replaceWithSignIn();
+      nativeAuthDiagnostic("navigation-dispatched");
     } catch (err) {
+      nativeAuthDiagnostic("account-signout-rejected");
       setSignOutError(errorText(err, t`Could not sign out`));
       setSigningOut(false);
       signOutStarted.current = false;

@@ -25,7 +25,11 @@ if [[ "\$1" == info ]]; then
   esac
   exit 0
 fi
-[[ " \$* " == *" config "* ]] && cat >/dev/null && cat <<'EOF'
+if [[ " \$* " == *" config --format json "* ]]; then
+  echo '{"services":{"postgres":{"environment":{"POSTGRES_USER":"rakazo","POSTGRES_DB":"rakazo"}},"api":{"environment":{"DATABASE_URL":"postgres://rakazo_app@postgres:5432/rakazo"}}}}'
+  exit 0
+fi
+[[ " \$* " == *" config --environment "* ]] && cat >/dev/null && cat <<'EOF'
 POSTGRES_PASSWORD=p
 POSTGRES_APP_PASSWORD=a
 BETTER_AUTH_SECRET=b
@@ -49,7 +53,7 @@ STUB
   printf 'POSTGRES_PASSWORD=p\nPOSTGRES_APP_PASSWORD=a\n%s\n' "$6" >"$work/cwd/.env"
   # Keep installer dependencies without exposing the host's iptables or curl.
   local command_name command_path
-  for command_name in bash env cat grep awk sed sort openssl mktemp mv rm tail; do
+  for command_name in bash env cat grep awk sed sort openssl mktemp mv rm tail node; do
     command_path="$(command -v "$command_name")" || fail "fixture requires $command_name"
     ln -s "$command_path" "$work/bin/$command_name"
   done

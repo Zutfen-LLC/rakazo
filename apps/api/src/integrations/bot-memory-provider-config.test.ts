@@ -12,6 +12,8 @@ function fixture(role: string, bot: { id: string } | null) {
   const prisma = {
     $queryRaw: vi.fn(async () => [{ ready: false }]),
     spaceMember: { findUnique: vi.fn(async () => ({ role })) },
+    spaceMemoryConfig: { findUnique: vi.fn(async () => null) },
+    accountMemoryProvider: { findUnique: vi.fn(async () => null) },
     bot: { findFirst: vi.fn(async () => bot) },
     botMemoryConnection: { findUnique: vi.fn(async () => null) },
   };
