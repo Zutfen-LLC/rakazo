@@ -139,6 +139,7 @@ export async function dispatchExternalIntent(
       if (
         !(error instanceof SubmissionReplyLost) &&
         !(
+          claim.request.target === "native-runs" &&
           error instanceof ExternalExecutionError &&
           error.kind === "FORBIDDEN" &&
           !recoverAdmission
@@ -172,7 +173,9 @@ export async function dispatchExternalIntent(
   };
   let observation: ExecutorObservation;
   try {
-    observation = await (claim.stopRequested || claim.execution.deadline.getTime() <= Date.now()
+    // EA01 fixture expiry remains inspection-only; only native targets request deadline stop.
+    observation = await (claim.stopRequested ||
+    (claim.request.target === "native-runs" && claim.execution.deadline.getTime() <= Date.now())
       ? deps.executor.stop(claim.attempt.id, lease.signal, scope)
       : deps.executor.inspect(claim.attempt.id, lease.signal, scope));
   } catch (error) {
