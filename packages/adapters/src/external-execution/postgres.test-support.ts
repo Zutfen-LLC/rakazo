@@ -36,6 +36,16 @@ export async function externalDatabaseFixture() {
     data: { id: orgId, name: "Fixture", slug: orgId, createdAt: new Date() },
   });
   const actors: Array<ExternalActor & { threadId: string }> = [];
+  const computerFor = (tenant: { spaceId: string; userId: string; botId: string }) =>
+    db.computer.create({
+      data: {
+        spaceId: tenant.spaceId,
+        userId: tenant.userId,
+        scopeKey: `ea-computer:${tenant.botId}`,
+        homeKey: `ea-home:${tenant.botId}`,
+        kind: "fake",
+      },
+    });
   for (const tenant of tenants) {
     await db.user.create({
       data: {
@@ -43,8 +53,6 @@ export async function externalDatabaseFixture() {
         name: "Fixture",
         email: `${tenant.userId}@example.test`,
         emailVerified: true,
-        defaultProvider: "scripted",
-        defaultModel: "scripted",
       },
     });
     await db.member.create({
@@ -70,6 +78,7 @@ export async function externalDatabaseFixture() {
     await db.bot.create({
       data: {
         id: tenant.botId,
+        computerId: (await computerFor(tenant)).id,
         spaceId: tenant.spaceId,
         userId: tenant.userId,
         name: "Fixture",
@@ -117,6 +126,7 @@ export async function externalDatabaseFixture() {
   await db.bot.create({
     data: {
       id: alternateBotId,
+      computerId: (await computerFor({ ...a, botId: alternateBotId })).id,
       spaceId: a.spaceId,
       userId: a.userId,
       name: "Reviewer",
