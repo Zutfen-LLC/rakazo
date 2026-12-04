@@ -2,6 +2,7 @@ import type { Writable } from "node:stream";
 import type { ObjectStorage } from "@rakazo/adapter-kit";
 import { WORKING_RUN_STATUSES } from "@rakazo/core";
 import type { Pool, PoolClient } from "@rakazo/db";
+import { hasExternalExecutionCustody } from "@rakazo/db";
 import { bestEffort } from "@rakazo/logging";
 import { BundleWriter } from "./transfer-bundle.js";
 import { TransferFiles } from "./transfer-files.js";
@@ -43,11 +44,7 @@ export async function assertNoExternalExecutionRows(
   client: PoolClient,
   scope: Pick<TransferScope, "spaceIds">,
 ) {
-  const { rows } = await client.query<{ found: boolean }>(
-    `SELECT EXISTS (SELECT 1 FROM external_executions WHERE "spaceId" = ANY($1)) AS found`,
-    [scope.spaceIds],
-  );
-  if (rows[0]?.found)
+  if (await hasExternalExecutionCustody(client, scope.spaceIds))
     throw new TransferError(
       "Space transfer is unsupported while external execution receipts retain custody. This operation made no changes.",
     );

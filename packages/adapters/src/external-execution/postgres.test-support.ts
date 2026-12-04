@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import type { DbClientOptions } from "@rakazo/db";
 import { asSystem, createDb, runAsSystem, runAsTenant, withLease } from "@rakazo/db";
 import { GraphileJobPublisher } from "../runs/wakeups/wakeup.js";
 import { admitExternalExecution } from "./admission.js";
@@ -19,10 +20,12 @@ export const postgresAvailable =
   Boolean(process.env.DATABASE_MIGRATION_URL) &&
   process.env.DATABASE_URL !== process.env.DATABASE_MIGRATION_URL;
 
-export async function externalDatabaseFixture() {
+export async function externalDatabaseFixture(
+  options: Pick<DbClientOptions, "encryptContent" | "keyProvider"> = {},
+) {
   const stamp = randomUUID();
-  const owner = createDb(process.env.DATABASE_MIGRATION_URL!);
-  const app = createDb(process.env.DATABASE_URL!, { poolMax: 12 });
+  const owner = createDb(process.env.DATABASE_MIGRATION_URL!, options);
+  const app = createDb(process.env.DATABASE_URL!, { ...options, poolMax: 12 });
   const db = asSystem(owner.prisma);
   const jobs = new GraphileJobPublisher(app.pool, app.prisma);
   const orgId = `ea-org-${stamp}`;
@@ -121,6 +124,7 @@ export async function externalDatabaseFixture() {
   }
   const a = actors[0]!;
   const b = actors[1]!;
+  const userIds = tenants.map((tenant) => tenant.userId);
   const alternateBotId = `ea-alternate-${stamp}`;
   const alternateThreadId = `ea-alternate-thread-${stamp}`;
   await db.bot.create({
@@ -136,6 +140,81 @@ export async function externalDatabaseFixture() {
   await db.thread.create({
     data: { id: alternateThreadId, spaceId: a.spaceId, userId: a.userId, botId: alternateBotId },
   });
+  async function actorForBot(botId: string) {
+    const bot = await db.bot.findUniqueOrThrow({ where: { id: botId }, include: { thread: true } });
+    const threadId = bot.thread!.id;
+    const task = await db.task.create({
+      data: {
+        spaceId: bot.spaceId,
+        userId: bot.userId,
+        botId,
+        threadId,
+        prompt: "Fixture",
+        status: "running",
+      },
+    });
+    const run = await db.run.create({
+      data: {
+        spaceId: bot.spaceId,
+        userId: bot.userId,
+        botId,
+        threadId,
+        taskId: task.id,
+        trigger: "user",
+        status: "running",
+        leaseOwner: "fixture-worker",
+        leaseFence: 1,
+        leaseExpiresAt: new Date(Date.now() + 300_000),
+      },
+    });
+    return {
+      spaceId: bot.spaceId,
+      userId: bot.userId,
+      botId,
+      threadId,
+      runId: run.id,
+      lease: { owner: "fixture-worker", fence: 1 },
+    };
+  }
+  async function memberActor() {
+    const userId = `ea-member-${randomUUID()}`;
+    userIds.push(userId);
+    await db.user.create({
+      data: { id: userId, name: "Member", email: `${userId}@example.test`, emailVerified: true },
+    });
+    await db.member.create({
+      data: {
+        id: randomUUID(),
+        organizationId: orgId,
+        userId,
+        role: "member",
+        createdAt: new Date(),
+      },
+    });
+    await db.spaceMember.create({
+      data: {
+        id: randomUUID(),
+        organizationId: orgId,
+        spaceId: a.spaceId,
+        userId,
+        role: "member",
+        createdAt: new Date(),
+      },
+    });
+    const botId = `ea-member-bot-${randomUUID()}`;
+    await db.bot.create({
+      data: {
+        id: botId,
+        spaceId: a.spaceId,
+        userId,
+        computerId: (await computerFor({ spaceId: a.spaceId, userId, botId })).id,
+        name: "Member",
+        color: "#000000",
+      },
+    });
+    await db.thread.create({ data: { spaceId: a.spaceId, userId, botId } });
+    return actorForBot(botId);
+  }
   const deps: ExternalExecutionDeps = {
     prisma: app.prisma,
     jobs,
@@ -255,7 +334,7 @@ export async function externalDatabaseFixture() {
     for (const execution of executions)
       await db.externalExecution.delete({ where: { id: execution.id } });
     await db.organization.delete({ where: { id: orgId } });
-    await db.user.deleteMany({ where: { id: { in: tenants.map((t) => t.userId) } } });
+    await db.user.deleteMany({ where: { id: { in: userIds } } });
     await jobs.close();
     for (const handle of [app, owner]) {
       await handle.prisma.$disconnect();
@@ -273,6 +352,8 @@ export async function externalDatabaseFixture() {
     b,
     alternateBotId,
     alternateThreadId,
+    actorForBot,
+    memberActor,
     enable,
     admit,
     dispatch,

@@ -1,3 +1,4 @@
+import { BACKGROUND_HELPER_TRIGGER } from "@rakazo/core";
 import type { ExternalExecution, ExternalExecutionRouting } from "@rakazo/db";
 import type { ExternalActor, ExternalExecutionDeps, Tx } from "./contracts.js";
 import { ExternalExecutionError } from "./errors.js";
@@ -20,6 +21,12 @@ export async function assertMember(
 
 export async function assertActor(tx: Tx, actor: ExternalActor) {
   await assertMember(tx, { spaceId: actor.spaceId, userId: actor.userId });
+  await tx.$queryRaw`SELECT id FROM bots WHERE id = ${actor.botId} AND "spaceId" = ${actor.spaceId} FOR SHARE`;
+  const bot = await tx.bot.findFirst({
+    where: { id: actor.botId, spaceId: actor.spaceId, archivedAt: null },
+    select: { id: true },
+  });
+  if (!bot) throw new ExternalExecutionError("FORBIDDEN", "This bot is unavailable.");
   await tx.$queryRaw`SELECT id FROM runs WHERE id = ${actor.runId} FOR SHARE`;
   const run = await tx.run.findFirst({
     where: {
@@ -40,6 +47,15 @@ export async function assertActor(tx: Tx, actor: ExternalActor) {
       "external_stale_run",
     );
   return run;
+}
+
+export function assertDelegationRun(run: { trigger: string }) {
+  if (run.trigger === BACKGROUND_HELPER_TRIGGER)
+    throw new ExternalExecutionError(
+      "FORBIDDEN",
+      "A helper cannot delegate external work.",
+      "external_helper_delegation",
+    );
 }
 
 export async function admissionGrant(

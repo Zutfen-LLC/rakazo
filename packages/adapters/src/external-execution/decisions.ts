@@ -7,6 +7,7 @@ import type { ExternalActor, ExternalExecutionDeps } from "./contracts.js";
 import { digest } from "./contracts.js";
 import { ExternalExecutionError } from "./errors.js";
 import { createIntent } from "./intents.js";
+import { retireReviewSubject } from "./review-subject.js";
 
 export async function decideExternalExecution(
   deps: ExternalExecutionDeps,
@@ -83,6 +84,16 @@ export async function decideExternalExecution(
           "Read the current execution outcome before deciding.",
         );
       const subjectKey = subject?.id ?? "primary";
+      if (
+        obligation.activeSubjectKey !== subjectKey ||
+        ["blocked", "decided", "superseded"].includes(obligation.state) ||
+        (subject && subject.state !== "pending")
+      )
+        throw new ExternalExecutionError(
+          "CONFLICT",
+          "This review subject is no longer active.",
+          "external_stale_owner",
+        );
       const mapping = await tx.externalExecutionReviewRun.findFirst({
         where: {
           runId: actor.runId,
@@ -112,10 +123,7 @@ export async function decideExternalExecution(
           "Unresolved effects cannot be accepted or retried.",
           "external_effects_unresolved",
         );
-      await tx.externalExecutionAction.updateMany({
-        where: { obligationId: obligation.id, kind: "blocked", state: "blocked", decisionId: null },
-        data: { state: "advanced" },
-      });
+      await retireReviewSubject(deps, tx, obligation);
       const decision = await tx.externalExecutionDecision.create({
         data: {
           spaceId: execution.spaceId,
@@ -247,12 +255,16 @@ export async function decideExternalExecution(
         });
         await tx.externalExecutionObligation.update({
           where: { id: obligation.id },
-          data: { state: saved.state === "blocked" ? "blocked" : "delegated" },
+          data: {
+            state: saved.state === "blocked" ? "blocked" : "delegated",
+            activeSubjectKey: saved.state === "advanced" ? null : saved.id,
+            routingGeneration: freshRoute.generation,
+          },
         });
       } else
         await tx.externalExecutionObligation.update({
           where: { id: obligation.id },
-          data: { state: "decided" },
+          data: { state: "decided", activeSubjectKey: null },
         });
       if (subject)
         await tx.externalExecutionAction.update({

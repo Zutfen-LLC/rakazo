@@ -15,6 +15,9 @@ export function externalExecutionRoutes({ deps, authed }: RouterContext) {
   });
   return {
     externalExecutions: {
+      outstanding: authed.externalExecutions.outstanding.handler(({ context, input }) =>
+        service.outstanding(context.actor, input),
+      ),
       status: authed.externalExecutions.status.handler(({ context, input }) =>
         service.status(context.actor, input.executionId),
       ),

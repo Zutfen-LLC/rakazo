@@ -29,7 +29,9 @@ export type ExternalSeam =
   | "continuation_writing"
   | "continuation_committed"
   | "pre_wake"
-  | "decision_writing";
+  | "decision_writing"
+  | "status_located"
+  | "admission_locked";
 export interface FixtureExecutor {
   submit(input: {
     attemptId: string;

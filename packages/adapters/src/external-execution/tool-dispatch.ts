@@ -20,6 +20,7 @@ export async function dispatchExternalExecutionTool(
   try {
     if (name === "delegate_external_execution") return await service.admit(actor, toolCallId, args);
     if (name === "external_execution_decide") return await service.decide(actor, toolCallId, args);
+    if (name === "external_execution_outstanding") return await service.outstanding(actor, args);
     if (typeof args.executionId !== "string" || !/^[a-f0-9-]{36}$/i.test(args.executionId))
       throw new ExternalExecutionError("BAD_REQUEST", "An execution receipt is required.");
     if (name === "external_execution_reassign") {

@@ -84,7 +84,7 @@ export async function recordOutcome(
       version: { lt: version },
       state: { in: ["open", "blocked", "delegated"] },
     },
-    data: { state: "superseded" },
+    data: { state: "superseded", activeSubjectKey: null },
   });
   if (previous) {
     const priorReview = await tx.externalExecutionObligation.findUniqueOrThrow({

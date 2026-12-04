@@ -18,13 +18,17 @@ export async function readExternalExecution(
     await tx.$queryRaw`SELECT id FROM spaces WHERE id = ${scope.spaceId} FOR SHARE`;
     await tx.$queryRaw`SELECT id FROM space_members WHERE "spaceId" = ${scope.spaceId} AND "userId" = ${scope.userId} FOR SHARE`;
     const member = await assertMember(tx, { spaceId: scope.spaceId, userId: scope.userId });
-    const execution = await tx.externalExecution.findFirst({
+    const located = await tx.externalExecution.findFirst({
       where: { id: executionId, spaceId: scope.spaceId },
+      select: { ticketId: true },
     });
-    if (!execution) throw new ExternalExecutionError("NOT_FOUND", "Execution unavailable.");
-    if (execution.ticketId)
-      await tx.$queryRaw`SELECT id FROM tickets WHERE id = ${execution.ticketId} FOR SHARE`;
+    if (!located) throw new ExternalExecutionError("NOT_FOUND", "Execution unavailable.");
+    await deps.seam?.("status_located", executionId);
+    if (located.ticketId)
+      await tx.$queryRaw`SELECT id FROM tickets WHERE id = ${located.ticketId} FOR SHARE`;
+    await tx.$queryRaw`SELECT id FROM external_executions WHERE id = ${executionId} FOR SHARE`;
     await tx.$queryRaw`SELECT "executionId" FROM external_execution_routing WHERE "executionId" = ${executionId} FOR SHARE`;
+    const execution = await tx.externalExecution.findUniqueOrThrow({ where: { id: executionId } });
     const [route, attempt, policy, obligations, actions] = await Promise.all([
       tx.externalExecutionRouting.findUniqueOrThrow({ where: { executionId } }),
       tx.externalExecutionAttempt.findUniqueOrThrow({ where: { executionId } }),
@@ -40,10 +44,30 @@ export async function readExternalExecution(
         take: 20,
       }),
     ]);
+    const ticket = execution.ticketId
+      ? await tx.ticket.findFirst({
+          where: { id: execution.ticketId, spaceId: scope.spaceId },
+          select: { assigneeBotId: true },
+        })
+      : null;
+    const accountableBotId = execution.ticketId
+      ? (ticket?.assigneeBotId ?? null)
+      : route.accountableBotId;
+    const currentActions = actions.filter(
+      (action) =>
+        !action.restricted &&
+        action.routingGeneration === route.generation &&
+        obligations.some(
+          (obligation) =>
+            obligation.activeSubjectKey === action.id &&
+            obligation.version === execution.outcomeVersion &&
+            !["decided", "superseded"].includes(obligation.state),
+        ),
+    );
     const readers = [
-      route.accountableBotId,
+      accountableBotId,
       policy?.supervisorBotId,
-      ...actions.map((action) => action.ownerBotId),
+      ...currentActions.map((action) => action.ownerBotId),
     ].filter((id): id is string => Boolean(id));
     const bots = await tx.bot.findMany({
       where: { id: { in: readers }, spaceId: scope.spaceId, archivedAt: null },
@@ -51,9 +75,7 @@ export async function readExternalExecution(
     });
     const authorized = scope.botId
       ? bots.some((bot) => bot.id === scope.botId && bot.userId === scope.userId)
-      : member.role === "owner" ||
-        bots.some((bot) => bot.userId === scope.userId) ||
-        actions.some((action) => !action.restricted && action.ownerUserId === scope.userId);
+      : member.role === "owner" || bots.some((bot) => bot.userId === scope.userId);
     const restricted = !authorized;
     const base = {
       executionId,
@@ -62,7 +84,7 @@ export async function readExternalExecution(
       effectCertainty: ExternalEffectCertainty.parse(attempt.effectCertainty),
       sendStarted: Boolean(attempt.sendStartedAt),
       routingGeneration: route.generation,
-      accountableBotId: route.accountableBotId,
+      accountableBotId,
       reviewState: obligations[0]?.state ?? "awaiting_evidence",
       restricted,
       nextAction:
@@ -101,14 +123,16 @@ export async function readExternalExecution(
         state,
         routingGeneration,
       })),
-      actions: actions.map(({ id, kind, state, ownerBotId, ownerUserId, reason, restricted }) => ({
-        id,
-        kind,
-        state,
-        ownerBotId,
-        ownerUserId,
-        reason: restricted ? undefined : reason,
-      })),
+      actions: currentActions.map(
+        ({ id, kind, state, ownerBotId, ownerUserId, reason, restricted }) => ({
+          id,
+          kind,
+          state,
+          ownerBotId,
+          ownerUserId,
+          reason: restricted ? undefined : reason,
+        }),
+      ),
     });
   });
 }
@@ -118,12 +142,36 @@ export async function ticketExternalStatus(
   spaceId: string,
   ticketId: string,
 ) {
-  const executions = await prisma.externalExecution.findMany({
-    where: { spaceId, ticketId },
-    orderBy: { createdAt: "desc" },
+  const outstanding = await prisma.externalExecution.findMany({
+    where: {
+      spaceId,
+      ticketId,
+      OR: [
+        { outcomeVersion: 0 },
+        {
+          obligations: {
+            some: {
+              activeSubjectKey: { not: null },
+              state: { in: ["open", "blocked", "delegated"] },
+            },
+          },
+        },
+      ],
+    },
+    orderBy: { createdAt: "asc" },
     take: 8,
     select: { id: true, state: true, outcomeVersion: true },
   });
+  const recent =
+    outstanding.length < 8
+      ? await prisma.externalExecution.findMany({
+          where: { spaceId, ticketId, id: { notIn: outstanding.map((execution) => execution.id) } },
+          orderBy: { createdAt: "desc" },
+          take: 8 - outstanding.length,
+          select: { id: true, state: true, outcomeVersion: true },
+        })
+      : [];
+  const executions = [...outstanding, ...recent];
   const obligations = executions.length
     ? await prisma.externalExecutionObligation.findMany({
         where: {

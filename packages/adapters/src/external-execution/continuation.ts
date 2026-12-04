@@ -6,27 +6,20 @@ import type { ExternalExecutionDeps, Tx } from "./contracts.js";
 import { finishIntent } from "./intents.js";
 import { readEvidence } from "./outcomes.js";
 import { externalReviewPrompt } from "./review.prompt.js";
+import { retireReviewSubject } from "./review-subject.js";
 
 export async function blockObligation(
+  deps: ExternalExecutionDeps,
   tx: Tx,
   obligation: ExternalExecutionObligation,
   generation: number,
   reason: string,
   subjectKey = "primary",
 ) {
-  await tx.externalExecutionAction.updateMany({
-    where: {
-      obligationId: obligation.id,
-      kind: "blocked",
-      state: "blocked",
-      routingGeneration: { lt: generation },
-    },
-    data: { state: "advanced" },
-  });
+  await retireReviewSubject(deps, tx, obligation);
   const owner = await fallbackOwner(tx, obligation.spaceId);
-  await tx.externalExecutionAction.upsert({
-    where: { correlation: `blocked:${obligation.id}:${subjectKey}:${generation}` },
-    create: {
+  const action = await tx.externalExecutionAction.create({
+    data: {
       spaceId: obligation.spaceId,
       executionId: obligation.executionId,
       obligationId: obligation.id,
@@ -37,11 +30,10 @@ export async function blockObligation(
       reason,
       ...owner,
     },
-    update: { ...owner, reason },
   });
   await tx.externalExecutionObligation.update({
     where: { id: obligation.id },
-    data: { state: "blocked", routingGeneration: generation },
+    data: { state: "blocked", routingGeneration: generation, activeSubjectKey: action.id },
   });
 }
 
@@ -77,10 +69,9 @@ export async function advanceExternalReview(
       });
       if (
         obligation.version !== execution.outcomeVersion ||
-        obligation.state === "superseded" ||
-        (subject
-          ? subject.state === "advanced"
-          : ["decided", "delegated"].includes(obligation.state))
+        obligation.activeSubjectKey !== (subject?.id ?? "primary") ||
+        ["blocked", "decided", "superseded"].includes(obligation.state) ||
+        (subject && subject.state !== "pending")
       ) {
         await finishIntent(deps, tx, intentId);
         return null;
@@ -95,6 +86,7 @@ export async function advanceExternalReview(
           : owner;
       if (!reader) {
         await blockObligation(
+          deps,
           tx,
           obligation,
           routing.generation,
@@ -122,6 +114,7 @@ export async function advanceExternalReview(
         if (run && (ACTIVE_RUN_STATUSES as readonly string[]).includes(run.status)) {
           if (Date.now() - previous.createdAt.getTime() > (policy?.reviewTimeoutMs ?? 900_000))
             await blockObligation(
+              deps,
               tx,
               obligation,
               routing.generation,
@@ -133,6 +126,7 @@ export async function advanceExternalReview(
       }
       if (reviews.length >= (policy?.maxReviewRuns ?? 3)) {
         await blockObligation(
+          deps,
           tx,
           obligation,
           routing.generation,
@@ -188,10 +182,6 @@ export async function advanceExternalReview(
       await tx.externalExecutionObligation.update({
         where: { id: obligation.id },
         data: { state: "open", routingGeneration: routing.generation },
-      });
-      await tx.externalExecutionAction.updateMany({
-        where: { obligationId: obligation.id, kind: "blocked", state: "blocked" },
-        data: { state: "advanced" },
       });
       await deps.seam?.("continuation_writing", executionId);
       return run.id;

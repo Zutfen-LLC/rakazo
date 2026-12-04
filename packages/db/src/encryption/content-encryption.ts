@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { isRecord } from "@rakazo/core";
 import { bestEffort } from "@rakazo/logging";
 import { createRowId } from "../database/row-id.js";
@@ -48,6 +49,7 @@ interface FieldSpec {
 
 interface ModelSpec {
   table: SpaceSource;
+  id?: "uuid";
   fields: Record<string, FieldSpec>;
   /** Where the owning space comes from: a column on the row, or a parent row. */
   space: { column: "spaceId" } | { parent: SpaceSource };
@@ -58,6 +60,41 @@ interface ModelSpec {
 
 /** Further content columns (external messages, steering, skills, …) add an entry here. */
 export const ENCRYPTED_MODELS: Record<string, ModelSpec> = {
+  ExternalExecution: {
+    table: "external_executions",
+    id: "uuid",
+    fields: { request: { plainKeys: NO_PLAINTEXT_KEYS } },
+    space: { column: "spaceId" },
+    ownerRelation: "user",
+  },
+  ExternalExecutionOutcome: {
+    table: "external_execution_outcomes",
+    id: "uuid",
+    fields: { evidence: { plainKeys: NO_PLAINTEXT_KEYS } },
+    space: { column: "spaceId" },
+    ownerRelation: "execution",
+  },
+  ExternalExecutionDecision: {
+    table: "external_execution_decisions",
+    id: "uuid",
+    fields: { reason: {} },
+    space: { column: "spaceId" },
+    ownerRelation: "execution",
+  },
+  ExternalExecutionAction: {
+    table: "external_execution_actions",
+    id: "uuid",
+    fields: { reason: {} },
+    space: { column: "spaceId" },
+    ownerRelation: "execution",
+  },
+  ExternalExecutionFixtureReceipt: {
+    table: "external_execution_fixture_receipts",
+    id: "uuid",
+    fields: { observation: { plainKeys: NO_PLAINTEXT_KEYS } },
+    space: { column: "spaceId" },
+    ownerRelation: "execution",
+  },
   Message: {
     table: "messages",
     fields: { blocks: { plainKeys: MESSAGE_BLOCK_PLAIN_KEYS }, toolHistory: { hidden: true } },
@@ -496,7 +533,10 @@ export function withContentEncryption(prisma: PrismaClient, ring: ContentKeyRing
 
   async function sealCreate(spec: ModelSpec, data: unknown): Promise<unknown> {
     if (!isRecord(data) || !touches(spec, data)) return data;
-    const row = { ...data, id: typeof data.id === "string" ? data.id : createRowId() };
+    const row = {
+      ...data,
+      id: typeof data.id === "string" ? data.id : spec.id === "uuid" ? randomUUID() : createRowId(),
+    };
     return seal(spec, row, row.id, await createContext(spec, row));
   }
 

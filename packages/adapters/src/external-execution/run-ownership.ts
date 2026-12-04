@@ -7,12 +7,14 @@ export async function externalReviewCanClaim(tx: Tx, runId: string) {
   if (!mapping) return false;
   const run = await tx.run.findUniqueOrThrow({ where: { id: runId } });
   await tx.$queryRaw`SELECT id FROM threads WHERE id = ${run.threadId} FOR UPDATE`;
-  const execution = await tx.externalExecution.findUniqueOrThrow({
+  const located = await tx.externalExecution.findUniqueOrThrow({
     where: { id: mapping.executionId },
   });
-  if (execution.ticketId)
-    await tx.$queryRaw`SELECT id FROM tickets WHERE id = ${execution.ticketId} FOR UPDATE`;
-  await tx.$queryRaw`SELECT "executionId" FROM external_execution_routing WHERE "executionId" = ${execution.id} FOR UPDATE`;
+  if (located.ticketId)
+    await tx.$queryRaw`SELECT id FROM tickets WHERE id = ${located.ticketId} FOR UPDATE`;
+  await tx.$queryRaw`SELECT id FROM external_executions WHERE id = ${located.id} FOR SHARE`;
+  await tx.$queryRaw`SELECT "executionId" FROM external_execution_routing WHERE "executionId" = ${located.id} FOR UPDATE`;
+  const execution = await tx.externalExecution.findUniqueOrThrow({ where: { id: located.id } });
   const route = await tx.externalExecutionRouting.findUniqueOrThrow({
     where: { executionId: execution.id },
   });
@@ -46,8 +48,11 @@ export async function externalReviewCanClaim(tx: Tx, runId: string) {
     owner.threadId === run.threadId &&
     mapping.routingGeneration === route.generation &&
     obligation.version === execution.outcomeVersion &&
+    obligation.activeSubjectKey === mapping.subjectKey &&
+    !["blocked", "decided", "superseded"].includes(obligation.state) &&
     !decision &&
-    (!action || action.state === "pending");
+    (mapping.subjectKey === "primary" ||
+      (action?.state === "pending" && action.routingGeneration === route.generation));
   if (!allowed) {
     await tx.run.updateMany({
       where: { id: runId, status: { in: ["queued", "leased"] } },

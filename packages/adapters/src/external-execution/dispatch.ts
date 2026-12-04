@@ -151,16 +151,26 @@ export async function dispatchExternalIntent(
   } catch (error) {
     if (!(error instanceof ObserverDisconnected)) throw error;
     if (admitted) {
-      await withLockedExecution(deps, executionId, async (tx) => {
-        await assertLeaseHeld(tx, lease);
-        await tx.externalExecution.update({
-          where: { id: executionId },
-          data: { state: "contact_lost" },
+      if (claim.execution.deadline.getTime() > Date.now())
+        await withLockedExecution(deps, executionId, async (tx) => {
+          await assertLeaseHeld(tx, lease);
+          await tx.externalExecution.update({
+            where: { id: executionId },
+            data: { state: "contact_lost" },
+          });
         });
-      });
-      throw new RetryJobLaterError(30_000);
+      const remaining = claim.execution.deadline.getTime() - Date.now();
+      if (remaining > 0) throw new RetryJobLaterError(Math.min(30_000, remaining));
+      observation = {
+        outcome: "unknown",
+        effectCertainty: "unknown",
+        summary:
+          "The admitted execution is unreachable past its deadline. Inspect its effects before continuing.",
+        sourceVersion: "observer-disconnected:1",
+      };
+    } else {
+      observation = null;
     }
-    observation = null;
   }
   const unresolved =
     !observation || observation.outcome === "unknown" || observation.effectCertainty === "unknown";

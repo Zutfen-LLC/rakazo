@@ -2,12 +2,15 @@ import { oc } from "@orpc/contract";
 import { z } from "zod";
 import {
   ExternalExecutionConfiguration,
+  ExternalExecutionOutstanding,
+  ExternalExecutionOutstandingInput,
   ExternalExecutionStatus,
   TicketExternalExecutionStatus,
 } from "./external-execution.js";
 
 export const externalExecutionsRpc = {
   externalExecutions: {
+    outstanding: oc.input(ExternalExecutionOutstandingInput).output(ExternalExecutionOutstanding),
     status: oc.input(z.object({ executionId: z.uuid() })).output(ExternalExecutionStatus),
     forTicket: oc
       .input(z.object({ ticketId: z.string().min(1).max(128) }))

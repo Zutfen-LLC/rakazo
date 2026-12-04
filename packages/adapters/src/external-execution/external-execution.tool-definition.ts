@@ -1,5 +1,9 @@
 import type { ConnectorTool } from "@rakazo/adapter-kit";
-import { DelegateExternalExecution, ExternalExecutionDecisionInput } from "@rakazo/contracts";
+import {
+  DelegateExternalExecution,
+  ExternalExecutionDecisionInput,
+  ExternalExecutionOutstandingInput,
+} from "@rakazo/contracts";
 import { z } from "zod";
 
 export const EXTERNAL_EXECUTION_TOOL_NAMES = new Set([
@@ -8,13 +12,14 @@ export const EXTERNAL_EXECUTION_TOOL_NAMES = new Set([
   "external_execution_decide",
   "external_execution_stop",
   "external_execution_reassign",
+  "external_execution_outstanding",
 ]);
 const statusInput = z.strictObject({ executionId: z.uuid() });
 export const externalExecutionTools: ConnectorTool[] = [
   {
     name: "external_execution_reassign",
     description:
-      "An authorized supervisor or Space owner reassigns an execution and resumes its blocked review with a current Space bot. This never transfers the original execution grant.",
+      "The configured supervisor reassigns an execution and resumes its blocked review with a current Space bot. This never transfers the original execution grant.",
     inputSchema: z.toJSONSchema(
       z.strictObject({ executionId: z.uuid(), botId: z.string().min(1).max(128) }),
     ),
@@ -30,6 +35,13 @@ export const externalExecutionTools: ConnectorTool[] = [
     description:
       "Read current scoped execution evidence, effect certainty, accountable owner and outstanding review actions. An observer disconnect is not an execution outcome.",
     inputSchema: z.toJSONSchema(statusInput),
+    readOnly: true,
+  },
+  {
+    name: "external_execution_outstanding",
+    description:
+      "Find your outstanding execution reviews and blocked work, oldest first. Continue with nextCursor when hasMore is true. Use the returned receipt to inspect or resume the review.",
+    inputSchema: z.toJSONSchema(ExternalExecutionOutstandingInput, { io: "input" }),
     readOnly: true,
   },
   {

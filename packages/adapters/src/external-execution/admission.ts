@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { DelegateExternalExecution } from "@rakazo/contracts";
 import type { ExternalExecution } from "@rakazo/db";
-import { admissionGrant, assertActor } from "./access.js";
+import { Prisma, withTransactionRetry } from "@rakazo/db";
+import { admissionGrant, assertActor, assertDelegationRun } from "./access.js";
 import type { ExternalActor, ExternalExecutionDeps, Tx } from "./contracts.js";
 import { digest, validateFixtureRequest } from "./contracts.js";
 import { ExternalExecutionError } from "./errors.js";
@@ -28,6 +29,7 @@ export async function insertExecution(
   },
 ) {
   const run = await assertActor(tx, input.actor);
+  assertDelegationRun(run);
   const { grant, space } = await admissionGrant(tx, input.actor);
   const request = validateFixtureRequest(input.request);
   if (request.limits.maxDurationMs > grant.maxDurationMs)
@@ -118,105 +120,124 @@ export async function admitExternalExecution(
   const tickets = [
     ...new Set([input.ticketId, prior?.ticketId].filter((id): id is string => Boolean(id))),
   ].sort();
-  const committed = await deps.prisma.$transaction(async (tx) => {
-    for (const threadId of threads)
-      await tx.$queryRaw`SELECT id FROM threads WHERE id = ${threadId} FOR UPDATE`;
-    for (const ticketId of tickets)
-      await tx.$queryRaw`SELECT id FROM tickets WHERE id = ${ticketId} AND "spaceId" = ${actor.spaceId} FOR UPDATE`;
-    if (prior) {
-      await tx.$queryRaw`SELECT id FROM external_executions WHERE id = ${prior.id} FOR UPDATE`;
-      await tx.$queryRaw`SELECT "executionId" FROM external_execution_routing WHERE "executionId" = ${prior.id} FOR UPDATE`;
-    }
-    await tx.$queryRaw`SELECT id FROM bots WHERE id = ${actor.botId} AND "spaceId" = ${actor.spaceId} FOR UPDATE`;
-    await assertActor(tx, actor);
-    const bound = await tx.externalExecutionInvocation.findUnique({
-      where: { runId_toolCallId: { runId: actor.runId, toolCallId } },
-    });
-    if (bound) {
-      if (bound.requestDigest !== callDigest)
-        throw new ExternalExecutionError(
-          "CONFLICT",
-          "Invocation payload conflicts with its receipt.",
-          "external_invocation_conflict",
-        );
-      return {
-        execution: await tx.externalExecution.findUniqueOrThrow({
-          where: { id: bound.executionId },
-        }),
-        replay: true,
-      };
-    }
-    await admissionGrant(tx, actor);
-    if (input.repeat) {
-      const predecessor = await tx.externalExecution.findFirst({
-        where: { id: input.repeat.executionId, spaceId: actor.spaceId },
-      });
-      const route =
-        predecessor &&
-        (await tx.externalExecutionRouting.findUnique({ where: { executionId: predecessor.id } }));
-      const outcome =
-        predecessor &&
-        (await tx.externalExecutionOutcome.findUnique({
-          where: {
-            executionId_version: {
-              executionId: predecessor.id,
-              version: input.repeat.outcomeVersion,
+  const committed = await withTransactionRetry(() =>
+    deps.prisma.$transaction(
+      async (tx) => {
+        await tx.$queryRaw`SELECT id FROM spaces WHERE id = ${actor.spaceId} FOR SHARE`;
+        await deps.seam?.("admission_locked", actor.spaceId);
+        for (const threadId of threads)
+          await tx.$queryRaw`SELECT id FROM threads WHERE id = ${threadId} FOR UPDATE`;
+        for (const ticketId of tickets)
+          await tx.$queryRaw`SELECT id FROM tickets WHERE id = ${ticketId} AND "spaceId" = ${actor.spaceId} FOR UPDATE`;
+        if (prior) {
+          await tx.$queryRaw`SELECT id FROM external_executions WHERE id = ${prior.id} FOR UPDATE`;
+          await tx.$queryRaw`SELECT "executionId" FROM external_execution_routing WHERE "executionId" = ${prior.id} FOR UPDATE`;
+        }
+        await tx.$queryRaw`SELECT id FROM bots WHERE id = ${actor.botId} AND "spaceId" = ${actor.spaceId} FOR UPDATE`;
+        assertDelegationRun(await assertActor(tx, actor));
+        const bound = await tx.externalExecutionInvocation.findUnique({
+          where: { runId_toolCallId: { runId: actor.runId, toolCallId } },
+        });
+        if (bound) {
+          if (bound.requestDigest !== callDigest)
+            throw new ExternalExecutionError(
+              "CONFLICT",
+              "Invocation payload conflicts with its receipt.",
+              "external_invocation_conflict",
+            );
+          return {
+            execution: await tx.externalExecution.findUniqueOrThrow({
+              where: { id: bound.executionId },
+            }),
+            replay: true,
+          };
+        }
+        await admissionGrant(tx, actor);
+        if (input.repeat) {
+          const predecessor = await tx.externalExecution.findFirst({
+            where: { id: input.repeat.executionId, spaceId: actor.spaceId },
+          });
+          const route =
+            predecessor &&
+            (await tx.externalExecutionRouting.findUnique({
+              where: { executionId: predecessor.id },
+            }));
+          const outcome =
+            predecessor &&
+            (await tx.externalExecutionOutcome.findUnique({
+              where: {
+                executionId_version: {
+                  executionId: predecessor.id,
+                  version: input.repeat.outcomeVersion,
+                },
+              },
+            }));
+          const ticketOwner = predecessor?.ticketId
+            ? await tx.ticket.findFirst({
+                where: { id: predecessor.ticketId, spaceId: actor.spaceId },
+                select: { assigneeBotId: true },
+              })
+            : null;
+          if (
+            !predecessor ||
+            predecessor.requestDigest !== digest(request) ||
+            predecessor.ticketId !== (input.ticketId ?? null) ||
+            (predecessor.ticketId ? ticketOwner?.assigneeBotId : route?.accountableBotId) !==
+              actor.botId ||
+            predecessor.outcomeVersion !== outcome?.version ||
+            outcome.effectCertainty !== input.repeat.effectCertainty ||
+            outcome.outcome === "unknown" ||
+            !["confirmed", "none_verified"].includes(outcome.effectCertainty)
+          )
+            throw new ExternalExecutionError(
+              "CONFLICT",
+              "Repeat requires the current owner's verified effect disposition.",
+            );
+        } else {
+          const existing = await tx.externalExecution.findFirst({
+            where: {
+              spaceId: actor.spaceId,
+              ...(input.ticketId ? {} : { initiatingBotId: actor.botId }),
+              requestDigest: digest(request),
+              ticketId: input.ticketId ?? null,
             },
-          },
-        }));
-      if (
-        !predecessor ||
-        route?.accountableBotId !== actor.botId ||
-        predecessor.outcomeVersion !== outcome?.version ||
-        outcome.effectCertainty !== input.repeat.effectCertainty ||
-        outcome.outcome === "unknown"
-      )
-        throw new ExternalExecutionError(
-          "CONFLICT",
-          "Repeat requires the current owner's verified effect disposition.",
-        );
-    } else {
-      const existing = await tx.externalExecution.findFirst({
-        where: {
-          spaceId: actor.spaceId,
-          initiatingBotId: actor.botId,
-          requestDigest: digest(request),
-          ticketId: input.ticketId ?? null,
-        },
-        orderBy: { createdAt: "asc" },
-      });
-      if (existing) {
+            orderBy: { createdAt: "asc" },
+          });
+          if (existing) {
+            await tx.externalExecutionInvocation.create({
+              data: {
+                spaceId: actor.spaceId,
+                runId: actor.runId,
+                toolCallId,
+                requestDigest: callDigest,
+                executionId: existing.id,
+              },
+            });
+            return { execution: existing, replay: false, repeatRequired: true };
+          }
+        }
+        const created = await insertExecution(deps, tx, {
+          actor,
+          request,
+          ticketId: input.ticketId,
+          predecessorId: input.repeat?.executionId,
+          invocationId: randomUUID(),
+        });
         await tx.externalExecutionInvocation.create({
           data: {
+            id: created.execution.operationKey,
             spaceId: actor.spaceId,
             runId: actor.runId,
             toolCallId,
             requestDigest: callDigest,
-            executionId: existing.id,
+            executionId: created.execution.id,
           },
         });
-        return { execution: existing, replay: false, repeatRequired: true };
-      }
-    }
-    const created = await insertExecution(deps, tx, {
-      actor,
-      request,
-      ticketId: input.ticketId,
-      predecessorId: input.repeat?.executionId,
-      invocationId: randomUUID(),
-    });
-    await tx.externalExecutionInvocation.create({
-      data: {
-        id: created.execution.operationKey,
-        spaceId: actor.spaceId,
-        runId: actor.runId,
-        toolCallId,
-        requestDigest: callDigest,
-        executionId: created.execution.id,
+        return { ...created, replay: false };
       },
-    });
-    return { ...created, replay: false };
-  });
+      { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },
+    ),
+  );
   await deps.seam?.("intent_committed", committed.execution.id);
   return {
     ...receipt(committed.execution, committed.replay),

@@ -5,14 +5,13 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { assertNoExternalExecutionRows } from "../../../../apps/api/src/cli/space-transfer/transfer-export.js";
-import type { ExternalSeam } from "../../../adapters/src/external-execution/contracts.js";
-import { externalIntentJob } from "../../../adapters/src/external-execution/intents.js";
+import type { ExternalSeam } from "@rakazo/adapters/external-execution-test-support";
 import {
   externalDatabaseFixture,
+  externalIntentJob,
   postgresAvailable,
-} from "../../../adapters/src/external-execution/postgres.test-support.js";
+} from "@rakazo/adapters/external-execution-test-support";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const describePostgres = postgresAvailable ? describe : describe.skip;
 describePostgres("external execution real Graphile worker crash recovery", () => {
@@ -49,7 +48,7 @@ describePostgres("external execution real Graphile worker crash recovery", () =>
       executionId?: string;
       nativeRunId?: string;
       reviewMode?: "accept" | "finish" | "fail";
-      initialDecision?: "retry" | "redirect" | "request_review";
+      initialDecision?: "retry" | "redirect" | "request_review" | "block";
       targetBotId?: string;
     } = {},
   ) {
@@ -378,19 +377,52 @@ describePostgres("external execution real Graphile worker crash recovery", () =>
     ).toBe(3);
     expect(await f.db.externalExecutionDecision.count()).toBe(0);
   }, 120_000);
-  it("refuses source export or deletion when a selected Space retains an execution receipt", async () => {
-    await f.admit();
-    const client = await f.owner.pool.connect();
-    try {
-      await expect(
-        assertNoExternalExecutionRows(client, { spaceIds: [f.a.spaceId] }),
-      ).rejects.toThrow("execution receipts retain custody");
-      await expect(
-        assertNoExternalExecutionRows(client, { spaceIds: [f.b.spaceId] }),
-      ).resolves.toBeUndefined();
-      expect(await f.db.externalExecution.count()).toBe(1);
-    } finally {
-      client.release();
-    }
+  it("keeps a native block through reconciliation and resumes only after authorized reassignment", async () => {
+    const receipt = await f.admit();
+    await f.db.run.update({
+      where: { id: f.a.runId },
+      data: { status: "completed", leaseOwner: null, leaseExpiresAt: null },
+    });
+    const worker = await start({ initialDecision: "block" });
+    await f.jobs.enqueue(externalIntentJob(receipt.intentId!));
+    await vi.waitFor(
+      async () => {
+        expect((await f.db.externalExecutionObligation.findFirstOrThrow()).state).toBe("blocked");
+        const decision = await f.db.externalExecutionDecision.findFirstOrThrow();
+        expect(decision.kind).toBe("block");
+        expect((await f.db.run.findUniqueOrThrow({ where: { id: decision.runId } })).status).toBe(
+          "completed",
+        );
+      },
+      { timeout: 30_000, interval: 25 },
+    );
+    worker.child.send({ command: "reconcile" });
+    await vi.waitFor(
+      () => expect(worker.local.some((message) => message.type === "reconciled")).toBe(true),
+      { timeout: 10_000, interval: 25 },
+    );
+    expect(await f.db.externalExecutionReviewRun.count()).toBe(1);
+    expect((await f.db.externalExecutionObligation.findFirstOrThrow()).state).toBe("blocked");
+    await f.tenant(f.a, () =>
+      f.service.reassign(
+        { spaceId: f.a.spaceId, userId: f.a.userId },
+        receipt.executionId,
+        f.alternateBotId,
+      ),
+    );
+    await vi.waitFor(
+      async () => {
+        expect((await f.db.externalExecutionObligation.findFirstOrThrow()).state).toBe("decided");
+        const decisions = await f.db.externalExecutionDecision.findMany({
+          orderBy: { createdAt: "asc" },
+        });
+        expect(decisions.map((decision) => decision.kind)).toEqual(["block", "accept"]);
+        expect(
+          (await f.db.run.findUniqueOrThrow({ where: { id: decisions[1]!.runId } })).status,
+        ).toBe("completed");
+      },
+      { timeout: 30_000, interval: 25 },
+    );
+    expect(await f.db.externalExecutionFixtureReceipt.count()).toBe(1);
   });
 });

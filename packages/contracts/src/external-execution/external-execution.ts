@@ -71,6 +71,29 @@ export const TicketExternalExecutionStatus = z.object({
   outcomeVersion: z.number().int(),
   reviewState: z.string(),
 });
+const ExternalExecutionWorkCursor = z.strictObject({
+  createdAt: z.iso.datetime(),
+  obligationId: z.uuid(),
+});
+export const ExternalExecutionOutstandingInput = z.strictObject({
+  limit: z.number().int().min(1).max(20).default(10),
+  cursor: ExternalExecutionWorkCursor.optional(),
+});
+export const ExternalExecutionOutstanding = z.object({
+  items: z.array(
+    z.object({
+      executionId: z.uuid(),
+      obligationId: z.uuid(),
+      outcomeVersion: z.number().int().positive(),
+      routingGeneration: z.number().int().positive(),
+      reviewState: z.string(),
+      actionId: z.uuid().optional(),
+      nextAction: z.string(),
+    }),
+  ),
+  hasMore: z.boolean(),
+  nextCursor: ExternalExecutionWorkCursor.nullable(),
+});
 export const ExternalExecutionStatus = z.object({
   executionId: z.uuid(),
   state: z.string(),

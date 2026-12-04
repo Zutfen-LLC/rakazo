@@ -266,7 +266,9 @@ async function dispatchTool(
   // tool named like a local one still runs the local handler.
   if (
     ctx.run.trigger === BACKGROUND_HELPER_TRIGGER &&
-    (BUILTIN_AGENT_TOOL_NAMES.has(name) || TOOL_HANDLERS.has(name)) &&
+    (BUILTIN_AGENT_TOOL_NAMES.has(name) ||
+      TOOL_HANDLERS.has(name) ||
+      EXTERNAL_EXECUTION_TOOL_NAMES.has(name)) &&
     (SUBAGENT_HIDDEN_TOOLS.has(name) || !ctx.tools.builtins.some((tool) => tool.name === name))
   ) {
     return refuse(
@@ -290,8 +292,14 @@ async function dispatchTool(
     return refuse(refusal("model_cannot_see_images", MODEL_CANNOT_SEE_MESSAGE));
   }
   if (EXTERNAL_EXECUTION_TOOL_NAMES.has(name)) {
+    if (ctx.state.selfArchived || ctx.bot?.archivedAt)
+      return refuse(
+        refusal("bot_archived", "You are archived, so no more tools can run. Send your reply."),
+      );
+    if (!ctx.tools.offered.some((tool) => tool.name === name))
+      return refuse(refusal("tool_not_offered", `${name} is not available in this run.`));
     const result = await dispatchExternalExecutionTool(ctx, name, args, executionId);
-    if (name === "external_execution_status")
+    if (name === "external_execution_status" || name === "external_execution_outstanding")
       await markReadOutsideContent(ctx, result, { ownComputer: false, byToolName: true });
     return result;
   }

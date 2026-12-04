@@ -24,6 +24,8 @@ import { decideExternalExecution } from "./decisions.js";
 import { dispatchExternalIntent } from "./dispatch.js";
 import { ExternalExecutionError } from "./errors.js";
 import { createIntent, externalIntentJob } from "./intents.js";
+import { outstandingExternalExecutions } from "./outstanding.js";
+import { reassignExternalExecution } from "./reassignment.js";
 import { externalReviewCanClaim } from "./run-ownership.js";
 import { readExternalExecution } from "./status.js";
 
@@ -219,70 +221,7 @@ export function createExternalExecutionService(deps: ExternalExecutionDeps) {
     botId: string,
     actor?: ExternalActor,
   ) {
-    const intents = await withLockedExecution(
-      deps,
-      executionId,
-      async (tx, { execution }) => {
-        if (actor) await assertActor(tx, actor);
-        const member = await assertMember(tx, { spaceId: scope.spaceId, userId: scope.userId });
-        const policy = await tx.externalExecutionPolicy.findUnique({
-          where: { spaceId: scope.spaceId },
-        });
-        const supervisor = await eligibleOwner(tx, scope.spaceId, policy?.supervisorBotId ?? null);
-        if (
-          member.role !== "owner" &&
-          !(
-            supervisor?.userId === scope.userId &&
-            (!scope.botId || supervisor.botId === scope.botId)
-          )
-        )
-          throw new ExternalExecutionError(
-            "FORBIDDEN",
-            "Only an authorized supervisor or Space owner can reassign this execution.",
-          );
-        if (scope.spaceId !== execution.spaceId || !(await eligibleOwner(tx, scope.spaceId, botId)))
-          throw new ExternalExecutionError("FORBIDDEN", "Execution owner unavailable.");
-        if (execution.ticketId)
-          await tx.ticket.update({
-            where: { id: execution.ticketId },
-            data: { assigneeBotId: botId },
-          });
-        else
-          await tx.externalExecutionRouting.update({
-            where: { executionId },
-            data: { accountableBotId: botId, generation: { increment: 1 } },
-          });
-        const route = await tx.externalExecutionRouting.findUniqueOrThrow({
-          where: { executionId },
-        });
-        const blocked = await tx.externalExecutionAction.findMany({
-          where: { executionId, state: "blocked" },
-        });
-        const created: string[] = [];
-        for (const action of blocked) {
-          await tx.externalExecutionAction.update({
-            where: { id: action.id },
-            data: {
-              state: "pending",
-              kind: "request_review",
-              ownerBotId: botId,
-              ownerUserId: (await eligibleOwner(tx, scope.spaceId, botId))!.userId,
-              routingGeneration: route.generation,
-              restricted: false,
-            },
-          });
-          const intent = await createIntent(deps, tx, {
-            spaceId: scope.spaceId,
-            executionId,
-            kind: "action",
-            correlation: `action:${action.id}`,
-          });
-          created.push(intent.id);
-        }
-        return created;
-      },
-      [botId],
-    );
+    const intents = await reassignExternalExecution(deps, scope, executionId, botId, actor);
     for (const id of intents) start(id);
     await signalChange(scope.spaceId);
     return { executionId, reassigned: true };
@@ -313,6 +252,8 @@ export function createExternalExecutionService(deps: ExternalExecutionDeps) {
     canClaimReview: externalReviewCanClaim,
     status: (scope: { spaceId: string; userId: string; botId?: string }, id: string) =>
       readExternalExecution(deps, scope, id),
+    outstanding: (scope: { spaceId: string; userId: string; botId?: string }, input: unknown) =>
+      outstandingExternalExecutions(deps, scope, input),
     available: (scope: { spaceId: string; userId: string; botId: string }) =>
       externalToolsAvailable(deps.prisma, scope),
   };

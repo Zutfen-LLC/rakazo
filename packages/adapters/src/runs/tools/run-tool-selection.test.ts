@@ -1,3 +1,4 @@
+import { BACKGROUND_HELPER_TRIGGER } from "@rakazo/core";
 import { describe, expect, it } from "vitest";
 import { agentConnectionTools } from "../../tools/builtin.tool-definition.js";
 import {
@@ -152,7 +153,11 @@ describe("selectBuiltinToolsForRun", () => {
 
 describe("external execution tool admission", () => {
   const select = (
-    options: { externalExecutionAdmission?: boolean; externalExecutionRead?: boolean } = {},
+    options: {
+      externalExecutionAdmission?: boolean;
+      externalExecutionRead?: boolean;
+      trigger?: string;
+    } = {},
   ) =>
     selectBuiltinToolsForRun({
       graphicalToolsAllowed: false,
@@ -164,6 +169,15 @@ describe("external execution tool admission", () => {
     }).map((tool) => tool.name);
   it("keeps the default deployment's external tools disabled", () => {
     expect(select().filter((name) => name.includes("external_execution"))).toEqual([]);
+  });
+  it("keeps external delegation one level deep in background helpers", () => {
+    const tools = select({
+      trigger: BACKGROUND_HELPER_TRIGGER,
+      externalExecutionAdmission: true,
+      externalExecutionRead: true,
+    });
+    expect(tools).not.toContain("delegate_external_execution");
+    expect(tools).toContain("external_execution_status");
   });
   it("keeps scoped review, status and stop available after admission is switched off", () => {
     const tools = select({ externalExecutionAdmission: false, externalExecutionRead: true });

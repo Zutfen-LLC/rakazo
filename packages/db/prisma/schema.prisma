@@ -3768,6 +3768,7 @@ model ExternalExecutionObligation {
   outcomeId String @unique
   version Int
   routingGeneration Int
+  activeSubjectKey String? @default("primary")
   state String @default("open")
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -3848,6 +3849,7 @@ model ExternalExecutionFixtureReceipt {
   execution ExternalExecution @relation("EA01_external_fixture_execution_fk", fields: [executionId, spaceId], references: [id, spaceId], onDelete: Cascade, onUpdate: NoAction, map: "external_fixture_execution_fk")
   attempt ExternalExecutionAttempt @relation("EA01_external_fixture_attempt_fk", fields: [submissionId, executionId, spaceId], references: [id, executionId, spaceId], onDelete: NoAction, onUpdate: NoAction, map: "external_fixture_attempt_fk")
   submissionId String @id
+  id String @unique @default(uuid())
   spaceId String
   executionId String
   requestDigest String

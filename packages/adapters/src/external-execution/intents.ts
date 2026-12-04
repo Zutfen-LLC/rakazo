@@ -21,7 +21,7 @@ export async function createIntent(
   const intent = await tx.externalExecutionIntent.upsert({
     where: { correlation: input.correlation },
     create: input,
-    update: {},
+    update: { state: "pending" },
   });
   await deps.jobs.enqueueIn(tx, externalIntentJob(intent.id, backupDelayMs));
   return intent;

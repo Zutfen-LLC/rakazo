@@ -8,12 +8,14 @@ import { Prisma } from "../database/client.js";
 import { IsolationError } from "../database/scope.js";
 import { withTransactionRetry } from "../database/transaction-retry.js";
 import { organizationsWithUnread } from "../threads/unread-inbox-chats.js";
+import { assertNoExternalExecutionCustody } from "./external-execution-custody.js";
 import { organizationRole } from "./organization-members.js";
 import { hiddenPersonalOrganizationId } from "./personal-organization.js";
 import {
   claimSpaceForDeletion,
   homeOrganizationId,
   lockOrganizationSpaces,
+  lockSpaceDeletion,
   normalizeSpaceName,
   SPACE_DELETION_CLAIM_TIMEOUT_MS,
   SpaceDeletionInProgressError,
@@ -225,6 +227,16 @@ export async function claimOrganizationForDeletion(
         if (otherMembers > 0) throw new SharedOrganizationError();
         if (otherOwned === 0) throw new CannotDeleteLastOrganizationError();
         await lockOrganizationSpaces(tx, input.organizationId);
+        const spaces = await tx.space.findMany({
+          where: { organizationId: input.organizationId },
+          select: { id: true },
+          orderBy: { id: "asc" },
+        });
+        const spaceIds = spaces.map((space) => space.id).sort();
+        for (const id of spaceIds) {
+          await lockSpaceDeletion(tx, id);
+          await assertNoExternalExecutionCustody(tx, id);
+        }
         // Any earlier claim counts, whichever operation placed it: an attempt that takes over
         // another's claim must never release it.
         const claimed: Prisma.SpaceWhereInput = {
@@ -243,16 +255,11 @@ export async function claimOrganizationForDeletion(
           where: claimed,
           data: { deletingAt: new Date(), deletionClaimId: claimId, deletionAttemptId: null },
         });
-        const spaces = await tx.space.findMany({
-          where: { organizationId: input.organizationId },
-          select: { id: true },
-          orderBy: [{ createdAt: "asc" }, { id: "asc" }],
-        });
         // Only the attempt that placed the claim may release it; every later attempt takes it
         // over instead.
         const fresh = taken.count === 0;
-        for (const { id } of spaces) await claimSpaceForDeletion(tx, id, claimId);
-        return { claimId, spaceIds: spaces.map((space) => space.id), fresh };
+        for (const id of spaceIds) await claimSpaceForDeletion(tx, id, claimId);
+        return { claimId, spaceIds, fresh };
       },
       { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },
     ),

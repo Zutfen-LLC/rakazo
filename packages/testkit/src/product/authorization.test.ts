@@ -264,6 +264,7 @@ describeWithDatabase("API authorization and resource isolation", () => {
     const calls = exhaustiveProtectedCalls([
       ["me"],
       ["externalExecutions/status", { executionId: "00000000-0000-4000-8000-000000000001" }],
+      ["externalExecutions/outstanding", {}],
       ["externalExecutions/forTicket", { ticketId: "missing-ticket" }],
       ["externalExecutions/configure", { enabled: false }],
       ["externalExecutions/grant", { botId: "missing-bot", enabled: false }],

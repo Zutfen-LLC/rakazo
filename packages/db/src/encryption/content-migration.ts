@@ -23,12 +23,18 @@ interface TableSpec {
     | "meetingSession"
     | "nativeCalendarRequest"
     | "pageReaderState"
+    | "externalExecution"
+    | "externalExecutionOutcome"
+    | "externalExecutionDecision"
+    | "externalExecutionAction"
+    | "externalExecutionFixtureReceipt"
     | "task";
   /** Scans return them in this order as `values`. */
   columns: string[];
   json: boolean;
   /** Preserve @updatedAt so a migration does not reorder recently edited documents. */
   updatedAt?: boolean;
+  immutable?: boolean;
   scan: (cursor: string, limit: number) => Prisma.Sql;
   writePlaintext: (id: string, row: Record<string, unknown>) => Prisma.Sql;
 }
@@ -42,6 +48,62 @@ interface ScannedRow {
 }
 
 const TABLES: TableSpec[] = [
+  {
+    model: "ExternalExecution",
+    delegate: "externalExecution",
+    columns: ["request"],
+    json: true,
+    updatedAt: true,
+    immutable: true,
+    scan: (cursor, limit) =>
+      Prisma.sql`SELECT id, jsonb_build_array(request) AS values, "spaceId", "userId" AS owner FROM external_executions WHERE id > ${cursor} ORDER BY id LIMIT ${limit}`,
+    writePlaintext: (id, row) =>
+      Prisma.sql`UPDATE external_executions SET request = ${JSON.stringify(row.request)}::jsonb WHERE id = ${id}`,
+  },
+  {
+    model: "ExternalExecutionOutcome",
+    delegate: "externalExecutionOutcome",
+    columns: ["evidence"],
+    json: true,
+    immutable: true,
+    scan: (cursor, limit) =>
+      Prisma.sql`SELECT id, jsonb_build_array(evidence) AS values, "spaceId", "executionId" AS owner FROM external_execution_outcomes WHERE id > ${cursor} ORDER BY id LIMIT ${limit}`,
+    writePlaintext: (id, row) =>
+      Prisma.sql`UPDATE external_execution_outcomes SET evidence = ${JSON.stringify(row.evidence)}::jsonb WHERE id = ${id}`,
+  },
+  {
+    model: "ExternalExecutionDecision",
+    delegate: "externalExecutionDecision",
+    columns: ["reason"],
+    json: false,
+    immutable: true,
+    scan: (cursor, limit) =>
+      Prisma.sql`SELECT id, jsonb_build_array(reason) AS values, "spaceId", "executionId" AS owner FROM external_execution_decisions WHERE id > ${cursor} ORDER BY id LIMIT ${limit}`,
+    writePlaintext: (id, row) =>
+      Prisma.sql`UPDATE external_execution_decisions SET reason = ${row.reason as string} WHERE id = ${id}`,
+  },
+  {
+    model: "ExternalExecutionAction",
+    delegate: "externalExecutionAction",
+    columns: ["reason"],
+    json: false,
+    updatedAt: true,
+    scan: (cursor, limit) =>
+      Prisma.sql`SELECT id, jsonb_build_array(reason) AS values, "spaceId", "executionId" AS owner FROM external_execution_actions WHERE id > ${cursor} ORDER BY id LIMIT ${limit}`,
+    writePlaintext: (id, row) =>
+      Prisma.sql`UPDATE external_execution_actions SET reason = ${row.reason as string} WHERE id = ${id}`,
+  },
+  {
+    model: "ExternalExecutionFixtureReceipt",
+    delegate: "externalExecutionFixtureReceipt",
+    columns: ["observation"],
+    json: true,
+    immutable: true,
+    scan: (cursor, limit) =>
+      Prisma.sql`SELECT id, jsonb_build_array(observation) AS values, "spaceId", "executionId" AS owner FROM external_execution_fixture_receipts WHERE id > ${cursor} ORDER BY id LIMIT ${limit}`,
+    writePlaintext: (id, row) =>
+      Prisma.sql`UPDATE external_execution_fixture_receipts SET observation = ${JSON.stringify(row.observation)}::jsonb WHERE id = ${id}`,
+  },
   {
     model: "NativeCalendarRequest",
     delegate: "nativeCalendarRequest",
@@ -267,6 +329,7 @@ async function rewrite(
   const name = ENCRYPTED_MODELS[table.model]!.table;
   await prisma.$transaction(
     async (tx) => {
+      if (table.immutable) await tx.$queryRaw`SELECT set_config('app.content_rewrite', 'on', true)`;
       await tx.$queryRaw(
         Prisma.sql`SELECT id FROM ${Prisma.raw(`"${name}"`)} WHERE id IN (${Prisma.join(ids)}) ORDER BY id FOR UPDATE`,
       );
@@ -431,6 +494,16 @@ export async function contentEncryptionStatus(
     SELECT 'page_reader_states', count(*), count(*) FILTER (WHERE jsonb_array_length("values") > 0
       AND NOT jsonb_exists("values"->0, '$sealed'))
       FROM page_reader_states
+    UNION ALL
+    SELECT 'external_executions', count(*), count(*) FILTER (WHERE NOT jsonb_exists(request, '$sealed')) FROM external_executions
+    UNION ALL
+    SELECT 'external_execution_outcomes', count(*), count(*) FILTER (WHERE NOT jsonb_exists(evidence, '$sealed')) FROM external_execution_outcomes
+    UNION ALL
+    SELECT 'external_execution_decisions', count(*), count(*) FILTER (WHERE reason NOT LIKE 'rkz1:%') FROM external_execution_decisions
+    UNION ALL
+    SELECT 'external_execution_actions', count(*), count(*) FILTER (WHERE reason NOT LIKE 'rkz1:%') FROM external_execution_actions
+    UNION ALL
+    SELECT 'external_execution_fixture_receipts', count(*), count(*) FILTER (WHERE NOT jsonb_exists(observation, '$sealed')) FROM external_execution_fixture_receipts
   `;
     },
     { timeout: 60 * 60_000 },

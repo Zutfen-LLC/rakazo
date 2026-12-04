@@ -1,16 +1,14 @@
 import type { AgentRuntimeEvent, BackgroundJobHandlers } from "@rakazo/adapter-kit";
+import { createDeterministicExecutor, createExternalExecutionService } from "@rakazo/adapters";
+import type { ExternalActor, ExternalSeam } from "@rakazo/adapters/external-execution-test-support";
+import {
+  createBackgroundJobHandlers,
+  fixtureRequest,
+  GraphileJobWorkerHost,
+} from "@rakazo/adapters/external-execution-test-support";
 import { createApp } from "@rakazo/api/app";
 import { deferred } from "@rakazo/core/test-async";
 import { createDb, runAsSystem, runAsTenant } from "@rakazo/db";
-import type {
-  ExternalActor,
-  ExternalSeam,
-} from "../../../adapters/src/external-execution/contracts.js";
-import { createDeterministicExecutor } from "../../../adapters/src/external-execution/fixture.js";
-import { fixtureRequest } from "../../../adapters/src/external-execution/postgres.test-support.js";
-import { createExternalExecutionService } from "../../../adapters/src/external-execution/service.js";
-import { createBackgroundJobHandlers } from "../../../adapters/src/runs/wakeups/background-job-handlers.js";
-import { GraphileJobWorkerHost } from "../../../adapters/src/runs/wakeups/wakeup.js";
 
 // Standalone subprocess fixture. No failpoint is reachable from model arguments or product configuration.
 const config = JSON.parse(process.argv[2]!) as {
@@ -19,7 +17,7 @@ const config = JSON.parse(process.argv[2]!) as {
   executionId?: string;
   nativeRunId?: string;
   reviewMode?: "accept" | "finish" | "fail";
-  initialDecision?: "retry" | "redirect" | "request_review";
+  initialDecision?: "retry" | "redirect" | "request_review" | "block";
   targetBotId?: string;
 };
 const send = (value: object) => process.send?.(value);
