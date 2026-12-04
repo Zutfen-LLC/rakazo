@@ -17,10 +17,13 @@ import {
   toTicketCommentDto,
   toTicketDto,
 } from "@rakazo/db";
+import type { ExternalExecutionService } from "../external-execution/service.js";
+import { ticketExternalStatus } from "../external-execution/status.js";
 import { TOOL_RESULT_TEXT_LIMIT } from "../runtime/pi/pi-runtime-limits.js";
 import type { TicketChangeNotifier } from "./ticket-changes.js";
 
 type TicketToolDeps = {
+  externalExecutions?: ExternalExecutionService;
   prisma: PrismaClient;
   onTicketChange?: TicketChangeNotifier;
 };
@@ -206,6 +209,9 @@ export async function getTicket(deps: TicketToolDeps, input: { spaceId: string; 
   return {
     ticket: toTicketDto(row, board.ticketPrefix),
     comments: comments.map(toTicketCommentDto),
+    ...(deps.externalExecutions
+      ? { externalExecutions: await ticketExternalStatus(deps.prisma, input.spaceId, row.id) }
+      : {}),
   };
 }
 

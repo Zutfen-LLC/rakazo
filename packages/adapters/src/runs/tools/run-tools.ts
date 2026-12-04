@@ -5,6 +5,8 @@ import {
   isTerminatingReplyResult,
 } from "../../approvals/approval-effect.js";
 import { argumentGiven } from "../../bots/update-bot-patch.js";
+import { EXTERNAL_EXECUTION_TOOL_NAMES } from "../../external-execution/external-execution.tool-definition.js";
+import { dispatchExternalExecutionTool } from "../../external-execution/tool-dispatch.js";
 import { listChatTranscripts, readChatMeeting } from "../../meetings/meeting-chat.js";
 import {
   meetingTranscriptArgs,
@@ -286,6 +288,12 @@ async function dispatchTool(
   }
   if (IMAGE_RETURNING_COMPUTER_TOOLS.has(name) && !ctx.computer.acceptsImages) {
     return refuse(refusal("model_cannot_see_images", MODEL_CANNOT_SEE_MESSAGE));
+  }
+  if (EXTERNAL_EXECUTION_TOOL_NAMES.has(name)) {
+    const result = await dispatchExternalExecutionTool(ctx, name, args, executionId);
+    if (name === "external_execution_status")
+      await markReadOutsideContent(ctx, result, { ownComputer: false, byToolName: true });
+    return result;
   }
   const request = await resolveToolRequest(ctx, name, args, executionId);
   if ("error" in request) return refuse(request);

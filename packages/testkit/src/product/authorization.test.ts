@@ -263,6 +263,14 @@ describeWithDatabase("API authorization and resource isolation", () => {
   it("rejects unauthenticated calls to every protected RPC family", async () => {
     const calls = exhaustiveProtectedCalls([
       ["me"],
+      ["externalExecutions/status", { executionId: "00000000-0000-4000-8000-000000000001" }],
+      ["externalExecutions/forTicket", { ticketId: "missing-ticket" }],
+      ["externalExecutions/configure", { enabled: false }],
+      ["externalExecutions/grant", { botId: "missing-bot", enabled: false }],
+      [
+        "externalExecutions/reassign",
+        { executionId: "00000000-0000-4000-8000-000000000001", botId: "missing-bot" },
+      ],
       ["apiKeys/list"],
       ["apiKeys/create", { name: "script" }],
       ["apiKeys/revoke", { id: "missing-key" }],

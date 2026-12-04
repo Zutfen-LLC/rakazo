@@ -426,7 +426,9 @@ export async function claimRun(
   // A Space being deleted starts nothing; its runs wait for the deletion to end or be called
   // off. Its lock comes before the run row, so a claim committing meanwhile is seen.
   const leased = await deps.prisma.$transaction(async (tx) =>
-    !(await spaceTakesWork(tx, run.spaceId))
+    !(await spaceTakesWork(tx, run.spaceId)) ||
+    (run.trigger === "external_review" &&
+      !(await deps.externalExecutions?.canClaimReview(tx, run.id)))
       ? { count: 0 }
       : tx.run.updateMany({
           where: {

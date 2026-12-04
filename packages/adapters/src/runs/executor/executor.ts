@@ -58,6 +58,11 @@ export function createRunExecutor(executorDeps: ExecutorDeps) {
       }
       // A caller waiting on this task hears now rather than at its callback's next check.
       if (result)
+        await bestEffort(
+          "continue external review obligation",
+          executorDeps.externalExecutions?.runSettled(input.runId) ?? Promise.resolve(),
+        );
+      if (result)
         await bestEffort("prompt task callback", promptTaskCallback(executorDeps, input.taskId));
       return result;
     },

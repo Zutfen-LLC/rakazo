@@ -149,3 +149,30 @@ describe("selectBuiltinToolsForRun", () => {
     expect(shellFor(false, false)).not.toContain("open a display");
   });
 });
+
+describe("external execution tool admission", () => {
+  const select = (
+    options: { externalExecutionAdmission?: boolean; externalExecutionRead?: boolean } = {},
+  ) =>
+    selectBuiltinToolsForRun({
+      graphicalToolsAllowed: false,
+      groupId: null,
+      trigger: "user",
+      semanticMemoryEnabled: false,
+      messagingChannelRun: false,
+      ...options,
+    }).map((tool) => tool.name);
+  it("keeps the default deployment's external tools disabled", () => {
+    expect(select().filter((name) => name.includes("external_execution"))).toEqual([]);
+  });
+  it("keeps scoped review, status and stop available after admission is switched off", () => {
+    const tools = select({ externalExecutionAdmission: false, externalExecutionRead: true });
+    expect(tools).not.toContain("delegate_external_execution");
+    expect(tools).toContain("external_execution_status");
+    expect(tools).toContain("external_execution_decide");
+    expect(tools).toContain("external_execution_stop");
+    expect(select({ externalExecutionAdmission: true, externalExecutionRead: true })).toContain(
+      "delegate_external_execution",
+    );
+  });
+});

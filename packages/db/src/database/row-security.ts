@@ -105,6 +105,20 @@ function within<T>(context: DbContext, fn: () => T | PromiseLike<T>): Promise<T>
 }
 
 export const ROW_SECURITY_MODELS: ReadonlySet<string> = new Set([
+  "ExternalExecutionPolicy",
+  "ExternalExecutionGrant",
+  "ExternalExecution",
+  "ExternalExecutionInvocation",
+  "ExternalExecutionRouting",
+  "ExternalExecutionAttempt",
+  "ExternalExecutionIntent",
+  "ExternalExecutionOutcome",
+  "ExternalExecutionObligation",
+  "ExternalExecutionReviewRun",
+  "ExternalExecutionDecision",
+  "ExternalExecutionAction",
+  "ExternalExecutionFixtureReceipt",
+
   "BillingAuditEvent",
   "ComputerAllowanceGrant",
   "MediaCharge",

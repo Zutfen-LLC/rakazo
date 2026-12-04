@@ -38,6 +38,21 @@ export async function assertNoSourceOnlyMemoryRows(client: PoolClient, scope: Tr
   }
 }
 
+/** Execution handles, grants and outstanding review ownership cannot be translated to another install. */
+export async function assertNoExternalExecutionRows(
+  client: PoolClient,
+  scope: Pick<TransferScope, "spaceIds">,
+) {
+  const { rows } = await client.query<{ found: boolean }>(
+    `SELECT EXISTS (SELECT 1 FROM external_executions WHERE "spaceId" = ANY($1)) AS found`,
+    [scope.spaceIds],
+  );
+  if (rows[0]?.found)
+    throw new TransferError(
+      "Space transfer is unsupported while external execution receipts retain custody. This operation made no changes.",
+    );
+}
+
 /** Work in flight does not move: the Spaces are paused first. */
 export async function assertNoWorkInFlight(client: PoolClient, scope: TransferScope) {
   const { rows } = await client.query<{ count: string }>(
@@ -87,6 +102,7 @@ export async function exportSpaces(input: {
     const catalog = await readCatalog(client);
     const scope = await resolveScope(client, input.spaceIds);
     await assertNoSourceOnlyMemoryRows(client, scope);
+    await assertNoExternalExecutionRows(client, scope);
     if (!input.rehearsal) await assertNoWorkInFlight(client, scope);
     await assertSeparateStorage(input.storage, input.seals.destination.storageMarker);
     const { leaving, kept } = await organizationsLeaving(client, catalog, scope);

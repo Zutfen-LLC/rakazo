@@ -1,7 +1,12 @@
 import type { ObjectStorage } from "@rakazo/adapter-kit";
 import type { Pool, PoolClient } from "@rakazo/db";
 import { bestEffort } from "@rakazo/logging";
-import { assertNoSourceOnlyMemoryRows, assertNoWorkInFlight, holdOpen } from "./transfer-export.js";
+import {
+  assertNoExternalExecutionRows,
+  assertNoSourceOnlyMemoryRows,
+  assertNoWorkInFlight,
+  holdOpen,
+} from "./transfer-export.js";
 import { TransferFiles } from "./transfer-files.js";
 import { leavingRows, organizationsLeaving, receiptDigest } from "./transfer-receipt.js";
 import type { Catalog, SelectorParams } from "./transfer-selection.js";
@@ -92,6 +97,7 @@ export async function deleteSource(input: {
     const catalog = await readCatalog(client);
     const scope = await resolveScope(client, input.spaceIds);
     await assertNoSourceOnlyMemoryRows(client, scope);
+    await assertNoExternalExecutionRows(client, scope);
     await assertNoWorkInFlight(client, scope);
     const { leaving } = await organizationsLeaving(client, catalog, scope);
     const scanned = await receiptDigest(

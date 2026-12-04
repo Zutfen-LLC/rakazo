@@ -39,6 +39,7 @@ const NON_CONVERSATIONAL_RUN_TRIGGERS = new Set([
   "webhook",
   "created",
   "tickets",
+  "external_review",
   "bot_message",
   "helper",
 ]);
@@ -49,7 +50,7 @@ const NON_CONVERSATIONAL_RUN_TRIGGERS = new Set([
  * their steps/text. Ticket work reports through board comments and its status.
  * Existing ask and approval cards can still request user input.
  */
-export const BACKGROUND_RUN_TRIGGERS = ["tickets"] as const;
+export const BACKGROUND_RUN_TRIGGERS = ["tickets", "external_review"] as const;
 const BACKGROUND_RUN_TRIGGER_SET = new Set<string>(BACKGROUND_RUN_TRIGGERS);
 
 export function isBackgroundRunTrigger(trigger: string | null | undefined): boolean {

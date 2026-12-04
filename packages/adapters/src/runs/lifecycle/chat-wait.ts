@@ -14,7 +14,7 @@ import { wakeRun } from "../wakeups/wake-run.js";
 /** How long a run waits for its busy chat before it looks again, or a scheduled task hands over. */
 export const CHAT_WAIT_MS = 5 * 60_000;
 
-const CHAT_WAITING_TRIGGERS: readonly string[] = ["routine", "bot_message"];
+const CHAT_WAITING_TRIGGERS: readonly string[] = ["routine", "bot_message", "external_review"];
 
 interface ChatWaitingRun {
   id: string;

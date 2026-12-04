@@ -26,6 +26,7 @@ import type {
   UserCloudAgents,
 } from "../../cloud-agents/cloud-agent-factory.js";
 import type { UserDeviceGateway } from "../../computers/host/user-device-protocol.js";
+import type { ExternalExecutionService } from "../../external-execution/service.js";
 import type { RemoteTransportDependencies } from "../../mcp/remote-mcp.js";
 import type { MemoryProviderResolver } from "../../memory/memory-provider-factory.js";
 import type { MessagingDelivery } from "../../messaging/messaging-delivery.js";
@@ -34,6 +35,7 @@ import type { CodexLiveCatalog } from "../../runtime/pi/models/pi-codex-catalog.
 import type { TicketChangeNotifier } from "../../tasks/ticket-changes.js";
 
 export interface ExecutorDeps {
+  externalExecutions?: ExternalExecutionService;
   /** The present moment the agent is told; evals move it to a follow-up's due time. */
   now?: () => Date;
   maxUploadSizeBytes?: number;

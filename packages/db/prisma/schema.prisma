@@ -951,6 +951,8 @@ model Member {
 }
 
 model Space {
+  externalExecutionPolicy ExternalExecutionPolicy? @relation("EA01_external_policy_space_fk")
+  externalExecutions ExternalExecution[] @relation("EA01_external_execution_space_fk")
   meetingSessions MeetingSession[]
   meetingAllowanceUses MeetingAllowanceUse[]
   aiDataConsents              AiDataConsent[]
@@ -1293,6 +1295,7 @@ model SpaceVoicePreference {
 }
 
 model Bot {
+  externalExecutionGrants ExternalExecutionGrant[] @relation("EA01_external_grant_bot_fk")
   organizationLoginGrants OrganizationLoginGrant[]
   meetingSessions MeetingSession[]
   screenGeneration Int @default(0)
@@ -3607,4 +3610,248 @@ model MeetingCalendarBooking {
   @@id([connectionId, eventId])
   @@index([sessionId])
   @@map("meeting_calendar_bookings")
+}
+
+/// External work keeps its own authority; ordinary runs only review its evidence.
+model ExternalExecutionPolicy {
+  space Space @relation("EA01_external_policy_space_fk", fields: [spaceId], references: [id], onDelete: Cascade, onUpdate: NoAction, map: "external_policy_space_fk")
+  spaceId String @id
+  enabled Boolean @default(false)
+  supervisorBotId String?
+  maxReviewRuns Int @default(3)
+  reviewTimeoutMs Int @default(900000)
+  updatedAt DateTime @updatedAt
+  @@map("external_execution_policies")
+}
+
+model ExternalExecutionGrant {
+  bot Bot @relation("EA01_external_grant_bot_fk", fields: [botId, spaceId], references: [id, spaceId], onDelete: Cascade, onUpdate: NoAction, map: "external_grant_bot_fk")
+  id String @id @default(uuid())
+  spaceId String
+  botId String
+  enabled Boolean @default(false)
+  generation Int @default(1)
+  maxDurationMs Int @default(60000)
+  @@unique([spaceId, botId])
+  @@map("external_execution_grants")
+}
+
+model ExternalExecution {
+  space Space @relation("EA01_external_execution_space_fk", fields: [spaceId, organizationId], references: [id, organizationId], onDelete: Restrict, onUpdate: NoAction, map: "external_execution_space_fk")
+  predecessor ExternalExecution? @relation("EA01_external_execution_predecessor_fk", fields: [predecessorId, spaceId], references: [id, spaceId], onDelete: Restrict, onUpdate: NoAction, map: "external_execution_predecessor_fk")
+  repeats ExternalExecution[] @relation("EA01_external_execution_predecessor_fk")
+  operation ExternalExecutionInvocation @relation("EA01_external_invocation_binding", fields: [operationKey], references: [id], onDelete: NoAction, onUpdate: NoAction, map: "external_invocation_binding")
+  invocations ExternalExecutionInvocation[] @relation("EA01_external_invocation_execution_fk")
+  routing ExternalExecutionRouting[] @relation("EA01_external_routing_execution_fk")
+  attempts ExternalExecutionAttempt[] @relation("EA01_external_attempt_execution_fk")
+  intents ExternalExecutionIntent[] @relation("EA01_external_intent_execution_fk")
+  outcomes ExternalExecutionOutcome[] @relation("EA01_external_outcome_execution_fk")
+  obligations ExternalExecutionObligation[] @relation("EA01_external_obligation_execution_fk")
+  reviewRuns ExternalExecutionReviewRun[] @relation("EA01_external_review_execution_fk")
+  decisions ExternalExecutionDecision[] @relation("EA01_external_decision_execution_fk")
+  actions ExternalExecutionAction[] @relation("EA01_external_action_execution_fk")
+  fixtureReceipts ExternalExecutionFixtureReceipt[] @relation("EA01_external_fixture_execution_fk")
+  successorActions ExternalExecutionAction[] @relation("EA01_external_action_successor_fk")
+  id String @id @default(uuid())
+  spaceId String
+  organizationId String
+  userId String
+  initiatingBotId String
+  originatingRunId String
+  originatingThreadId String
+  originatingTaskId String
+  ticketId String?
+  operationKey String @unique
+  request Json
+  requestDigest String
+  grantGeneration Int
+  deadline DateTime
+  predecessorId String?
+  state String @default("requested")
+  outcomeVersion Int @default(0)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  @@unique([id, spaceId])
+  @@index([spaceId, ticketId, createdAt])
+  @@index([spaceId, initiatingBotId, requestDigest])
+  @@map("external_executions")
+}
+
+/// Durable tool-call binding, including a new call refused as an ambiguous implicit repeat.
+model ExternalExecutionInvocation {
+  operationFor ExternalExecution? @relation("EA01_external_invocation_binding")
+  execution ExternalExecution @relation("EA01_external_invocation_execution_fk", fields: [executionId, spaceId], references: [id, spaceId], onDelete: Cascade, onUpdate: NoAction, map: "external_invocation_execution_fk")
+  id String @id @default(uuid())
+  spaceId String
+  runId String
+  toolCallId String
+  requestDigest String
+  executionId String
+  createdAt DateTime @default(now())
+  @@unique([runId, toolCallId])
+  @@map("external_execution_invocations")
+}
+
+model ExternalExecutionRouting {
+  execution ExternalExecution @relation("EA01_external_routing_execution_fk", fields: [executionId, spaceId], references: [id, spaceId], onDelete: Cascade, onUpdate: NoAction, map: "external_routing_execution_fk")
+  executionId String @id
+  spaceId String
+  accountableBotId String?
+  generation Int @default(1)
+  updatedAt DateTime @updatedAt
+  @@map("external_execution_routing")
+}
+
+model ExternalExecutionAttempt {
+  execution ExternalExecution @relation("EA01_external_attempt_execution_fk", fields: [executionId, spaceId], references: [id, spaceId], onDelete: Cascade, onUpdate: NoAction, map: "external_attempt_execution_fk")
+  outcomes ExternalExecutionOutcome[] @relation("EA01_external_outcome_attempt_fk")
+  fixtureReceipts ExternalExecutionFixtureReceipt[] @relation("EA01_external_fixture_attempt_fk")
+  id String @id @default(uuid())
+  spaceId String
+  executionId String @unique
+  generation BigInt @default(0)
+  sendStartedAt DateTime?
+  nativeId String?
+  state String @default("ready")
+  effectCertainty String @default("none_verified")
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  @@unique([id, spaceId])
+  @@unique([id, executionId, spaceId])
+  @@map("external_execution_attempts")
+}
+
+model ExternalExecutionIntent {
+  execution ExternalExecution @relation("EA01_external_intent_execution_fk", fields: [executionId, spaceId], references: [id, spaceId], onDelete: Cascade, onUpdate: NoAction, map: "external_intent_execution_fk")
+  id String @id @default(uuid())
+  spaceId String
+  executionId String
+  kind String
+  correlation String @unique
+  state String @default("pending")
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  @@index([state, updatedAt, id])
+  @@map("external_execution_intents")
+}
+
+model ExternalExecutionOutcome {
+  execution ExternalExecution @relation("EA01_external_outcome_execution_fk", fields: [executionId, spaceId], references: [id, spaceId], onDelete: Cascade, onUpdate: NoAction, map: "external_outcome_execution_fk")
+  attempt ExternalExecutionAttempt @relation("EA01_external_outcome_attempt_fk", fields: [submissionId, executionId, spaceId], references: [id, executionId, spaceId], onDelete: NoAction, onUpdate: NoAction, map: "external_outcome_attempt_fk")
+  obligations ExternalExecutionObligation[] @relation("EA01_external_obligation_outcome_fk")
+  id String @id @default(uuid())
+  spaceId String
+  executionId String
+  submissionId String
+  version Int
+  sourceVersion String
+  digest String
+  outcome String
+  effectCertainty String
+  evidence Json
+  createdAt DateTime @default(now())
+  @@unique([executionId, version])
+  @@unique([submissionId, sourceVersion])
+  @@unique([id, executionId, spaceId])
+  @@map("external_execution_outcomes")
+}
+
+model ExternalExecutionObligation {
+  execution ExternalExecution @relation("EA01_external_obligation_execution_fk", fields: [executionId, spaceId], references: [id, spaceId], onDelete: Cascade, onUpdate: NoAction, map: "external_obligation_execution_fk")
+  outcome ExternalExecutionOutcome @relation("EA01_external_obligation_outcome_fk", fields: [outcomeId, executionId, spaceId], references: [id, executionId, spaceId], onDelete: NoAction, onUpdate: NoAction, map: "external_obligation_outcome_fk")
+  reviewRuns ExternalExecutionReviewRun[] @relation("EA01_external_review_obligation_fk")
+  decisions ExternalExecutionDecision[] @relation("EA01_external_decision_obligation_fk")
+  actions ExternalExecutionAction[] @relation("EA01_external_action_obligation_fk")
+  id String @id @default(uuid())
+  spaceId String
+  executionId String
+  outcomeId String @unique
+  version Int
+  routingGeneration Int
+  state String @default("open")
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  @@unique([executionId, version])
+  @@unique([id, executionId, spaceId])
+  @@index([state, updatedAt, id])
+  @@map("external_execution_obligations")
+}
+
+model ExternalExecutionReviewRun {
+  execution ExternalExecution @relation("EA01_external_review_execution_fk", fields: [executionId, spaceId], references: [id, spaceId], onDelete: Cascade, onUpdate: NoAction, map: "external_review_execution_fk")
+  obligation ExternalExecutionObligation @relation("EA01_external_review_obligation_fk", fields: [obligationId, executionId, spaceId], references: [id, executionId, spaceId], onDelete: NoAction, onUpdate: NoAction, map: "external_review_obligation_fk")
+  id String @id @default(uuid())
+  spaceId String
+  executionId String
+  obligationId String
+  runId String @unique
+  routingGeneration Int
+  subjectKey String @default("primary")
+  ordinal Int
+  createdAt DateTime @default(now())
+  @@unique([obligationId, subjectKey, routingGeneration, ordinal], map: "external_review_correlation_key")
+  @@map("external_execution_review_runs")
+}
+
+model ExternalExecutionDecision {
+  execution ExternalExecution @relation("EA01_external_decision_execution_fk", fields: [executionId, spaceId], references: [id, spaceId], onDelete: Cascade, onUpdate: NoAction, map: "external_decision_execution_fk")
+  obligation ExternalExecutionObligation @relation("EA01_external_decision_obligation_fk", fields: [obligationId, executionId, spaceId], references: [id, executionId, spaceId], onDelete: NoAction, onUpdate: NoAction, map: "external_decision_obligation_fk")
+  actions ExternalExecutionAction[] @relation("EA01_external_action_decision_fk")
+  id String @id @default(uuid())
+  spaceId String
+  executionId String
+  obligationId String
+  subjectKey String @default("primary")
+  outcomeVersion Int
+  routingGeneration Int
+  runId String
+  botId String
+  toolCallId String
+  digest String
+  kind String
+  reason String
+  createdAt DateTime @default(now())
+  @@unique([runId, toolCallId])
+  @@unique([obligationId, subjectKey])
+  @@unique([id, executionId, spaceId])
+  @@map("external_execution_decisions")
+}
+
+/// Redirects and independent reviews are advanced to ordinary runs; unsafe work stays blocked.
+model ExternalExecutionAction {
+  execution ExternalExecution @relation("EA01_external_action_execution_fk", fields: [executionId, spaceId], references: [id, spaceId], onDelete: Cascade, onUpdate: NoAction, map: "external_action_execution_fk")
+  obligation ExternalExecutionObligation @relation("EA01_external_action_obligation_fk", fields: [obligationId, executionId, spaceId], references: [id, executionId, spaceId], onDelete: NoAction, onUpdate: NoAction, map: "external_action_obligation_fk")
+  decision ExternalExecutionDecision? @relation("EA01_external_action_decision_fk", fields: [decisionId, executionId, spaceId], references: [id, executionId, spaceId], onDelete: NoAction, onUpdate: NoAction, map: "external_action_decision_fk")
+  successorExecution ExternalExecution? @relation("EA01_external_action_successor_fk", fields: [successorExecutionId, spaceId], references: [id, spaceId], onDelete: NoAction, onUpdate: NoAction, map: "external_action_successor_fk")
+  id String @id @default(uuid())
+  spaceId String
+  executionId String
+  obligationId String
+  decisionId String? @unique
+  correlation String @unique
+  routingGeneration Int
+  kind String
+  state String @default("pending")
+  ownerBotId String?
+  ownerUserId String?
+  restricted Boolean @default(false)
+  reason String
+  successorExecutionId String? @unique
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  @@index([obligationId, state])
+  @@map("external_execution_actions")
+}
+
+/// Only the deterministic executor uses this journal. It proves fixture admission, not general effect idempotency.
+model ExternalExecutionFixtureReceipt {
+  execution ExternalExecution @relation("EA01_external_fixture_execution_fk", fields: [executionId, spaceId], references: [id, spaceId], onDelete: Cascade, onUpdate: NoAction, map: "external_fixture_execution_fk")
+  attempt ExternalExecutionAttempt @relation("EA01_external_fixture_attempt_fk", fields: [submissionId, executionId, spaceId], references: [id, executionId, spaceId], onDelete: NoAction, onUpdate: NoAction, map: "external_fixture_attempt_fk")
+  submissionId String @id
+  spaceId String
+  executionId String
+  requestDigest String
+  observation Json
+  createdAt DateTime @default(now())
+  @@map("external_execution_fixture_receipts")
 }

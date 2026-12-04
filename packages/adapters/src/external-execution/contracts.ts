@@ -1,0 +1,70 @@
+import { createHash } from "node:crypto";
+import type { JobPublisher } from "@rakazo/adapter-kit";
+import type { ExternalExecutionObservation } from "@rakazo/contracts";
+import { ExternalExecutionRequest } from "@rakazo/contracts";
+import { sanitizeJsonValue, stripDirectionalControls } from "@rakazo/core";
+import { stableJsonValue } from "@rakazo/core/node/approval-effect-key";
+import type { HeldLease, Prisma, PrismaClient, RunLease, ThreadEvents } from "@rakazo/db";
+import { ExternalExecutionError } from "./errors.js";
+
+export type FixtureRequest = ExternalExecutionRequest;
+export type FixtureObservation = ExternalExecutionObservation;
+export type HarnessOutcome = FixtureObservation["outcome"];
+export type EffectCertainty = FixtureObservation["effectCertainty"];
+export const EA01_MAX_REQUEST_BYTES = 16_384;
+export const EXTERNAL_LEASE_MS = 30_000;
+export type ExternalActor = {
+  spaceId: string;
+  userId: string;
+  botId: string;
+  runId: string;
+  lease: RunLease;
+};
+export type ExternalSeam =
+  | "intent_committed"
+  | "send_marked"
+  | "fixture_accepted"
+  | "terminal_writing"
+  | "terminal_committed"
+  | "continuation_writing"
+  | "continuation_committed"
+  | "pre_wake"
+  | "decision_writing";
+export interface FixtureExecutor {
+  submit(input: {
+    attemptId: string;
+    executionId: string;
+    spaceId: string;
+    request: FixtureRequest;
+    requestDigest: string;
+    lease: HeldLease;
+  }): Promise<{ nativeId: string }>;
+  inspect(attemptId: string, signal: AbortSignal): Promise<FixtureObservation | null>;
+  stop(attemptId: string, signal: AbortSignal): Promise<FixtureObservation | null>;
+}
+export interface ExternalExecutionDeps {
+  prisma: PrismaClient;
+  jobs: JobPublisher;
+  events?: Pick<ThreadEvents, "publishSpaceChange">;
+  executor: FixtureExecutor;
+  /** Internal crash/rollback seam. Never configured from a tool or stored request. */
+  seam?: (point: ExternalSeam, executionId: string) => Promise<void>;
+  leaseMs?: number;
+}
+export type Tx = Prisma.TransactionClient;
+export function digest(value: unknown): string {
+  return createHash("sha256")
+    .update(stableJsonValue(JSON.parse(JSON.stringify(value))))
+    .digest("hex");
+}
+export function validateFixtureRequest(value: unknown): FixtureRequest {
+  const parsed = ExternalExecutionRequest.safeParse(value);
+  if (!parsed.success) throw new ExternalExecutionError("BAD_REQUEST", "Invalid fixture request");
+  const request = sanitizeJsonValue(parsed.data);
+  if (request.repository)
+    request.repository.name = stripDirectionalControls(request.repository.name);
+  for (const entry of request.contextManifest) entry.label = stripDirectionalControls(entry.label);
+  if (Buffer.byteLength(JSON.stringify(request), "utf8") > EA01_MAX_REQUEST_BYTES)
+    throw new ExternalExecutionError("BAD_REQUEST", "Fixture request exceeds size limit");
+  return request;
+}

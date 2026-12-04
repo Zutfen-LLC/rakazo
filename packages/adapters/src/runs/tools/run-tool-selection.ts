@@ -10,6 +10,7 @@ import {
   isOwnerStartedRun,
 } from "@rakazo/core";
 import { selectCloudAgentTools } from "../../cloud-agents/cloud-agent-tools-select.js";
+import { externalExecutionTools } from "../../external-execution/external-execution.tool-definition.js";
 import { READ_MEETING_TRANSCRIPT } from "../../meetings/meeting-chat.tool-definition.js";
 import { selectMemoryTools } from "../../memory/memory-tools.js";
 import { filterImageReturningComputerTools } from "../../models/model-vision.js";
@@ -89,6 +90,7 @@ export const BUILTIN_AGENT_TOOL_NAMES = new Set(builtinAgentTools.map((tool) => 
 const BUILTIN_REASON_TOOL_NAMES: ReadonlySet<string> = new Set([
   ...BUILTIN_AGENT_TOOL_NAMES,
   ...agentConnectionTools.map((tool) => tool.name),
+  ...externalExecutionTools.map((tool) => tool.name),
 ]);
 
 const FLEET_TOOL_NAMES_SET: ReadonlySet<string> = new Set(FLEET_TOOL_NAMES);
@@ -142,6 +144,8 @@ export function offersAgentConnectionTools(options: {
 }
 
 export function selectBuiltinToolsForRun(options: {
+  externalExecutionAdmission?: boolean;
+  externalExecutionRead?: boolean;
   ticketBoardEnabled?: boolean;
   phoneCallsEnabled?: boolean;
   historyRetrievalEnabled?: boolean;
@@ -206,11 +210,17 @@ export function selectBuiltinToolsForRun(options: {
     !options.groupId &&
     !options.messagingChannelRun;
   const emailMailbox = Boolean(options.emailInbox) || emailClaimOffered;
+  const allBuiltins = [
+    ...builtinAgentTools,
+    ...externalExecutionTools.filter((tool) =>
+      tool.name === "delegate_external_execution"
+        ? options.externalExecutionAdmission
+        : options.externalExecutionRead,
+    ),
+  ];
   const builtins = options.historyMyChats
-    ? builtinAgentTools
-    : builtinAgentTools.map((tool) =>
-        tool.name === "search_history" ? searchHistoryThisChat : tool,
-      );
+    ? allBuiltins
+    : allBuiltins.map((tool) => (tool.name === "search_history" ? searchHistoryThisChat : tool));
   const offered = selectCloudAgentTools(
     selectMemoryTools(
       filterBuiltinToolsForRun(

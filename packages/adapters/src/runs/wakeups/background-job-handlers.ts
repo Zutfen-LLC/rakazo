@@ -43,6 +43,7 @@ import {
   expireComputerControl,
   scheduleComputerControlExpiry,
 } from "../../computers/screens/computer-control.js";
+import type { ExternalExecutionService } from "../../external-execution/service.js";
 import { retryConnectionCleanup } from "../../integrations/connection-cleanup.js";
 import type { ConnectorRegistry } from "../../integrations/connector-registry.js";
 import { pollMediaVideo } from "../../media/media-video-poll.js";
@@ -106,6 +107,7 @@ const RETAIN_TURN_MAX_CHECK_MS = 10 * 60_000;
 const MAX_RETAIN_TURN_CHECKS = 150;
 
 export function createBackgroundJobHandlers(deps: {
+  externalExecutions?: ExternalExecutionService;
   executor: ReturnType<typeof createRunExecutor>;
   prisma: PrismaClient;
   sandbox: SandboxProvider;
@@ -201,6 +203,10 @@ export function createBackgroundJobHandlers(deps: {
     )?.computer ?? null;
 
   return {
+    "external.work": async ({ intentId }) => {
+      if (!deps.externalExecutions) throw new Error("External execution handler is unavailable");
+      await deps.externalExecutions.work(intentId);
+    },
     "page.revise": async ({ requestId }, _execution, attempt) => {
       // The page's Space and the requester's both have to be running.
       const holdRevision = () =>

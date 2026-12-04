@@ -1,0 +1,226 @@
+import { randomUUID } from "node:crypto";
+import { DelegateExternalExecution } from "@rakazo/contracts";
+import type { ExternalExecution } from "@rakazo/db";
+import { admissionGrant, assertActor } from "./access.js";
+import type { ExternalActor, ExternalExecutionDeps, Tx } from "./contracts.js";
+import { digest, validateFixtureRequest } from "./contracts.js";
+import { ExternalExecutionError } from "./errors.js";
+import { createIntent } from "./intents.js";
+
+export function receipt(execution: ExternalExecution, replay = false) {
+  return {
+    executionId: execution.id,
+    invocationId: execution.operationKey,
+    state: execution.state,
+    outcomeVersion: execution.outcomeVersion,
+    replay,
+  };
+}
+export async function insertExecution(
+  deps: ExternalExecutionDeps,
+  tx: Tx,
+  input: {
+    actor: ExternalActor;
+    request: unknown;
+    ticketId?: string;
+    predecessorId?: string;
+    invocationId: string;
+  },
+) {
+  const run = await assertActor(tx, input.actor);
+  const { grant, space } = await admissionGrant(tx, input.actor);
+  const request = validateFixtureRequest(input.request);
+  if (request.limits.maxDurationMs > grant.maxDurationMs)
+    throw new ExternalExecutionError(
+      "FORBIDDEN",
+      "The request exceeds this bot's execution grant.",
+    );
+  let ownerBotId: string | null = input.actor.botId;
+  if (input.ticketId) {
+    const ticket = await tx.ticket.findFirst({
+      where: { id: input.ticketId, spaceId: input.actor.spaceId },
+    });
+    if (!ticket || ticket.assigneeBotId !== input.actor.botId)
+      throw new ExternalExecutionError(
+        "FORBIDDEN",
+        "Only the current ticket owner may delegate its work.",
+      );
+    ownerBotId = ticket.assigneeBotId;
+  }
+  const execution = await tx.externalExecution.create({
+    data: {
+      spaceId: input.actor.spaceId,
+      organizationId: space.organizationId,
+      userId: input.actor.userId,
+      initiatingBotId: input.actor.botId,
+      originatingRunId: run.id,
+      originatingThreadId: run.threadId,
+      originatingTaskId: run.taskId,
+      ticketId: input.ticketId,
+      operationKey: input.invocationId,
+      request,
+      requestDigest: digest(request),
+      grantGeneration: grant.generation,
+      deadline: new Date(Date.now() + request.limits.maxDurationMs),
+      predecessorId: input.predecessorId,
+    },
+  });
+  await tx.externalExecutionRouting.create({
+    data: { executionId: execution.id, spaceId: execution.spaceId, accountableBotId: ownerBotId },
+  });
+  await tx.externalExecutionAttempt.create({
+    data: { executionId: execution.id, spaceId: execution.spaceId },
+  });
+  const intent = await createIntent(
+    deps,
+    tx,
+    {
+      spaceId: execution.spaceId,
+      executionId: execution.id,
+      kind: "dispatch",
+      correlation: `dispatch:${execution.id}`,
+    },
+    Math.max(0, execution.deadline.getTime() - Date.now()) + 5000,
+  );
+  return { execution, intent };
+}
+
+/** Dispatcher binding precedes every generic effect-cache read. The model supplies no invocation id. */
+export async function admitExternalExecution(
+  deps: ExternalExecutionDeps,
+  actor: ExternalActor,
+  toolCallId: string,
+  value: unknown,
+) {
+  const parsed = DelegateExternalExecution.safeParse(value);
+  if (!parsed.success || !toolCallId || toolCallId.length > 256)
+    throw new ExternalExecutionError("BAD_REQUEST", "Invalid external execution call.");
+  const input = parsed.data;
+  const request = validateFixtureRequest(input.request);
+  const callDigest = digest({ ...input, request });
+  const run = await deps.prisma.run.findFirst({
+    where: { id: actor.runId, spaceId: actor.spaceId },
+  });
+  if (!run) throw new ExternalExecutionError("NOT_FOUND", "Run unavailable.");
+  const ownBot = await deps.prisma.bot.findUnique({
+    where: { id: actor.botId },
+    select: { thread: { select: { id: true } } },
+  });
+  const prior = input.repeat
+    ? await deps.prisma.externalExecution.findFirst({
+        where: { id: input.repeat.executionId, spaceId: actor.spaceId },
+        select: { id: true, ticketId: true },
+      })
+    : null;
+  const threads = [
+    ...new Set([run.threadId, ...(ownBot?.thread ? [ownBot.thread.id] : [])]),
+  ].sort();
+  const tickets = [
+    ...new Set([input.ticketId, prior?.ticketId].filter((id): id is string => Boolean(id))),
+  ].sort();
+  const committed = await deps.prisma.$transaction(async (tx) => {
+    for (const threadId of threads)
+      await tx.$queryRaw`SELECT id FROM threads WHERE id = ${threadId} FOR UPDATE`;
+    for (const ticketId of tickets)
+      await tx.$queryRaw`SELECT id FROM tickets WHERE id = ${ticketId} AND "spaceId" = ${actor.spaceId} FOR UPDATE`;
+    if (prior) {
+      await tx.$queryRaw`SELECT id FROM external_executions WHERE id = ${prior.id} FOR UPDATE`;
+      await tx.$queryRaw`SELECT "executionId" FROM external_execution_routing WHERE "executionId" = ${prior.id} FOR UPDATE`;
+    }
+    await tx.$queryRaw`SELECT id FROM bots WHERE id = ${actor.botId} AND "spaceId" = ${actor.spaceId} FOR UPDATE`;
+    await assertActor(tx, actor);
+    const bound = await tx.externalExecutionInvocation.findUnique({
+      where: { runId_toolCallId: { runId: actor.runId, toolCallId } },
+    });
+    if (bound) {
+      if (bound.requestDigest !== callDigest)
+        throw new ExternalExecutionError(
+          "CONFLICT",
+          "Invocation payload conflicts with its receipt.",
+          "external_invocation_conflict",
+        );
+      return {
+        execution: await tx.externalExecution.findUniqueOrThrow({
+          where: { id: bound.executionId },
+        }),
+        replay: true,
+      };
+    }
+    await admissionGrant(tx, actor);
+    if (input.repeat) {
+      const predecessor = await tx.externalExecution.findFirst({
+        where: { id: input.repeat.executionId, spaceId: actor.spaceId },
+      });
+      const route =
+        predecessor &&
+        (await tx.externalExecutionRouting.findUnique({ where: { executionId: predecessor.id } }));
+      const outcome =
+        predecessor &&
+        (await tx.externalExecutionOutcome.findUnique({
+          where: {
+            executionId_version: {
+              executionId: predecessor.id,
+              version: input.repeat.outcomeVersion,
+            },
+          },
+        }));
+      if (
+        !predecessor ||
+        route?.accountableBotId !== actor.botId ||
+        predecessor.outcomeVersion !== outcome?.version ||
+        outcome.effectCertainty !== input.repeat.effectCertainty ||
+        outcome.outcome === "unknown"
+      )
+        throw new ExternalExecutionError(
+          "CONFLICT",
+          "Repeat requires the current owner's verified effect disposition.",
+        );
+    } else {
+      const existing = await tx.externalExecution.findFirst({
+        where: {
+          spaceId: actor.spaceId,
+          initiatingBotId: actor.botId,
+          requestDigest: digest(request),
+          ticketId: input.ticketId ?? null,
+        },
+        orderBy: { createdAt: "asc" },
+      });
+      if (existing) {
+        await tx.externalExecutionInvocation.create({
+          data: {
+            spaceId: actor.spaceId,
+            runId: actor.runId,
+            toolCallId,
+            requestDigest: callDigest,
+            executionId: existing.id,
+          },
+        });
+        return { execution: existing, replay: false, repeatRequired: true };
+      }
+    }
+    const created = await insertExecution(deps, tx, {
+      actor,
+      request,
+      ticketId: input.ticketId,
+      predecessorId: input.repeat?.executionId,
+      invocationId: randomUUID(),
+    });
+    await tx.externalExecutionInvocation.create({
+      data: {
+        id: created.execution.operationKey,
+        spaceId: actor.spaceId,
+        runId: actor.runId,
+        toolCallId,
+        requestDigest: callDigest,
+        executionId: created.execution.id,
+      },
+    });
+    return { ...created, replay: false };
+  });
+  await deps.seam?.("intent_committed", committed.execution.id);
+  return {
+    ...receipt(committed.execution, committed.replay),
+    repeatRequired: "repeatRequired" in committed && committed.repeatRequired,
+    intentId: "intent" in committed ? committed.intent.id : undefined,
+  };
+}
