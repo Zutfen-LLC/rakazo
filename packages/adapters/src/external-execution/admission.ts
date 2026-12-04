@@ -50,6 +50,14 @@ export async function insertExecution(
       );
     ownerBotId = ticket.assigneeBotId;
   }
+  if (input.predecessorId) {
+    const predecessor = await tx.externalExecution.findFirst({
+      where: { id: input.predecessorId, spaceId: input.actor.spaceId },
+    });
+    if (!predecessor)
+      throw new ExternalExecutionError("CONFLICT", "The predecessor execution is unavailable.");
+    await assertRepeatHistory(tx, predecessor);
+  }
   const execution = await tx.externalExecution.create({
     data: {
       spaceId: input.actor.spaceId,
@@ -205,7 +213,6 @@ export async function admitExternalExecution(
               "CONFLICT",
               "Repeat requires the current owner's verified effect disposition.",
             );
-          await assertRepeatHistory(tx, predecessor);
         } else {
           const scope = {
             spaceId: actor.spaceId,

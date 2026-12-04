@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { decideExternalExecution } from "./decisions.js";
 import { SubmissionReplyLost } from "./errors.js";
 import { externalDatabaseFixture, postgresAvailable } from "./postgres.test-support.js";
 
@@ -81,6 +82,37 @@ describePostgres("external admission history and ticket authority (PostgreSQL)",
     for (const result of results)
       expect(result).toMatchObject({ status: "rejected", reason: { kind: "CONFLICT" } });
     expect(await f.db.externalExecution.count()).toBe(2);
+  });
+
+  it("refuses a verified ancestor's review retry while a later occurrence is unknown", async () => {
+    const first = await f.admit();
+    await f.dispatch(first.executionId);
+    const second = await f.admit({
+      repeat: {
+        executionId: first.executionId,
+        outcomeVersion: 1,
+        effectCertainty: "confirmed",
+        reason: "Deliberate occurrence",
+      },
+    });
+    await f.dispatch(second.executionId, {
+      ...f.deps.executor,
+      submit: async () => {
+        throw new SubmissionReplyLost();
+      },
+      inspect: async () => null,
+    });
+    const review = (await f.review(first.executionId))!;
+    await expect(
+      f.tenant(review.actor, () =>
+        decideExternalExecution(f.deps, review.actor, "history-retry", {
+          ...review.input,
+          kind: "retry",
+        }),
+      ),
+    ).rejects.toMatchObject({ kind: "CONFLICT" });
+    expect(await f.db.externalExecution.count()).toBe(2);
+    expect(await f.db.externalExecutionDecision.count()).toBe(0);
   });
 
   it("refuses both matching and nonmatching ticket guesses from a granted non-assignee", async () => {

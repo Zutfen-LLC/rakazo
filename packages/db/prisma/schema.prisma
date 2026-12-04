@@ -3674,6 +3674,7 @@ model ExternalExecution {
   @@unique([id, spaceId])
   @@index([spaceId, ticketId, createdAt])
   @@index([spaceId, initiatingBotId, requestDigest])
+  @@index([spaceId, predecessorId], map: "external_execution_predecessor_lookup")
   @@map("external_executions")
 }
 
