@@ -1,5 +1,6 @@
 import { pathToFileURL } from "node:url";
 import type { AgentRuntimeEvent, BackgroundJobHandlers } from "@rakazo/adapter-kit";
+import { RetryJobLaterError } from "@rakazo/adapter-kit";
 import type { ExternalExecutionTarget } from "@rakazo/adapters";
 import { createExternalExecutionExecutor, createExternalExecutionService } from "@rakazo/adapters";
 import type { ExternalActor, ExternalSeam } from "@rakazo/adapters/external-execution-test-support";
@@ -9,13 +10,16 @@ import {
   GraphileJobWorkerHost,
 } from "@rakazo/adapters/external-execution-test-support";
 import { createApp } from "@rakazo/api/app";
+import { ClientError, deadlineSignal } from "@rakazo/core";
 import { deferred } from "@rakazo/core/test-async";
 import type { PrismaClient } from "@rakazo/db";
 import { createDb, runAsSystem, runAsTenant } from "@rakazo/db";
+import { createServiceLogger, redactSensitiveText } from "@rakazo/logging";
 
 // Standalone subprocess fixture. No failpoint is reachable from model arguments or product configuration.
 const config = JSON.parse(process.argv[2]!) as {
   dataDir: string;
+  leaseMs?: number;
   /** Trusted fixture module exports createTargets({ prisma, seam }); never model input. */
   targetsModule?: string;
   delegationRequest?: unknown;
@@ -32,6 +36,7 @@ const seam = async (point: ExternalSeam, executionId: string) => {
   if (point === config.seam && (!config.executionId || config.executionId === executionId)) {
     send({ type: "seam", point, executionId });
     await pause.promise;
+    send({ type: "seam_resumed", point, executionId });
   }
 };
 const configured = config.targetsModule
@@ -43,6 +48,19 @@ const configured = config.targetsModule
     })
   : undefined;
 const handles = await createApp({
+  logger:
+    config.leaseMs === undefined
+      ? undefined
+      : createServiceLogger({
+          service: "native-qualification-worker",
+          extraSinks: [
+            {
+              write(event) {
+                if (event.error?.name === "LeaseLostError") send({ type: "lease_lost" });
+              },
+            },
+          ],
+        }),
   externalExecutionTargets: configured && ((prisma) => configured.createTargets({ prisma, seam })),
   databaseUrl: process.env.DATABASE_URL!,
   dataDir: config.dataDir,
@@ -65,7 +83,7 @@ const service = createExternalExecutionService({
   jobs: handles.jobs,
   executor: fixture,
   seam,
-  leaseMs: targets?.length ? 30_000 : 1000,
+  leaseMs: config.leaseMs ?? (targets?.length ? 30_000 : 1000),
 });
 const original = handles.runtime.run.bind(handles.runtime);
 handles.runtime.run = async function* (request, context): AsyncIterable<AgentRuntimeEvent> {
@@ -140,18 +158,64 @@ process.on(
   "message",
   async (message: {
     command?: string;
+    requestId?: string;
+    targetId?: string;
+    attemptId?: string;
+    scope?: { executionId: string; spaceId: string; requestDigest: string };
     actor?: ExternalActor;
     input?: unknown;
     toolCallId?: string;
   }) => {
+    const reply = (value: object) => send({ ...value, requestId: message.requestId });
     try {
-      if (message.command === "resume") pause.resolve();
+      if (message.command === "resume") {
+        pause.resolve();
+        reply({ type: "resumed" });
+      }
+      if (message.command === "pause_jobs") {
+        await host.stop();
+        reply({ type: "jobs_paused" });
+      }
+      if (message.command === "work" && typeof message.input === "string") {
+        await service.work(message.input);
+        reply({ type: "worked" });
+      }
+      if (
+        message.command === "stop_execution" &&
+        message.actor &&
+        typeof message.input === "string"
+      ) {
+        const actor = message.actor;
+        const result = await runAsTenant(actor, () => service.stop(actor, message.input as string));
+        reply({ type: "stop_requested", ...result });
+      }
+      if (message.command === "status" && message.actor && typeof message.input === "string") {
+        const actor = message.actor;
+        const result = await runAsTenant(actor, () =>
+          service.status(actor, message.input as string),
+        );
+        reply({ type: "status", result });
+      }
+      if (
+        (message.command === "inspect_target" || message.command === "stop_target") &&
+        message.attemptId &&
+        message.scope
+      ) {
+        const target = targets?.find((target) => target.id === message.targetId);
+        if (!target) throw new Error("Qualification target unavailable");
+        const operation =
+          message.command === "inspect_target" ? target.executor.inspect : target.executor.stop;
+        const result = await runAsSystem("test scoped native authority refusal", () =>
+          operation(message.attemptId!, deadlineSignal(5000), message.scope),
+        );
+        reply({ type: "observed", result });
+      }
       if (message.command === "admit" && message.actor) {
         const actor = message.actor;
         const receipt = await runAsTenant({ spaceId: actor.spaceId, userId: actor.userId }, () =>
           service.admit(actor, message.toolCallId!, message.input),
         );
-        send({ type: "admitted", ...receipt });
+        reply({ type: "admitted", ...receipt });
       }
       if (
         message.command === "recover_admission" &&
@@ -159,22 +223,27 @@ process.on(
         typeof message.input === "string"
       ) {
         await service.recoverAdmission(message.input);
-        send({ type: "recovered" });
+        reply({ type: "recovered" });
       }
       if (message.command === "reconcile") {
         await service.reconcile();
-        send({ type: "reconciled" });
+        reply({ type: "reconciled" });
       }
       if (message.command === "stop") {
         await host.stop();
         await handles.stop();
         await db.prisma.$disconnect();
         await db.pool.end();
-        send({ type: "stopped" });
+        reply({ type: "stopped" });
         process.disconnect();
       }
     } catch (error) {
-      send({ type: "error", error: error instanceof Error ? error.message : String(error) });
+      reply({
+        type: "error",
+        error: redactSensitiveText(error instanceof Error ? error.message : String(error)),
+        ...(error instanceof ClientError ? { kind: error.kind, code: error.code } : {}),
+        ...(error instanceof RetryJobLaterError ? { retryable: true, delayMs: error.delayMs } : {}),
+      });
     }
   },
 );
