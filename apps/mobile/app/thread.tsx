@@ -9,6 +9,7 @@ import { currentApiBase, selectedSpaceId } from "../lib/api/api";
 import {
   currentReadySessionGeneration,
   currentSessionGeneration,
+  loadSessionToken,
   loadVerifiedScope,
   subscribeSessionGeneration,
 } from "../lib/api/session";
@@ -43,16 +44,19 @@ export default function ThreadRoute() {
     let cancelled = false;
     let notified = false;
     let timer: ReturnType<typeof setTimeout>;
+    const ownsVerification = () =>
+      !cancelled && generation === currentSessionGeneration() && apiBase === currentApiBase();
     const verify = () =>
-      void loadVerifiedScope()
-        .then((saved) => (saved?.apiBase === apiBase ? saved : verifiedScope()))
+      void loadSessionToken()
+        .then((token) => {
+          if (!ownsVerification() || !token) return null;
+          return loadVerifiedScope().then((saved) => {
+            if (!ownsVerification()) return null;
+            return saved?.apiBase === apiBase ? saved : verifiedScope();
+          });
+        })
         .then((scope) => {
-          if (
-            !cancelled &&
-            scope &&
-            generation === currentSessionGeneration() &&
-            apiBase === currentApiBase()
-          )
+          if (ownsVerification() && scope)
             setOwner((current) => {
               const next = {
                 key: JSON.stringify([apiBase, scope.userId]),
@@ -67,9 +71,10 @@ export default function ThreadRoute() {
             });
         })
         .catch((error) => {
-          if (!cancelled && !notified) Alert.alert(t`Could not continue`, errorText(error));
+          if (!ownsVerification()) return;
+          if (!notified) Alert.alert(t`Could not continue`, errorText(error));
           notified = true;
-          if (!cancelled && isRetryableError(error)) timer = setTimeout(verify, 5_000);
+          if (isRetryableError(error)) timer = setTimeout(verify, 5_000);
         });
     verify();
     return () => {
