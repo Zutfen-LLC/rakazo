@@ -89,6 +89,14 @@ export * from "./email/email-provider.js";
 export * from "./email/inbound-email.js";
 export * from "./email/lifecycle-email.js";
 export { createDeterministicExecutor } from "./external-execution/fixture.js";
+export type {
+  HermesNativeCapability,
+  HermesNativeExecutorOptions,
+} from "./external-execution/hermes-native.js";
+export {
+  createHermesNativeExecutor,
+  HERMES_NATIVE_PROTOCOL,
+} from "./external-execution/hermes-native.js";
 export { createExternalExecutionService } from "./external-execution/service.js";
 export { ticketExternalStatus } from "./external-execution/status.js";
 export * from "./ingress/ingress-factory.js";

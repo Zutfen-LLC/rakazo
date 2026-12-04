@@ -43,6 +43,15 @@ export const ExternalExecutionObservation = z.strictObject({
   effectCertainty: ExternalEffectCertainty,
   summary: z.string().min(1).max(2000),
   sourceVersion: z.string().min(1).max(128),
+  runtime: z
+    .strictObject({
+      provider: z.string().min(1).max(128),
+      model: z.string().min(1).max(256),
+      routeSource: z.string().max(128).optional(),
+      requestedProvider: z.string().max(128).optional(),
+      requestedModel: z.string().max(256).optional(),
+    })
+    .optional(),
 });
 export const ExternalExecutionDecisionInput = z.strictObject({
   executionId: z.uuid(),

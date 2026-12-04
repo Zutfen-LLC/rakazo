@@ -32,7 +32,7 @@ export type ExternalSeam =
   | "decision_writing"
   | "status_located"
   | "admission_locked";
-export interface FixtureExecutor {
+export interface ExternalExecutionExecutor {
   submit(input: {
     attemptId: string;
     executionId: string;
@@ -44,11 +44,13 @@ export interface FixtureExecutor {
   inspect(attemptId: string, signal: AbortSignal): Promise<FixtureObservation | null>;
   stop(attemptId: string, signal: AbortSignal): Promise<FixtureObservation | null>;
 }
+/** Compatibility name retained for EA01 deterministic fixtures and existing tests. */
+export type FixtureExecutor = ExternalExecutionExecutor;
 export interface ExternalExecutionDeps {
   prisma: PrismaClient;
   jobs: JobPublisher;
   events?: Pick<ThreadEvents, "publishSpaceChange">;
-  executor: FixtureExecutor;
+  executor: ExternalExecutionExecutor;
   /** Internal crash/rollback seam. Never configured from a tool or stored request. */
   seam?: (point: ExternalSeam, executionId: string) => Promise<void>;
   leaseMs?: number;
