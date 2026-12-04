@@ -740,6 +740,7 @@ export async function selectRunTools(
   const builtins = [
     ...selectBuiltinToolsForRun({
       externalExecutionAdmission: external?.admit,
+      externalExecutionTargetIds: external?.targetIds,
       externalExecutionRead: external?.read,
       ticketBoardEnabled,
       // A call rings the bot's own person in its own app chat, and only once they set up a voice

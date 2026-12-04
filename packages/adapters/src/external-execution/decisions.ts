@@ -1,12 +1,12 @@
 import { randomUUID } from "node:crypto";
-import { ExternalExecutionDecisionInput, ExternalExecutionRequest } from "@rakazo/contracts";
-import { readJsonColumn } from "@rakazo/db";
+import { ExternalExecutionDecisionInput } from "@rakazo/contracts";
 import { assertActor, eligibleOwner, fallbackOwner, withLockedExecution } from "./access.js";
 import { insertExecution } from "./admission.js";
 import type { ExternalActor, ExternalExecutionDeps } from "./contracts.js";
 import { digest } from "./contracts.js";
 import { ExternalExecutionError } from "./errors.js";
 import { createIntent } from "./intents.js";
+import { readStoredRequest } from "./native/stored-request.js";
 import { retireReviewSubject } from "./review-subject.js";
 
 export async function decideExternalExecution(
@@ -210,12 +210,7 @@ export async function decideExternalExecution(
           } else {
             const created = await insertExecution(deps, tx, {
               actor,
-              request: readJsonColumn(
-                ExternalExecutionRequest,
-                execution.request,
-                { table: "external_executions", column: "request", id: execution.id },
-                "reject",
-              ),
+              request: readStoredRequest(execution).request,
               ticketId: execution.ticketId ?? undefined,
               predecessorId: execution.id,
               invocationId: randomUUID(),

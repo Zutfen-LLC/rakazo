@@ -47,7 +47,7 @@ export function createExternalExecutionService(deps: ExternalExecutionDeps) {
     );
   };
 
-  async function work(intentId: string): Promise<void> {
+  async function work(intentId: string, recoverAdmission = false): Promise<void> {
     // A revoked or departed principal cannot strand custody. The bypass is limited to this persisted intent.
     await runAsSystem(
       "reconcile one scoped external execution intent, including revoked ownership",
@@ -56,6 +56,11 @@ export function createExternalExecutionService(deps: ExternalExecutionDeps) {
           where: { id: intentId },
         });
         if (!intent || intent.state === "completed") return;
+        if (recoverAdmission && intent.kind !== "dispatch")
+          throw new ExternalExecutionError(
+            "BAD_REQUEST",
+            "Only a dispatch intent permits admission recovery.",
+          );
         let follow: string[] = [];
         let unresolved = false;
         try {
@@ -71,6 +76,7 @@ export function createExternalExecutionService(deps: ExternalExecutionDeps) {
                   intent.executionId,
                   lease,
                   intent.kind === "stop",
+                  recoverAdmission,
                 );
                 if (Array.isArray(result)) follow = result;
                 else {
@@ -242,7 +248,9 @@ export function createExternalExecutionService(deps: ExternalExecutionDeps) {
   return {
     admit,
     decide,
-    work,
+    work: (intentId: string) => work(intentId),
+    /** Trusted operator recovery only. Never called by inspection, stop or a model tool. */
+    recoverAdmission: (intentId: string) => work(intentId, true),
     reconcile,
     configure,
     grant,
@@ -254,8 +262,10 @@ export function createExternalExecutionService(deps: ExternalExecutionDeps) {
       readExternalExecution(deps, scope, id),
     outstanding: (scope: { spaceId: string; userId: string; botId?: string }, input: unknown) =>
       outstandingExternalExecutions(deps, scope, input),
-    available: (scope: { spaceId: string; userId: string; botId: string }) =>
-      externalToolsAvailable(deps.prisma, scope),
+    available: async (scope: { spaceId: string; userId: string; botId: string }) => ({
+      ...(await externalToolsAvailable(deps.prisma, scope)),
+      targetIds: deps.executor.targetIds ?? [],
+    }),
   };
 }
 export type ExternalExecutionService = ReturnType<typeof createExternalExecutionService>;

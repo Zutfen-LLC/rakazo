@@ -26,6 +26,8 @@ export function createDeterministicExecutor(
   return {
     async submit(input) {
       input.lease.signal.throwIfAborted();
+      if (input.request.target !== "deterministic-fixture")
+        throw new ExternalExecutionError("FORBIDDEN", "Fixture target required.");
       await withLockedExecution(
         deps,
         input.executionId,

@@ -1,28 +1,19 @@
 import { createHmac } from "node:crypto";
 import type {
-  AgentContextStrategy,
   AgentRuntime,
   BillingProvider,
-  BrowserProvider,
-  ConnectorProvider,
   JobPublisher,
   ManagedConnectorProvider,
   MessagingSurface,
   NotificationProvider,
-  RealtimeFanout,
   SandboxProvider,
   TransactionalEmailProvider,
-  WebProvider,
 } from "@rakazo/adapter-kit";
 import type {
   ComposioProvider,
   ConnectorRegistry,
   createRunExecutor,
-  PluginRepoFetcher,
-  PluginTextReader,
-  RemoteConnectorDependencies,
   RunRuntimeEnv,
-  UserDeviceGateway,
 } from "@rakazo/adapters";
 import {
   BillingEmulator,
@@ -48,6 +39,7 @@ import {
   GraphileJobPublisher,
   InMemoryJobQueue,
   InMemoryRealtimeFanout,
+  loadExternalExecutionTargets,
   machineCleanupRecords,
   messagingAddresses,
   ObjectAgentHomeStore,
@@ -84,7 +76,6 @@ import {
   parsePositiveInteger,
   runAsSystem,
 } from "@rakazo/db";
-import type { Logger } from "@rakazo/logging";
 import {
   bestEffort,
   createServiceLogger,
@@ -128,10 +119,10 @@ import { mountEmailInboundRoute } from "./email/email-inbound.js";
 import { lifecycleEmailScheduler } from "./email/lifecycle-email.js";
 import { marketingEmailRoutes, sendWelcomeEmail } from "./email/marketing-email.js";
 import { sendReferralEmails } from "./email/referral-email.js";
-import type { AppEnv } from "./env.js";
 import { loadEnv, withEnvOverrides } from "./env.js";
 import { mountAppAssociation } from "./http/app-association.js";
 import type { AppLifecycle } from "./http/app-lifecycle.js";
+import type { AppOverrides } from "./http/app-options.js";
 import { clientSurfaceLogging } from "./http/client-build.js";
 import {
   clientIpMiddleware,
@@ -192,33 +183,9 @@ export function createApp(overrides: CreateAppOverrides = {}): Promise<AppHandle
   return runAsSystem("api startup and background work", () => buildApp(overrides));
 }
 
-type CreateAppOverrides = Partial<AppEnv> & {
-  prisma?: PrismaClient;
-  realtime?: RealtimeFanout;
-  sandbox?: SandboxProvider;
+type CreateAppOverrides = AppOverrides & {
   composio?: ComposioProvider;
-  /** Test-only connector providers registered beside the configured ones. */
-  connectors?: ConnectorProvider[];
   pipedream?: ManagedConnectorProvider;
-  messaging?: MessagingSurface;
-  email?: TransactionalEmailProvider;
-  notifications?: NotificationProvider;
-  billing?: BillingProvider;
-  remoteConnectors?: RemoteConnectorDependencies;
-  pluginRepoFetcher?: PluginRepoFetcher;
-  pluginMarketplaceRead?: PluginTextReader;
-  modelConnectionFetch?: typeof fetch;
-  logger?: Logger;
-  runtime?: AgentRuntime;
-  contextStrategy?: AgentContextStrategy;
-  /** Test-only stand-in for desktops connected to this server. */
-  userDevices?: UserDeviceGateway;
-  /** Test-only present moment the agent is told. */
-  now?: () => Date;
-  /** Test-only web search and fetch. */
-  web?: WebProvider;
-  /** Test-only page browser. */
-  browser?: BrowserProvider;
 };
 
 async function buildApp(overrides: CreateAppOverrides): Promise<AppHandles> {
@@ -538,55 +505,65 @@ async function buildApp(overrides: CreateAppOverrides): Promise<AppHandles> {
       url: env.sandboxOptions.hostComputerUrl,
       token: env.sandboxOptions.hostComputerToken,
     });
-  const { runtime, executor, jobHandlers, messagingDelivery, teamChat, pageRevisions } =
-    createRunRuntime(runtimeEnv, connectors, {
-      billingEnabled: modelCreditsEnabled,
-      mediaGeneration,
-      meetingWork: meetingProvider && meetings.work.bind(meetings),
-      meetingCalendarSync:
-        meetingCalendar && (({ connectionId }) => meetingCalendar.sync(connectionId)),
-      contextStrategy,
-      prisma,
-      runtime: baseRuntime,
-      pageRevisionRuntime: runtimeOverride ?? new PiAgentRuntime(),
-      codexCatalog,
-      sandbox,
-      memory,
-      memoryProviders,
-      home,
-      artifacts,
-      secretStore: secrets,
-      secretHttp: remoteConnectors,
-      notifications,
-      jobs,
-      events,
-      onTicketChange: ticketChanges,
-      email: botEmail,
-      // Single-process mode answers the job here; otherwise the worker does.
-      lifecycleEmail:
-        email && lifecycleEmailKinds.length > 0
-          ? createLifecycleEmailSender({
-              kinds: lifecycleEmailKinds,
-              prisma,
-              email,
-              jobs,
-              analytics,
-            })
-          : undefined,
-      messaging,
-      isMessagingInstallationActive: messagingInstallations
-        ? (id: string) => messagingInstallations.isActive(id)
+  const {
+    runtime,
+    executor,
+    jobHandlers,
+    messagingDelivery,
+    teamChat,
+    pageRevisions,
+    externalExecutions,
+  } = createRunRuntime(runtimeEnv, connectors, {
+    externalExecutionTargets: overrides.externalExecutionTargets
+      ? await overrides.externalExecutionTargets(prisma)
+      : await loadExternalExecutionTargets(prisma),
+    billingEnabled: modelCreditsEnabled,
+    mediaGeneration,
+    meetingWork: meetingProvider && meetings.work.bind(meetings),
+    meetingCalendarSync:
+      meetingCalendar && (({ connectionId }) => meetingCalendar.sync(connectionId)),
+    contextStrategy,
+    prisma,
+    runtime: baseRuntime,
+    pageRevisionRuntime: runtimeOverride ?? new PiAgentRuntime(),
+    codexCatalog,
+    sandbox,
+    memory,
+    memoryProviders,
+    home,
+    artifacts,
+    secretStore: secrets,
+    secretHttp: remoteConnectors,
+    notifications,
+    jobs,
+    events,
+    onTicketChange: ticketChanges,
+    email: botEmail,
+    // Single-process mode answers the job here; otherwise the worker does.
+    lifecycleEmail:
+      email && lifecycleEmailKinds.length > 0
+        ? createLifecycleEmailSender({
+            kinds: lifecycleEmailKinds,
+            prisma,
+            email,
+            jobs,
+            analytics,
+          })
         : undefined,
-      cloudAgent,
-      userDevices: botUserDevices,
-      paymentWallet,
-      realtime,
-      web,
-      browser,
-      stoppingSignal: shutdown.signal,
-      shutdownSignal: runDrain.signal,
-      now,
-    });
+    messaging,
+    isMessagingInstallationActive: messagingInstallations
+      ? (id: string) => messagingInstallations.isActive(id)
+      : undefined,
+    cloudAgent,
+    userDevices: botUserDevices,
+    paymentWallet,
+    realtime,
+    web,
+    browser,
+    stoppingSignal: shutdown.signal,
+    shutdownSignal: runDrain.signal,
+    now,
+  });
 
   if (inMemoryJobs) {
     await inMemoryJobs.start(jobHandlers);
@@ -597,6 +574,7 @@ async function buildApp(overrides: CreateAppOverrides): Promise<AppHandles> {
         {
           prisma,
           secretStore: secrets,
+          externalExecutions,
           jobs,
           events,
           notifications,
@@ -667,6 +645,7 @@ async function buildApp(overrides: CreateAppOverrides): Promise<AppHandles> {
     });
 
   const routerDeps: RouterDeps = {
+    externalExecutions,
     organizationLoginBrowser: await organizationLoginBrowser(env.encryptionKey),
     // The server's own screen is independent of a routine's paired-computer approval.
     userDevices: userDevicesOverride ?? userDevices,

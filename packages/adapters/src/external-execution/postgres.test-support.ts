@@ -235,6 +235,7 @@ export async function externalDatabaseFixture(
       ticketId?: string;
       repeat?: unknown;
       dependencies?: ExternalExecutionDeps;
+      request?: unknown;
     } = {},
   ) {
     const actor = options.actor ?? a;
@@ -244,7 +245,10 @@ export async function externalDatabaseFixture(
         actor,
         options.toolCallId ?? randomUUID(),
         {
-          request: { ...fixtureRequest, objective: options.objective ?? fixtureRequest.objective },
+          request: options.request ?? {
+            ...fixtureRequest,
+            objective: options.objective ?? fixtureRequest.objective,
+          },
           ticketId: options.ticketId,
           repeat: options.repeat,
         },

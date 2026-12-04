@@ -1,11 +1,15 @@
 import { RetryJobLaterError } from "@rakazo/adapter-kit";
-import { ExternalExecutionRequest } from "@rakazo/contracts";
 import type { HeldLease } from "@rakazo/db";
-import { assertLeaseHeld, readJsonColumn } from "@rakazo/db";
+import { assertLeaseHeld } from "@rakazo/db";
 import { admissionGrant, withLockedExecution } from "./access.js";
-import type { ExternalExecutionDeps, FixtureObservation } from "./contracts.js";
+import type {
+  ExecutorObservation,
+  ExternalExecutionDeps,
+  FixtureObservation,
+} from "./contracts.js";
 import { ExternalExecutionError, ObserverDisconnected, SubmissionReplyLost } from "./errors.js";
 import { finishIntent } from "./intents.js";
+import { readStoredRequest } from "./native/stored-request.js";
 import { recordOutcome } from "./outcomes.js";
 
 export async function dispatchExternalIntent(
@@ -14,6 +18,7 @@ export async function dispatchExternalIntent(
   executionId: string,
   lease: HeldLease,
   stop = false,
+  recoverAdmission = false,
 ) {
   const claim = await withLockedExecution(
     deps,
@@ -36,12 +41,12 @@ export async function dispatchExternalIntent(
         await finishIntent(deps, tx, intentId);
         return null;
       }
-      const request = readJsonColumn(
-        ExternalExecutionRequest,
-        execution.request,
-        { table: "external_executions", column: "request", id: execution.id },
-        "reject",
-      );
+      const request = readStoredRequest(execution).request;
+      const stopRequested =
+        stop ||
+        Boolean(
+          await tx.externalExecutionIntent.findFirst({ where: { executionId, kind: "stop" } }),
+        );
       if (!attempt.sendStartedAt) {
         const cancelBeforeSend =
           stop ||
@@ -89,7 +94,7 @@ export async function dispatchExternalIntent(
         data: {
           generation: BigInt(lease.fence),
           ...(attempt.sendStartedAt ? {} : { sendStartedAt: new Date() }),
-          state: "dispatching",
+          state: attempt.sendStartedAt ? attempt.state : "dispatching",
           effectCertainty: "unknown",
         },
       });
@@ -99,6 +104,7 @@ export async function dispatchExternalIntent(
         request,
         send: !attempt.sendStartedAt && !stop,
         blocked: false as const,
+        stopRequested,
       };
     },
   );
@@ -106,13 +112,21 @@ export async function dispatchExternalIntent(
   if (claim.blocked) return claim.next ? [claim.next] : [];
   await deps.seam?.("send_marked", executionId);
   let nativeId: string | undefined;
-  if (claim.send) {
+  if (claim.send || (recoverAdmission && !claim.stopRequested && !claim.attempt.nativeId)) {
     // Revalidate after an injected pause; no send occurs for a worker that lost its lease.
     await deps.prisma.$transaction((tx) => assertLeaseHeld(tx, lease));
     lease.signal.throwIfAborted();
     try {
       nativeId = (
-        await deps.executor.submit({
+        await (claim.send
+          ? deps.executor.submit
+          : (deps.executor.recover ??
+              (() => {
+                throw new ExternalExecutionError(
+                  "FORBIDDEN",
+                  "Qualified admission recovery is unavailable.",
+                );
+              })))({
           attemptId: claim.attempt.id,
           executionId,
           spaceId: claim.execution.spaceId,
@@ -122,7 +136,15 @@ export async function dispatchExternalIntent(
         })
       ).nativeId;
     } catch (error) {
-      if (!(error instanceof SubmissionReplyLost)) throw error;
+      if (
+        !(error instanceof SubmissionReplyLost) &&
+        !(
+          error instanceof ExternalExecutionError &&
+          error.kind === "FORBIDDEN" &&
+          !recoverAdmission
+        )
+      )
+        throw error;
       // A lost reply is an admission ambiguity. Only inspection follows this committed marker.
     }
   }
@@ -143,13 +165,22 @@ export async function dispatchExternalIntent(
     });
   }
   lease.signal.throwIfAborted();
-  let observation: FixtureObservation | null;
+  const scope = {
+    executionId,
+    spaceId: claim.execution.spaceId,
+    requestDigest: claim.execution.requestDigest,
+  };
+  let observation: ExecutorObservation;
   try {
-    observation = await (stop
-      ? deps.executor.stop(claim.attempt.id, lease.signal)
-      : deps.executor.inspect(claim.attempt.id, lease.signal));
+    observation = await (claim.stopRequested || claim.execution.deadline.getTime() <= Date.now()
+      ? deps.executor.stop(claim.attempt.id, lease.signal, scope)
+      : deps.executor.inspect(claim.attempt.id, lease.signal, scope));
   } catch (error) {
-    if (!(error instanceof ObserverDisconnected)) throw error;
+    if (
+      !(error instanceof ObserverDisconnected) &&
+      !(error instanceof ExternalExecutionError && error.kind === "FORBIDDEN")
+    )
+      throw error;
     if (admitted) {
       if (claim.execution.deadline.getTime() > Date.now())
         await withLockedExecution(deps, executionId, async (tx) => {
@@ -172,6 +203,30 @@ export async function dispatchExternalIntent(
       observation = null;
     }
   }
+  if (observation && "pending" in observation) {
+    const remaining = claim.execution.deadline.getTime() - Date.now();
+    if (remaining > 0) {
+      const state = observation.state === "stopping" ? "stopping" : "running";
+      await withLockedExecution(deps, executionId, async (tx) => {
+        await assertLeaseHeld(tx, lease);
+        await tx.externalExecution.update({
+          where: { id: executionId },
+          data: { state },
+        });
+        await tx.externalExecutionAttempt.update({
+          where: { id: claim.attempt.id },
+          data: { state },
+        });
+      });
+      throw new RetryJobLaterError(Math.min(1000, remaining));
+    }
+    observation = {
+      outcome: "unknown",
+      effectCertainty: "unknown",
+      summary: "The execution deadline passed. Remote termination and effects remain unverified.",
+      sourceVersion: "native-deadline-unresolved:1",
+    };
+  }
   const unresolved =
     !observation || observation.outcome === "unknown" || observation.effectCertainty === "unknown";
   observation ??= {
@@ -180,7 +235,7 @@ export async function dispatchExternalIntent(
     summary: "Admission or effects are unresolved. Inspect before taking further action.",
     sourceVersion: "admission-unresolved:1",
   };
-  const evidence = observation;
+  const evidence: FixtureObservation = observation;
   const next = await withLockedExecution(deps, executionId, async (tx, { execution }) => {
     await assertLeaseHeld(tx, lease);
     const attempt = await tx.externalExecutionAttempt.findUniqueOrThrow({ where: { executionId } });

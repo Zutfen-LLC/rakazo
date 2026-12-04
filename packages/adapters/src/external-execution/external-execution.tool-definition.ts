@@ -3,6 +3,8 @@ import {
   DelegateExternalExecution,
   ExternalExecutionDecisionInput,
   ExternalExecutionOutstandingInput,
+  ExternalExecutionRequest,
+  NativeExecutionRequest,
 } from "@rakazo/contracts";
 import { z } from "zod";
 
@@ -28,7 +30,7 @@ export const externalExecutionTools: ConnectorTool[] = [
     name: "delegate_external_execution",
     description:
       "Delegate bounded work to an authorized external executor and return a durable receipt immediately. Accountability stays here. An indistinguishable unresolved new call returns the existing receipt. Intentional repetition must name the predecessor and its verified effects. Never repeat work with unresolved effects.",
-    inputSchema: z.toJSONSchema(DelegateExternalExecution, { io: "input" }),
+    inputSchema: z.toJSONSchema(externalExecutionInputForTargets([]), { io: "input" }),
   },
   {
     name: "external_execution_status",
@@ -57,3 +59,26 @@ export const externalExecutionTools: ConnectorTool[] = [
     inputSchema: z.toJSONSchema(statusInput),
   },
 ];
+
+export function externalExecutionInputForTargets(targetIds: readonly string[]) {
+  const fixture = ExternalExecutionRequest.options[0];
+  const request = targetIds.length
+    ? z.discriminatedUnion("target", [
+        fixture,
+        NativeExecutionRequest.extend({ targetId: z.enum(targetIds) }),
+      ])
+    : fixture;
+  return DelegateExternalExecution.extend({ request });
+}
+
+export function externalExecutionToolsForTargets(targetIds: readonly string[]): ConnectorTool[] {
+  if (!targetIds.length) return externalExecutionTools;
+  return externalExecutionTools.map((tool) =>
+    tool.name === "delegate_external_execution"
+      ? {
+          ...tool,
+          inputSchema: z.toJSONSchema(externalExecutionInputForTargets(targetIds), { io: "input" }),
+        }
+      : tool,
+  );
+}

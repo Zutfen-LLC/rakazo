@@ -2,7 +2,7 @@ import { z } from "zod";
 
 export const ExternalEffectCertainty = z.enum(["none_verified", "confirmed", "partial", "unknown"]);
 export const ExternalHarnessOutcome = z.enum(["success", "failure", "cancel", "unknown"]);
-export const ExternalExecutionRequest = z.strictObject({
+const FixtureExecutionRequest = z.strictObject({
   target: z.literal("deterministic-fixture"),
   objective: z.string().trim().min(1).max(6000),
   acceptanceChecks: z.array(z.string().trim().min(1).max(1000)).min(1).max(8),
@@ -27,6 +27,30 @@ export const ExternalExecutionRequest = z.strictObject({
     })
     .prefault({}),
 });
+export const NativeExecutionRequest = FixtureExecutionRequest.omit({
+  target: true,
+  capabilityAllowlist: true,
+  modelPolicy: true,
+  limits: true,
+}).extend({
+  target: z.literal("native-runs"),
+  targetId: z.string().regex(/^[a-z0-9][a-z0-9.-]{0,63}$/),
+  requiredCapabilities: z
+    .array(z.enum(["submit", "status", "events", "stop", "hard-deadline", "tool-rollback"]))
+    .max(6)
+    .default(["submit", "status", "stop"]),
+  modelPolicy: z.literal("approved-target").default("approved-target"),
+  limits: z
+    .strictObject({
+      maxDurationMs: z.number().int().min(1000).max(60_000).default(60_000),
+      maxOutputBytes: z.number().int().min(256).max(4096).default(4096),
+    })
+    .prefault({}),
+});
+export const ExternalExecutionRequest = z.discriminatedUnion("target", [
+  FixtureExecutionRequest,
+  NativeExecutionRequest,
+]);
 export const ExternalExecutionRepeat = z.strictObject({
   executionId: z.uuid(),
   outcomeVersion: z.number().int().positive(),
@@ -43,6 +67,17 @@ export const ExternalExecutionObservation = z.strictObject({
   effectCertainty: ExternalEffectCertainty,
   summary: z.string().min(1).max(2000),
   sourceVersion: z.string().min(1).max(128),
+  progress: z
+    .strictObject({
+      cursor: z.number().int().min(-1),
+      truncated: z.boolean(),
+      events: z
+        .array(
+          z.strictObject({ sequence: z.number().int().nonnegative(), name: z.string().max(64) }),
+        )
+        .max(32),
+    })
+    .optional(),
   runtime: z
     .strictObject({
       provider: z.string().min(1).max(128),

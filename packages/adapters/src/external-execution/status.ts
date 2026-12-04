@@ -1,12 +1,8 @@
-import {
-  ExternalEffectCertainty,
-  ExternalExecutionRequest,
-  ExternalExecutionStatus,
-} from "@rakazo/contracts";
-import { readJsonColumn } from "@rakazo/db";
+import { ExternalEffectCertainty, ExternalExecutionStatus } from "@rakazo/contracts";
 import { assertMember } from "./access.js";
 import type { ExternalExecutionDeps } from "./contracts.js";
 import { ExternalExecutionError } from "./errors.js";
+import { readStoredRequest } from "./native/stored-request.js";
 import { readEvidence } from "./outcomes.js";
 
 export async function readExternalExecution(
@@ -107,12 +103,7 @@ export async function readExternalExecution(
     });
     return ExternalExecutionStatus.parse({
       ...base,
-      request: readJsonColumn(
-        ExternalExecutionRequest,
-        execution.request,
-        { table: "external_executions", column: "request", id: executionId },
-        "reject",
-      ),
+      request: readStoredRequest(execution).request,
       outcomes: outcomes.map((outcome) => ({
         version: outcome.version,
         evidence: readEvidence(outcome),

@@ -58,8 +58,26 @@ export async function insertExecution(
       throw new ExternalExecutionError("CONFLICT", "The predecessor execution is unavailable.");
     await assertRepeatHistory(tx, predecessor);
   }
+  const executionId = randomUUID();
+  const attemptId = randomUUID();
+  const deadline = new Date(Date.now() + request.limits.maxDurationMs);
+  const adapterBinding =
+    request.target === "native-runs"
+      ? await deps.executor.prepare?.({
+          tx,
+          attemptId,
+          executionId,
+          actor: input.actor,
+          grantGeneration: grant.generation,
+          deadline,
+          request,
+        })
+      : undefined;
+  if (request.target === "native-runs" && !adapterBinding)
+    throw new ExternalExecutionError("FORBIDDEN", "The requested execution target is disabled.");
   const execution = await tx.externalExecution.create({
     data: {
+      id: executionId,
       spaceId: input.actor.spaceId,
       organizationId: space.organizationId,
       userId: input.actor.userId,
@@ -69,10 +87,10 @@ export async function insertExecution(
       originatingTaskId: run.taskId,
       ticketId: input.ticketId,
       operationKey: input.invocationId,
-      request,
+      request: adapterBinding ? { ...request, adapterBinding } : request,
       requestDigest: digest(request),
       grantGeneration: grant.generation,
-      deadline: new Date(Date.now() + request.limits.maxDurationMs),
+      deadline,
       predecessorId: input.predecessorId,
     },
   });
@@ -80,7 +98,7 @@ export async function insertExecution(
     data: { executionId: execution.id, spaceId: execution.spaceId, accountableBotId: ownerBotId },
   });
   await tx.externalExecutionAttempt.create({
-    data: { executionId: execution.id, spaceId: execution.spaceId },
+    data: { id: attemptId, executionId: execution.id, spaceId: execution.spaceId },
   });
   const intent = await createIntent(
     deps,

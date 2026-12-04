@@ -1,5 +1,7 @@
+import { pathToFileURL } from "node:url";
 import type { AgentRuntimeEvent, BackgroundJobHandlers } from "@rakazo/adapter-kit";
-import { createDeterministicExecutor, createExternalExecutionService } from "@rakazo/adapters";
+import type { ExternalExecutionTarget } from "@rakazo/adapters";
+import { createExternalExecutionExecutor, createExternalExecutionService } from "@rakazo/adapters";
 import type { ExternalActor, ExternalSeam } from "@rakazo/adapters/external-execution-test-support";
 import {
   createBackgroundJobHandlers,
@@ -8,11 +10,15 @@ import {
 } from "@rakazo/adapters/external-execution-test-support";
 import { createApp } from "@rakazo/api/app";
 import { deferred } from "@rakazo/core/test-async";
+import type { PrismaClient } from "@rakazo/db";
 import { createDb, runAsSystem, runAsTenant } from "@rakazo/db";
 
 // Standalone subprocess fixture. No failpoint is reachable from model arguments or product configuration.
 const config = JSON.parse(process.argv[2]!) as {
   dataDir: string;
+  /** Trusted fixture module exports createTargets({ prisma, seam }); never model input. */
+  targetsModule?: string;
+  delegationRequest?: unknown;
   seam?: ExternalSeam;
   executionId?: string;
   nativeRunId?: string;
@@ -21,7 +27,23 @@ const config = JSON.parse(process.argv[2]!) as {
   targetBotId?: string;
 };
 const send = (value: object) => process.send?.(value);
+const pause = deferred();
+const seam = async (point: ExternalSeam, executionId: string) => {
+  if (point === config.seam && (!config.executionId || config.executionId === executionId)) {
+    send({ type: "seam", point, executionId });
+    await pause.promise;
+  }
+};
+const configured = config.targetsModule
+  ? ((await import(pathToFileURL(config.targetsModule).href)) as {
+      createTargets(input: {
+        prisma: PrismaClient;
+        seam: typeof seam;
+      }): Promise<readonly ExternalExecutionTarget[]>;
+    })
+  : undefined;
 const handles = await createApp({
+  externalExecutionTargets: configured && ((prisma) => configured.createTargets({ prisma, seam })),
   databaseUrl: process.env.DATABASE_URL!,
   dataDir: config.dataDir,
   sandboxProvider: "fake",
@@ -31,14 +53,8 @@ const handles = await createApp({
   defaultModel: "scripted",
 });
 const db = createDb(process.env.DATABASE_URL!, { poolMax: 10 });
-const pause = deferred();
-const seam = async (point: ExternalSeam, executionId: string) => {
-  if (point === config.seam && (!config.executionId || config.executionId === executionId)) {
-    send({ type: "seam", point, executionId });
-    await pause.promise;
-  }
-};
-const fixture = createDeterministicExecutor({ prisma: db.prisma, seam });
+const targets = await configured?.createTargets({ prisma: db.prisma, seam });
+const fixture = createExternalExecutionExecutor({ prisma: db.prisma, seam }, targets);
 const submit = fixture.submit.bind(fixture);
 fixture.submit = async (input) => {
   send({ type: "submit", executionId: input.executionId, attemptId: input.attemptId });
@@ -49,7 +65,7 @@ const service = createExternalExecutionService({
   jobs: handles.jobs,
   executor: fixture,
   seam,
-  leaseMs: 1000,
+  leaseMs: targets?.length ? 30_000 : 1000,
 });
 const original = handles.runtime.run.bind(handles.runtime);
 handles.runtime.run = async function* (request, context): AsyncIterable<AgentRuntimeEvent> {
@@ -58,7 +74,7 @@ handles.runtime.run = async function* (request, context): AsyncIterable<AgentRun
     yield {
       type: "tool",
       name: "delegate_external_execution",
-      args: { request: fixtureRequest },
+      args: { request: config.delegationRequest ?? fixtureRequest },
       executionId: "native-delegation",
     };
     yield { type: "done", text: "Delegated." };
@@ -84,7 +100,9 @@ handles.runtime.run = async function* (request, context): AsyncIterable<AgentRun
     const kind =
       config.initialDecision && !execution.predecessorId && !input.actionId
         ? config.initialDecision
-        : "accept";
+        : config.targetsModule
+          ? "block"
+          : "accept";
     yield {
       type: "tool",
       name: "external_execution_status",
@@ -134,6 +152,14 @@ process.on(
           service.admit(actor, message.toolCallId!, message.input),
         );
         send({ type: "admitted", ...receipt });
+      }
+      if (
+        message.command === "recover_admission" &&
+        message.input &&
+        typeof message.input === "string"
+      ) {
+        await service.recoverAdmission(message.input);
+        send({ type: "recovered" });
       }
       if (message.command === "reconcile") {
         await service.reconcile();
