@@ -117,6 +117,7 @@ export function createJobReconciler(
     notifications?: NotificationProvider;
     leadership?: ReconciliationLeadership;
     reconcileComputerUpdates?: () => Promise<void>;
+    reconcileExternalExecution?: () => Promise<void>;
     reconcileCloudAgents?: () => Promise<void>;
     reconcilePurchases?: () => Promise<void>;
     reconcileMediaVideos?: () => Promise<void>;
@@ -165,6 +166,7 @@ export function createJobReconciler(
   // Housekeeping that waits on storage or another service runs beside the scans, never before
   // them, so a hung call cannot hold back recovery. Each skips a tick while its last pass runs.
   const housekeeping = [
+    deps.reconcileExternalExecution,
     deps.reconcileCloudAgents,
     deps.reconcilePurchases,
     deps.reconcileMediaVideos,

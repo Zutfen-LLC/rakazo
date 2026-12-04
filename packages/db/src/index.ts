@@ -72,6 +72,7 @@ export * from "./runs/run-turn-checkpoint.js";
 export * from "./spaces/availability.js";
 export * from "./spaces/cross-space-communication.js";
 export * from "./spaces/external-conversations.js";
+export * from "./spaces/external-execution-custody.js";
 export * from "./spaces/groups.js";
 export * from "./spaces/name-claims.js";
 export * from "./spaces/organization-changes.js";

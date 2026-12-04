@@ -5,6 +5,7 @@ import { vi } from "vitest";
 
 export function handlers(): BackgroundJobHandlers {
   return {
+    "external.work": vi.fn(async () => undefined),
     "run.continue": vi.fn(async () => undefined),
     "routine.wakeup": vi.fn(async () => undefined),
     "routine.retry": vi.fn(async () => undefined),

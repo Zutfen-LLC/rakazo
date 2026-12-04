@@ -77,6 +77,55 @@ const DEVICE = "a device registers again with the destination";
 const QUEUED = "queued delivery; the destination does not carry over work in flight";
 
 export const TABLE_PLANS: Readonly<Record<string, TablePlan>> = {
+  external_execution_policies: {
+    skip: "execution policy stays with the source install",
+    ...leftWith(IN_SPACES),
+  },
+  external_execution_grants: {
+    skip: "execution grants stay with the source install",
+    ...leftWith(IN_SPACES),
+  },
+  external_executions: { skip: "execution receipts retain source custody", count: IN_SPACES },
+  external_execution_invocations: {
+    skip: "execution receipts retain source custody",
+    count: IN_SPACES,
+  },
+  external_execution_routing: {
+    skip: "execution receipts retain source custody",
+    count: IN_SPACES,
+  },
+  external_execution_attempts: {
+    skip: "execution receipts retain source custody",
+    count: IN_SPACES,
+  },
+  external_execution_intents: {
+    skip: "execution receipts retain source custody",
+    count: IN_SPACES,
+  },
+  external_execution_outcomes: {
+    skip: "execution receipts retain source custody",
+    count: IN_SPACES,
+  },
+  external_execution_obligations: {
+    skip: "execution receipts retain source custody",
+    count: IN_SPACES,
+  },
+  external_execution_review_runs: {
+    skip: "execution receipts retain source custody",
+    count: IN_SPACES,
+  },
+  external_execution_decisions: {
+    skip: "execution receipts retain source custody",
+    count: IN_SPACES,
+  },
+  external_execution_actions: {
+    skip: "execution receipts retain source custody",
+    count: IN_SPACES,
+  },
+  external_execution_fixture_receipts: {
+    skip: "execution receipts retain source custody",
+    count: IN_SPACES,
+  },
   // Organizations and members
   organization: { organization: `id = ANY($3)` },
   member: { organization: `"organizationId" = ANY($3) AND ${OWN}` },

@@ -154,6 +154,11 @@ export interface SpaceKeyRecord {
 
 /** Tables whose rows the ring can resolve to a space and an owner. */
 export type SpaceSource =
+  | "external_executions"
+  | "external_execution_outcomes"
+  | "external_execution_decisions"
+  | "external_execution_actions"
+  | "external_execution_fixture_receipts"
   | "threads"
   | "messages"
   | "events"
@@ -187,6 +192,11 @@ export interface RowContext {
 
 /** Column holding each table's owner. Application code never changes these. */
 export const ROW_OWNER: Record<SpaceSource, string> = {
+  external_executions: "userId",
+  external_execution_outcomes: "executionId",
+  external_execution_decisions: "executionId",
+  external_execution_actions: "executionId",
+  external_execution_fixture_receipts: "executionId",
   threads: "userId",
   messages: "threadId",
   events: "threadId",
@@ -213,6 +223,11 @@ export class VaultKeyOwnerGoneError extends Error {
   }
 }
 const ROW_CONTEXT: Record<SpaceSource, string> = {
+  external_executions: `SELECT "spaceId", "userId" AS owner FROM external_executions WHERE id = $1`,
+  external_execution_outcomes: `SELECT "spaceId", "executionId" AS owner FROM external_execution_outcomes WHERE id = $1`,
+  external_execution_decisions: `SELECT "spaceId", "executionId" AS owner FROM external_execution_decisions WHERE id = $1`,
+  external_execution_actions: `SELECT "spaceId", "executionId" AS owner FROM external_execution_actions WHERE id = $1`,
+  external_execution_fixture_receipts: `SELECT "spaceId", "executionId" AS owner FROM external_execution_fixture_receipts WHERE id = $1`,
   threads: `SELECT "spaceId", "userId" AS owner FROM threads WHERE id = $1`,
   events: `SELECT "spaceId", "threadId" AS owner FROM events WHERE id = $1`,
   memory_documents: `SELECT "spaceId", "userId" AS owner FROM memory_documents WHERE id = $1`,

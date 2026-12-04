@@ -32,6 +32,8 @@ import { cliModelRuntime } from "../../cli-models/runtime.js";
 import { reconcileCloudAgents } from "../../cloud-agents/cloud-agent-service.js";
 import { createIdleComputerSweeper } from "../../computers/computer-idle.js";
 import { reconcileComputerUpdates } from "../../computers/computer-update.js";
+import { createDeterministicExecutor } from "../../external-execution/fixture.js";
+import { createExternalExecutionService } from "../../external-execution/service.js";
 import { createConnectorStack } from "../../integrations/connector-registry.js";
 import type { RemoteConnectorDependencies } from "../../integrations/installed-connectors.js";
 import { InstalledConnectorProvider } from "../../integrations/installed-connectors.js";
@@ -340,7 +342,16 @@ export function createRunRuntime(
         }),
       })
     : undefined;
+  const externalExecutions =
+    deps.externalExecutions ??
+    createExternalExecutionService({
+      prisma: deps.prisma,
+      jobs: deps.jobs,
+      events: deps.events,
+      executor: createDeterministicExecutor({ prisma: deps.prisma }),
+    });
   const executor = createRunExecutor({
+    externalExecutions,
     ...executorDeps,
     runtime,
     maxUploadSizeBytes: env.maxUploadSizeBytes,
@@ -387,6 +398,7 @@ export function createRunRuntime(
     resolveModel: executor.resolveModel,
   });
   const jobHandlers = createBackgroundJobHandlers({
+    externalExecutions,
     pageRevisionWork: pageRevisions.work,
     executor,
     prisma: deps.prisma,
@@ -475,6 +487,12 @@ export function createRunReconciler(
       jobs,
       billingEnabled: deps.billingEnabled,
     }),
+    reconcileExternalExecution: createExternalExecutionService({
+      prisma,
+      jobs,
+      events: deps.events,
+      executor: createDeterministicExecutor({ prisma }),
+    }).reconcile,
     reconcileCloudAgents: () =>
       reconcileCloudAgents({ prisma, jobs, cloudAgent, userCloudAgents: deps.userCloudAgents }),
     reconcilePurchases: () => reconcilePurchases({ prisma, jobs, paymentWallet }),

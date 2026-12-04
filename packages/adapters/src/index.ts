@@ -88,6 +88,9 @@ export * from "./email/email-emulator.js";
 export * from "./email/email-provider.js";
 export * from "./email/inbound-email.js";
 export * from "./email/lifecycle-email.js";
+export { createDeterministicExecutor } from "./external-execution/fixture.js";
+export { createExternalExecutionService } from "./external-execution/service.js";
+export { ticketExternalStatus } from "./external-execution/status.js";
 export * from "./ingress/ingress-factory.js";
 export * from "./integrations/connection-cleanup.js";
 export {

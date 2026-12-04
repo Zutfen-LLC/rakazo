@@ -732,8 +732,15 @@ export async function selectRunTools(
     select: { id: true },
     take: 1,
   });
+  const external = await deps.externalExecutions?.available({
+    spaceId: run.spaceId,
+    userId: run.userId,
+    botId: bot.id,
+  });
   const builtins = [
     ...selectBuiltinToolsForRun({
+      externalExecutionAdmission: external?.admit,
+      externalExecutionRead: external?.read,
       ticketBoardEnabled,
       // A call rings the bot's own person in its own app chat, and only once they set up a voice
       // provider; other members of a shared Space reach it by message for now.

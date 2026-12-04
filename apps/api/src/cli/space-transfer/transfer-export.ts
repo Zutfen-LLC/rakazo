@@ -2,6 +2,7 @@ import type { Writable } from "node:stream";
 import type { ObjectStorage } from "@rakazo/adapter-kit";
 import { WORKING_RUN_STATUSES } from "@rakazo/core";
 import type { Pool, PoolClient } from "@rakazo/db";
+import { hasExternalExecutionCustody } from "@rakazo/db";
 import { bestEffort } from "@rakazo/logging";
 import { BundleWriter } from "./transfer-bundle.js";
 import { TransferFiles } from "./transfer-files.js";
@@ -36,6 +37,17 @@ export async function assertNoSourceOnlyMemoryRows(client: PoolClient, scope: Tr
         `Space transfer is unsupported for these Spaces: ${rows[0]!.count} source-only ${table} row(s) retain memory custody. This operation made no changes.`,
       );
   }
+}
+
+/** Execution handles, grants and outstanding review ownership cannot be translated to another install. */
+export async function assertNoExternalExecutionRows(
+  client: PoolClient,
+  scope: Pick<TransferScope, "spaceIds">,
+) {
+  if (await hasExternalExecutionCustody(client, scope.spaceIds))
+    throw new TransferError(
+      "Space transfer is unsupported while external execution receipts retain custody. This operation made no changes.",
+    );
 }
 
 /** Work in flight does not move: the Spaces are paused first. */
@@ -87,6 +99,7 @@ export async function exportSpaces(input: {
     const catalog = await readCatalog(client);
     const scope = await resolveScope(client, input.spaceIds);
     await assertNoSourceOnlyMemoryRows(client, scope);
+    await assertNoExternalExecutionRows(client, scope);
     if (!input.rehearsal) await assertNoWorkInFlight(client, scope);
     await assertSeparateStorage(input.storage, input.seals.destination.storageMarker);
     const { leaving, kept } = await organizationsLeaving(client, catalog, scope);

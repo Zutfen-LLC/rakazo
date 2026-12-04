@@ -11,6 +11,7 @@ import { assertLeaseHeld } from "../database/leases.js";
 import { IsolationError } from "../database/scope.js";
 import { withTransactionRetry } from "../database/transaction-retry.js";
 import { pageImageStorageKeys } from "../pages/page-images.js";
+import { assertNoExternalExecutionCustody } from "./external-execution-custody.js";
 
 /** Per member, per organization: one person cannot fan out unbounded boundaries. */
 export class SpacePausedError extends ClientError {
@@ -406,6 +407,7 @@ export async function claimSpaceDeletionForMember(
       async (tx) => {
         await lockSpaceDeletion(tx, input.spaceId);
         await assertSpaceDeletable(tx, input);
+        await assertNoExternalExecutionCustody(tx, input.spaceId);
         const lifecycle = await tx.space.findUnique({
           where: { id: input.spaceId },
           select: { deletingAt: true },
@@ -779,25 +781,32 @@ export async function claimSpacesLeavingWithAccount(
     select: { id: true },
     orderBy: { createdAt: "asc" },
   });
-  const spaceIds: string[] = [];
-  const takenOver: SpaceDeletionTakeover[] = [];
-  try {
-    for (const { id } of candidates) {
-      const outcome = await withTransactionRetry(() =>
-        prisma.$transaction(
-          (tx) => claimSpaceForDeletion(tx, id, claimId, userId, { resume: true, attemptId }),
-          { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },
-        ),
-      );
-      if (!outcome.claimed) continue;
-      spaceIds.push(id);
-      if (outcome.tookOver) takenOver.push({ spaceId: id, ...outcome.tookOver });
-    }
-  } catch (error) {
-    await restoreSpaceDeletionClaims(prisma, { claimId, attemptId }, takenOver);
-    throw error;
-  }
-  return { claimId, attemptId, spaceIds, takenOver };
+  return withTransactionRetry(() =>
+    prisma.$transaction(
+      async (tx) => {
+        const spaceIds: string[] = [];
+        const takenOver: SpaceDeletionTakeover[] = [];
+        for (const id of candidates.map((space) => space.id).sort()) {
+          const outcome = await claimSpaceForDeletion(tx, id, claimId, userId, {
+            resume: true,
+            attemptId,
+          });
+          if (!outcome.claimed) continue;
+          spaceIds.push(id);
+          if (outcome.tookOver) takenOver.push({ spaceId: id, ...outcome.tookOver });
+        }
+        // Lock acquisition is sorted, but teardown must retain the candidate creation order.
+        const claimed = new Set(spaceIds);
+        return {
+          claimId,
+          attemptId,
+          spaceIds: candidates.filter(({ id }) => claimed.has(id)).map(({ id }) => id),
+          takenOver,
+        };
+      },
+      { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },
+    ),
+  );
 }
 
 /** What claiming one space did, with what a takeover replaced, so a rollback can restore it. */
@@ -853,6 +862,7 @@ export async function claimSpaceForDeletion(
     const others = await tx.spaceMember.count({ where: otherNonGuests(spaceId, soleMemberId) });
     if (others > 0) return { claimed: false };
   }
+  await assertNoExternalExecutionCustody(tx, spaceId);
   const stale = new Date(Date.now() - SPACE_DELETION_CLAIM_TIMEOUT_MS);
   if (space.deletionClaimId && space.deletingAt && space.deletingAt >= stale)
     throw new SpaceDeletionInProgressError();
