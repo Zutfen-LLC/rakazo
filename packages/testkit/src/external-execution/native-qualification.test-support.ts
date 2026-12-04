@@ -66,6 +66,8 @@ export type Worker = {
   spawnError?: Error;
 };
 
+// The lease must outlive the bounded native admission transport and receipt transaction.
+const QUALIFICATION_LEASE_MS = 10_000;
 class QualificationLeaseBusy extends Error {}
 
 export async function nativeQualificationCase(caseId: string) {
@@ -118,7 +120,7 @@ export async function nativeQualificationCase(caseId: string) {
         JSON.stringify({
           dataDir: path.join(root, String(workers.length)),
           targetsModule,
-          leaseMs: 2000,
+          leaseMs: QUALIFICATION_LEASE_MS,
           ...options,
         }),
       ],
@@ -208,7 +210,7 @@ export async function nativeQualificationCase(caseId: string) {
         });
         // A backup job can take the lease between the read and IPC. Retry only that refusal,
         // never an ambiguous native admission or a completed replay operation.
-        if (reply.type === "error" && reply.retryable && reply.delayMs === 2000)
+        if (reply.type === "error" && reply.retryable && reply.delayMs === QUALIFICATION_LEASE_MS)
           throw new QualificationLeaseBusy();
         if (reply.type === "error" && !reply.retryable)
           throw new Error(`Qualification dispatch refused: ${reply.kind ?? reply.error}`);
@@ -218,7 +220,7 @@ export async function nativeQualificationCase(caseId: string) {
         attempts: 4,
         delayMs: 50,
         retryable: (error) => error instanceof QualificationLeaseBusy,
-        signal: deadlineSignal(15_000),
+        signal: deadlineSignal(30_000),
       },
     );
   }

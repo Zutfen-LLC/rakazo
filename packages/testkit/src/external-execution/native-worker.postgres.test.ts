@@ -549,7 +549,7 @@ describeQualification("actual-native worker failure and authority qualification"
     const executionId = await c.admit(
       worker,
       "observer-deadline",
-      c.request("Return text after __hold__", 3000),
+      c.request("Return text after __hold__", 10_000),
     );
     const nativeId = await c.knownId(executionId);
     await c.hooks.setQualificationFault("status_unavailable");
