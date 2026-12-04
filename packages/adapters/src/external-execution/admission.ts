@@ -7,6 +7,7 @@ import type { ExternalActor, ExternalExecutionDeps, Tx } from "./contracts.js";
 import { digest, validateFixtureRequest } from "./contracts.js";
 import { ExternalExecutionError } from "./errors.js";
 import { createIntent } from "./intents.js";
+import { assertRepeatHistory } from "./repeat-history.js";
 
 export function receipt(execution: ExternalExecution, replay = false) {
   return {
@@ -135,6 +136,17 @@ export async function admitExternalExecution(
         }
         await tx.$queryRaw`SELECT id FROM bots WHERE id = ${actor.botId} AND "spaceId" = ${actor.spaceId} FOR UPDATE`;
         assertDelegationRun(await assertActor(tx, actor));
+        if (input.ticketId) {
+          const ticket = await tx.ticket.findFirst({
+            where: { id: input.ticketId, spaceId: actor.spaceId },
+            select: { assigneeBotId: true },
+          });
+          if (ticket?.assigneeBotId !== actor.botId)
+            throw new ExternalExecutionError(
+              "FORBIDDEN",
+              "Only the current ticket owner may delegate its work.",
+            );
+        }
         const bound = await tx.externalExecutionInvocation.findUnique({
           where: { runId_toolCallId: { runId: actor.runId, toolCallId } },
         });
@@ -193,16 +205,25 @@ export async function admitExternalExecution(
               "CONFLICT",
               "Repeat requires the current owner's verified effect disposition.",
             );
+          await assertRepeatHistory(tx, predecessor);
         } else {
-          const existing = await tx.externalExecution.findFirst({
-            where: {
-              spaceId: actor.spaceId,
-              ...(input.ticketId ? {} : { initiatingBotId: actor.botId }),
-              requestDigest: digest(request),
-              ticketId: input.ticketId ?? null,
-            },
-            orderBy: { createdAt: "asc" },
+          const scope = {
+            spaceId: actor.spaceId,
+            ...(input.ticketId ? {} : { initiatingBotId: actor.botId }),
+            requestDigest: digest(request),
+            ticketId: input.ticketId ?? null,
+          };
+          const orderBy = [{ createdAt: "desc" }, { id: "desc" }] as const;
+          const unresolved = await tx.externalExecution.findFirst({
+            where: { ...scope, OR: [{ outcomeVersion: 0 }, { state: "outcome_unknown" }] },
+            orderBy: [...orderBy],
           });
+          const existing =
+            unresolved ??
+            (await tx.externalExecution.findFirst({
+              where: scope,
+              orderBy: [...orderBy],
+            }));
           if (existing) {
             await tx.externalExecutionInvocation.create({
               data: {
