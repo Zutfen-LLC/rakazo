@@ -725,6 +725,26 @@ describePostgres("account deletion billing ordering (PostgreSQL)", () => {
     }
   });
 
+  it("preserves creation-order teardown after claiming Spaces in sorted lock order", async () => {
+    const first = await organization("z-created-first");
+    const second = await organization("a-created-second");
+    const claim = await previousReleaseClaims();
+    try {
+      const selected = new Set([first.actor.spaceId, second.actor.spaceId]);
+      expect(claim.spaceIds.filter((id) => selected.has(id))).toEqual([
+        first.actor.spaceId,
+        second.actor.spaceId,
+      ]);
+      expect(
+        await prisma.space.count({
+          where: { id: { in: [...selected] }, deletionClaimId: claim.claimId },
+        }),
+      ).toBe(2);
+    } finally {
+      await restoreSpaceDeletionClaims(prisma, claim, claim.takenOver);
+    }
+  });
+
   it("keeps going when a Space it gave up is claimed by another deletion", async () => {
     const joined = await organization("joined-later");
     const kept = await organization("deleted-after");

@@ -795,7 +795,14 @@ export async function claimSpacesLeavingWithAccount(
           spaceIds.push(id);
           if (outcome.tookOver) takenOver.push({ spaceId: id, ...outcome.tookOver });
         }
-        return { claimId, attemptId, spaceIds, takenOver };
+        // Lock acquisition is sorted, but teardown must retain the candidate creation order.
+        const claimed = new Set(spaceIds);
+        return {
+          claimId,
+          attemptId,
+          spaceIds: candidates.filter(({ id }) => claimed.has(id)).map(({ id }) => id),
+          takenOver,
+        };
       },
       { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },
     ),
