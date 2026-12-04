@@ -53,6 +53,8 @@ const handles = await createApp({
       ? undefined
       : createServiceLogger({
           service: "native-qualification-worker",
+          // The canonical test environment disables logs, including the lease-loss IPC witness.
+          env: { ...process.env, LOG_LEVEL: "warn" },
           extraSinks: [
             {
               write(event) {
