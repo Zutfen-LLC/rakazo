@@ -23,13 +23,26 @@ internal runtime custody or a secret file; credentials never enter persisted req
 The implementation is pinned to the protocol/source constants exported by this adapter. Changing
 the source/runtime or host policy requires requalification and a new target version.
 
-`isolation.bind({ attemptId, executionId, spaceId, targetId, deadline })` must provision or resolve an
-externally enforced attempt workspace and restricted identity. It returns `workspaceId`,
-`isolationId` and `expiresAt`. `isolation.check(binding, operation)` rechecks that exact binding
-before network access. A profile label, shared bearer or caller-supplied boolean is not enforcement.
-A missing binding, expiry at admission, scope change or failed host check refuses dispatch. This
-interface deliberately has no permissive default. The deployment supplies its concrete host
-boundary; generalized target administration and host provisioning remain separate work.
+`isolation.lookup({ attemptId, executionId, spaceId, targetId, deadline })` inspects a
+preprovisioned externally enforced target read-only and returns its existing `workspaceId`,
+`isolationId` and `expiresAt`. It cannot provision, reserve, claim or write authority: admission is a
+retryable transaction, and candidate attempt IDs may roll back. `prepare` builds the immutable
+binding without calling `check`. Target modules using the former `bind` callback must migrate to
+`lookup`; there is no compatibility fallback that could perform precommit writes. Qualification
+capsules are preallocated outside admission by the trusted `prepareQualificationCase` hook.
+
+After admission commits, dispatch loads and validates the persisted attempt/execution, frozen
+binding, live grant and lease fence, then calls `isolation.check(binding, "submit")`. That operation
+may idempotently establish an exclusive host claim for the already durable attempt. The lease is
+checked again before native I/O. Receipt rollback leaves the claim owned by that durable attempt.
+`replay`, `reconcile` and `stop` only check pre-existing ownership; they never allocate or claim.
+A label, shared bearer or caller-supplied boolean is not enforcement. A missing boundary, scope
+change, expired admission authority or failed host check refuses dispatch. The deployment supplies
+its concrete boundary with no permissive default. Unrestricted file/shell execution remains denied
+until separate tool execution and credential custody exist. A model-only profile must enforce its
+bounded toolset at the actual target, independently of request instructions; provider-side tools,
+search/plugins and the actual native tool schema need their own verification. Generalized target
+administration and provisioning remain separate work.
 
 Before network I/O, the existing encrypted, immutable request column stores the exact native body,
 body digest, stable key, attempt/execution/Space, target version, workspace/host identity, original

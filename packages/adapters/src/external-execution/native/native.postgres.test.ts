@@ -17,6 +17,9 @@ describePostgres("native adapter durable lifecycle (PostgreSQL)", () => {
   let deps: ExternalExecutionDeps;
   let completed: boolean;
   let loseReply: boolean;
+  const lookedUpAttempts: string[] = [];
+  const claims = new Set<string>();
+  const committedClaimOwners = new Map<string, string | null>();
   const nativeId = `run_${"c".repeat(32)}`;
   const request = {
     target: "native-runs",
@@ -30,6 +33,9 @@ describePostgres("native adapter durable lifecycle (PostgreSQL)", () => {
     f = await externalDatabaseFixture({ encryptContent: true });
     await f.enable();
     bodies.clear();
+    lookedUpAttempts.length = 0;
+    claims.clear();
+    committedClaimOwners.clear();
     completed = false;
     loseReply = false;
     fetcher.mockImplementation(async (url, init) => {
@@ -71,15 +77,30 @@ describePostgres("native adapter durable lifecycle (PostgreSQL)", () => {
       resolveCredential: async () => "fake-disposable-key",
       fetch: fetcher,
       isolation: {
-        bind: async ({ attemptId, deadline }) => ({
-          workspaceId: `workspace-${attemptId}`,
-          isolationId: `identity-${attemptId}`,
-          expiresAt: deadline,
-        }),
-        check: async (binding) =>
-          binding.spaceId === f.a.spaceId &&
-          binding.workspaceId === `workspace-${binding.attemptId}` &&
-          binding.isolationId === `identity-${binding.attemptId}`,
+        lookup: async ({ attemptId, deadline }) => {
+          lookedUpAttempts.push(attemptId);
+          return {
+            workspaceId: "preallocated-workspace",
+            isolationId: "preallocated-boundary",
+            expiresAt: deadline,
+          };
+        },
+        check: async (binding, operation) => {
+          if (
+            binding.spaceId !== f.a.spaceId ||
+            binding.workspaceId !== "preallocated-workspace" ||
+            binding.isolationId !== "preallocated-boundary"
+          )
+            return false;
+          if (operation === "submit") {
+            const committed = await f.db.externalExecutionAttempt.findUnique({
+              where: { id: binding.attemptId },
+            });
+            committedClaimOwners.set(binding.attemptId, committed?.executionId ?? null);
+            claims.add(binding.attemptId);
+          }
+          return claims.has(binding.attemptId);
+        },
       },
     });
     deps = {
@@ -101,6 +122,66 @@ describePostgres("native adapter durable lifecycle (PostgreSQL)", () => {
       ),
     );
   }
+  it("rolls back a database failure after lookup without leaving an attempt or host claim", async () => {
+    const prepare = deps.executor.prepare!;
+    deps.executor = {
+      ...deps.executor,
+      async prepare(input) {
+        await prepare(input);
+        await input.tx.$queryRaw`SELECT 1 / 0`;
+        throw new Error("Expected injected database failure");
+      },
+    };
+    await expect(admit()).rejects.toMatchObject({ code: "P2010" });
+    expect(lookedUpAttempts).toHaveLength(1);
+    expect(await f.db.externalExecution.count()).toBe(0);
+    expect(await f.db.externalExecutionAttempt.count()).toBe(0);
+    expect(await f.db.externalExecutionIntent.count()).toBe(0);
+    expect(claims.size).toBe(0);
+    expect(fetcher).not.toHaveBeenCalled();
+  });
+  it("retries an actual serialization conflict without claims and claims only the committed attempt at dispatch", async () => {
+    const prepare = deps.executor.prepare!;
+    let conflictInjected = false;
+    deps.executor = {
+      ...deps.executor,
+      async prepare(input) {
+        const binding = await prepare(input);
+        if (!conflictInjected) {
+          conflictInjected = true;
+          // Admission has already read this row. A separate committed update makes its
+          // serializable snapshot unable to update it, forcing the normal retry path.
+          await f.db.user.update({
+            where: { id: f.a.userId },
+            data: { name: "Fixture concurrent edit" },
+          });
+          await input.tx.user.update({
+            where: { id: f.a.userId },
+            data: { name: "Fixture conflicting edit" },
+          });
+        }
+        return binding;
+      },
+    };
+    const receipt = await admit();
+    expect(lookedUpAttempts).toHaveLength(2);
+    expect(new Set(lookedUpAttempts).size).toBe(2);
+    expect(claims.size).toBe(0);
+    expect(fetcher).not.toHaveBeenCalled();
+    const attempt = await f.db.externalExecutionAttempt.findUniqueOrThrow({
+      where: { executionId: receipt.executionId },
+    });
+    expect(attempt.id).toBe(lookedUpAttempts[1]);
+    expect(await f.db.externalExecutionAttempt.count()).toBe(1);
+    expect(
+      await f.db.externalExecutionAttempt.findUnique({ where: { id: lookedUpAttempts[0] } }),
+    ).toBeNull();
+    completed = true;
+    await dispatch(receipt.executionId);
+    expect([...claims]).toEqual([attempt.id]);
+    expect(committedClaimOwners.get(attempt.id)).toBe(receipt.executionId);
+    expect(bodies.size).toBe(1);
+  });
   it("keeps progress out of review, then seals terminal evidence and records an explicit blocked bot decision", async () => {
     const receipt = await admit();
     const stored = await f.db.externalExecution.findUniqueOrThrow({

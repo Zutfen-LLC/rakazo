@@ -88,6 +88,11 @@ async function fixture(overrides: Partial<HermesNativeExecutorOptions> = {}) {
   };
   const prisma = db as unknown as PrismaClient;
   const fetcher = vi.fn<typeof fetch>(async () => status({ status: "queued" }, 202));
+  const lookup = vi.fn(async ({ deadline }: { deadline: Date }) => ({
+    workspaceId: `workspace-${attemptId}`,
+    isolationId: `isolation-${attemptId}`,
+    expiresAt: deadline,
+  }));
   const check = vi.fn(
     async (binding: { workspaceId: string; isolationId: string }) =>
       binding.workspaceId === `workspace-${attemptId}` &&
@@ -104,11 +109,7 @@ async function fixture(overrides: Partial<HermesNativeExecutorOptions> = {}) {
     resolveCredential: async () => "fake-native-credential",
     replayWindowMs: 30_000,
     isolation: {
-      bind: async ({ deadline }) => ({
-        workspaceId: `workspace-${attemptId}`,
-        isolationId: `isolation-${attemptId}`,
-        expiresAt: deadline,
-      }),
+      lookup,
       check,
     },
     fetch: fetcher,
@@ -148,12 +149,25 @@ async function fixture(overrides: Partial<HermesNativeExecutorOptions> = {}) {
     executor,
     fetcher,
     check,
+    lookup,
     input,
     options,
   };
 }
 
 describe("integrated native executor boundary", () => {
+  it("prepares through read-only target lookup without claiming host authority", async () => {
+    const f = await fixture();
+    expect(f.lookup).toHaveBeenCalledExactlyOnceWith({
+      attemptId: f.attempt.id,
+      executionId: f.execution.id,
+      spaceId: f.execution.spaceId,
+      targetId: "isolated",
+      deadline: f.execution.deadline,
+    });
+    expect(f.check).not.toHaveBeenCalled();
+    expect(f.fetcher).not.toHaveBeenCalled();
+  });
   it("freezes the body before sending and commits the native receipt before returning", async () => {
     const f = await fixture();
     expect(readStoredRequest(f.execution)).toEqual({ request: f.request, binding: f.binding });
@@ -168,6 +182,13 @@ describe("integrated native executor boundary", () => {
       model: "approved-model",
       session_id: `rakazo-${f.attempt.id}`,
     });
+  });
+  it("requires the post-admission host claim check before native submission", async () => {
+    const f = await fixture();
+    f.check.mockResolvedValue(false);
+    await expect(f.executor.submit(f.input)).rejects.toThrow(/authority/);
+    expect(f.check).toHaveBeenCalledExactlyOnceWith(f.binding, "submit");
+    expect(f.fetcher).not.toHaveBeenCalled();
   });
   it("refuses native requests when no target is configured", async () => {
     const f = await fixture();
@@ -256,6 +277,7 @@ describe("integrated native executor boundary", () => {
     const f = await fixture();
     f.grant.enabled = false;
     await expect(f.executor.submit(f.input)).rejects.toThrow(/disabled/);
+    expect(f.check).not.toHaveBeenCalled();
     expect(f.fetcher).not.toHaveBeenCalled();
   });
   it("denies substituted workspace bindings before network access", async () => {
@@ -371,10 +393,12 @@ describe("integrated native executor boundary", () => {
     expect(String(f.fetcher.mock.calls[0]![0])).toMatch(/\/stop$/);
     expect(f.fetcher).toHaveBeenCalledTimes(1);
   });
-  it("denies a stale admission fence before network access", async () => {
+  it("denies a stale admission fence before host claims or network access", async () => {
     const f = await fixture();
+    f.check.mockClear();
     f.attempt.generation = 8n;
     await expect(f.executor.submit(f.input)).rejects.toThrow(/authority/);
+    expect(f.check).not.toHaveBeenCalled();
     expect(f.fetcher).not.toHaveBeenCalled();
   });
   it("rejects oversized response bodies without returning partial terminal evidence", async () => {

@@ -31,15 +31,15 @@ export type HermesNativeCapability =
   | "tool-rollback";
 export type NativeOperation = "submit" | "replay" | "reconcile" | "stop";
 export type NativeIsolation = {
-  /** Provision or resolve externally enforced per-attempt filesystem/network identity. No bearer-only or profile-only binding. */
-  bind(input: {
+  /** Read-only inspection of a preprovisioned host boundary. Never provision, reserve, claim or write authority. */
+  lookup(input: {
     attemptId: string;
     executionId: string;
     spaceId: string;
     targetId: string;
     deadline: Date;
   }): Promise<{ workspaceId: string; isolationId: string; expiresAt: Date }>;
-  /** Recheck that exact host identity and workspace. Reconcile/stop may survive revoked admission. */
+  /** After durable admission, submit may idempotently claim the persisted attempt. All other operations only check its existing ownership. */
   check(binding: NativeBinding, operation: NativeOperation): Promise<boolean>;
 };
 export type HermesNativeExecutorOptions = {
@@ -76,7 +76,7 @@ export function createHermesNativeExecutor(
     !options.provider ||
     !options.model ||
     !options.targetVersion ||
-    !options.isolation?.bind ||
+    !options.isolation?.lookup ||
     !options.isolation?.check ||
     !Number.isInteger(replayWindowMs) ||
     replayWindowMs < 0 ||
@@ -149,7 +149,6 @@ export function createHermesNativeExecutor(
       (new Date(binding.expiresAt) <= new Date() || execution.deadline <= new Date())
     )
       throw forbidden();
-    if (!(await isolated(binding, operation))) throw forbidden();
     return { attempt, execution, request, binding, ...scope };
   }
   async function snapshot(
@@ -228,6 +227,7 @@ export function createHermesNativeExecutor(
     if (!expected) throw forbidden();
     const resolved = await resolve(attemptId, stop ? "stop" : "reconcile", expected);
     const { attempt, binding, credential, request } = resolved;
+    if (!(await isolated(binding, stop ? "stop" : "reconcile"))) throw forbidden();
     if (!attempt.nativeId) return null;
     const { response, body } = await http(
       `/v1/runs/${attempt.nativeId}${stop ? "/stop" : ""}`,
@@ -315,8 +315,8 @@ export function createHermesNativeExecutor(
           !attempt.sendStartedAt
         )
           throw forbidden();
-        if (attempt.nativeId) return { nativeId: attempt.nativeId };
         if (
+          !attempt.nativeId &&
           replay &&
           (!binding.replayWindowMs ||
             binding.replayWindowMs !== replayWindowMs ||
@@ -325,6 +325,10 @@ export function createHermesNativeExecutor(
           throw forbidden();
         await assertLeaseHeld(tx, input.lease);
         input.lease.signal.throwIfAborted();
+        if (!(await isolated(binding, replay ? "replay" : "submit"))) throw forbidden();
+        await assertLeaseHeld(tx, input.lease);
+        input.lease.signal.throwIfAborted();
+        if (attempt.nativeId) return { nativeId: attempt.nativeId };
         let result: { response: Response; body: NativeStatus };
         try {
           result = await http(
@@ -377,9 +381,9 @@ export function createHermesNativeExecutor(
           "Unsupported required native capability or target.",
         );
       const scope = await authScope();
-      let isolation: Awaited<ReturnType<NativeIsolation["bind"]>>;
+      let isolation: Awaited<ReturnType<NativeIsolation["lookup"]>>;
       try {
-        isolation = await options.isolation.bind({
+        isolation = await options.isolation.lookup({
           attemptId: input.attemptId,
           executionId: input.executionId,
           spaceId: input.actor.spaceId,
@@ -414,7 +418,6 @@ export function createHermesNativeExecutor(
         idempotencyKey: input.attemptId,
         replayWindowMs,
       };
-      if (!(await isolated(binding, "submit"))) throw forbidden();
       return binding;
     },
     submit: (input) => send(input, false),
