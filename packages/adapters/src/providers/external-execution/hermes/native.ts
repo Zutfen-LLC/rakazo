@@ -303,6 +303,15 @@ export function createHermesNativeExecutor(
         });
         const resolved = await resolve(input.attemptId, replay ? "replay" : "submit", input, tx);
         const { attempt, binding, credential } = resolved;
+        // Stop authority is durable and may have committed after dispatch marked sendStartedAt.
+        // Check it under the execution lock before claiming host custody or admitting/replaying.
+        if (
+          await tx.externalExecutionIntent.findFirst({
+            where: { executionId: execution.id, kind: "stop" },
+            select: { id: true },
+          })
+        )
+          throw forbidden();
         if (
           !owner ||
           routing.accountableBotId !== execution.initiatingBotId ||

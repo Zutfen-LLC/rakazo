@@ -248,6 +248,27 @@ describePostgres("native adapter durable lifecycle (PostgreSQL)", () => {
         .outcome,
     ).toBe("success");
   });
+  it("does not admit after an authorized stop commits at the send-marked seam", async () => {
+    const receipt = await admit();
+    deps.seam = async (point) => {
+      if (point === "send_marked") {
+        await f.service.stop(f.a, receipt.executionId);
+        // Wait for the durable stop intent, not its asynchronously scheduled worker.
+        for (let i = 0; i < 100; i++) {
+          if (
+            await f.db.externalExecutionIntent.findFirst({
+              where: { executionId: receipt.executionId, kind: "stop" },
+            })
+          )
+            return;
+          await new Promise((resolve) => setTimeout(resolve, 10));
+        }
+        throw new Error("Authorized stop intent did not commit");
+      }
+    };
+    await expect(dispatch(receipt.executionId)).resolves.toMatchObject({ unresolved: true });
+    expect(fetcher).not.toHaveBeenCalled();
+  });
   it("denies a revoked grant at the native effect boundary after the committed send marker", async () => {
     const receipt = await admit();
     deps.seam = async (point) => {
