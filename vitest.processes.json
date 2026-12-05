@@ -17,6 +17,7 @@
   "packages/testkit/src/evals/cli.test.ts",
   "packages/testkit/src/evals/compare.test.ts",
   "packages/testkit/src/evals/suites/approval.test.ts",
+  "packages/testkit/src/external-execution/native-worker.postgres.test.ts",
   "packages/testkit/src/external-execution/worker-crash.postgres.test.ts",
   "packages/testkit/src/infra/backup-scripts.test.ts",
   "packages/testkit/src/infra/compose-installer-smoke.test.ts",

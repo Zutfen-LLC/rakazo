@@ -1,5 +1,5 @@
 import {
-  createDeterministicExecutor,
+  createExternalExecutionExecutor,
   createExternalExecutionService,
   ticketExternalStatus,
 } from "@rakazo/adapters";
@@ -7,12 +7,14 @@ import { ClientError } from "@rakazo/core";
 import type { RouterContext } from "./context.js";
 
 export function externalExecutionRoutes({ deps, authed }: RouterContext) {
-  const service = createExternalExecutionService({
-    prisma: deps.prisma,
-    jobs: deps.jobs,
-    events: deps.events,
-    executor: createDeterministicExecutor({ prisma: deps.prisma }),
-  });
+  const service =
+    deps.externalExecutions ??
+    createExternalExecutionService({
+      prisma: deps.prisma,
+      jobs: deps.jobs,
+      events: deps.events,
+      executor: createExternalExecutionExecutor({ prisma: deps.prisma }),
+    });
   return {
     externalExecutions: {
       outstanding: authed.externalExecutions.outstanding.handler(({ context, input }) =>

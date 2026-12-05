@@ -24,7 +24,8 @@ export async function recordOutcome(
   observation: FixtureObservation,
 ) {
   const evidence = ExternalExecutionObservation.parse(observation);
-  const evidenceDigest = digest(evidence);
+  const { progress: _progress, ...stableEvidence } = evidence;
+  const evidenceDigest = digest(stableEvidence);
   const existing = await tx.externalExecutionOutcome.findUnique({
     where: {
       submissionId_sourceVersion: {

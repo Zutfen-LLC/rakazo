@@ -10,7 +10,10 @@ import {
   isOwnerStartedRun,
 } from "@rakazo/core";
 import { selectCloudAgentTools } from "../../cloud-agents/cloud-agent-tools-select.js";
-import { externalExecutionTools } from "../../external-execution/external-execution.tool-definition.js";
+import {
+  externalExecutionTools,
+  externalExecutionToolsForTargets,
+} from "../../external-execution/external-execution.tool-definition.js";
 import { READ_MEETING_TRANSCRIPT } from "../../meetings/meeting-chat.tool-definition.js";
 import { selectMemoryTools } from "../../memory/memory-tools.js";
 import { filterImageReturningComputerTools } from "../../models/model-vision.js";
@@ -146,6 +149,7 @@ export function offersAgentConnectionTools(options: {
 
 export function selectBuiltinToolsForRun(options: {
   externalExecutionAdmission?: boolean;
+  externalExecutionTargetIds?: readonly string[];
   externalExecutionRead?: boolean;
   ticketBoardEnabled?: boolean;
   phoneCallsEnabled?: boolean;
@@ -213,7 +217,7 @@ export function selectBuiltinToolsForRun(options: {
   const emailMailbox = Boolean(options.emailInbox) || emailClaimOffered;
   const allBuiltins = [
     ...builtinAgentTools,
-    ...externalExecutionTools.filter((tool) =>
+    ...externalExecutionToolsForTargets(options.externalExecutionTargetIds ?? []).filter((tool) =>
       tool.name === "delegate_external_execution"
         ? options.externalExecutionAdmission
         : options.externalExecutionRead,

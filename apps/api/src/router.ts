@@ -18,6 +18,7 @@ import type {
   ConnectorRegistry,
   createPageRevisions,
   EncryptedSecretStore,
+  ExternalExecutionService,
   FaviconResolver,
   IntegrationProviderSettings,
   McpConnector,
@@ -86,6 +87,7 @@ export { HEARTBEAT_MS, SESSION_RECHECK_MS } from "./routes/shared.js";
 export { callMarkerClientNonce } from "./routes/threads.js";
 
 export interface RouterDeps {
+  externalExecutions?: ExternalExecutionService;
   meetings?: MeetingService;
   meetingCalendar?: MeetingCalendarService;
   meetingAnswers?: ReturnType<typeof createMeetingAnswers>;

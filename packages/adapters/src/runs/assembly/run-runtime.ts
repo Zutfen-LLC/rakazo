@@ -32,7 +32,8 @@ import { cliModelRuntime } from "../../cli-models/runtime.js";
 import { reconcileCloudAgents } from "../../cloud-agents/cloud-agent-service.js";
 import { createIdleComputerSweeper } from "../../computers/computer-idle.js";
 import { reconcileComputerUpdates } from "../../computers/computer-update.js";
-import { createDeterministicExecutor } from "../../external-execution/fixture.js";
+import type { ExternalExecutionTarget } from "../../external-execution/native/runtime.js";
+import { createExternalExecutionExecutor } from "../../external-execution/native/runtime.js";
 import { createExternalExecutionService } from "../../external-execution/service.js";
 import { createConnectorStack } from "../../integrations/connector-registry.js";
 import type { RemoteConnectorDependencies } from "../../integrations/installed-connectors.js";
@@ -289,6 +290,7 @@ export function createRunRuntime(
     /** Also keeps one sender's direct-message settles in order. */
     jobs: JobPublisher & JobQueueOrder;
     artifacts: ArtifactStore;
+    externalExecutionTargets?: readonly ExternalExecutionTarget[];
     pageRevisionRuntime: AgentRuntime;
     messaging?: MessagingSurface;
     /** Whether a connected workspace still has its bot installed. */
@@ -348,7 +350,10 @@ export function createRunRuntime(
       prisma: deps.prisma,
       jobs: deps.jobs,
       events: deps.events,
-      executor: createDeterministicExecutor({ prisma: deps.prisma }),
+      executor: createExternalExecutionExecutor(
+        { prisma: deps.prisma },
+        deps.externalExecutionTargets,
+      ),
     });
   const executor = createRunExecutor({
     externalExecutions,
@@ -428,7 +433,15 @@ export function createRunRuntime(
     meetingCalendarSync,
     taskCallbackRootKey: taskCallbackRootKey(env.encryptionKey),
   });
-  return { runtime, executor, jobHandlers, messagingDelivery, teamChat, pageRevisions };
+  return {
+    runtime,
+    executor,
+    jobHandlers,
+    messagingDelivery,
+    teamChat,
+    pageRevisions,
+    externalExecutions,
+  };
 }
 
 type JobReconcilerDeps = Parameters<typeof createJobReconciler>[0];
@@ -445,6 +458,7 @@ export function createRunReconciler(
     | "mediaGeneration"
     | "secretStore"
   > & {
+    externalExecutions?: ExecutorDeps["externalExecutions"];
     cloudAgent: NonNullable<ExecutorDeps["cloudAgent"]> | null;
     userCloudAgents?: ExecutorDeps["userCloudAgents"];
     paymentWallet: NonNullable<ExecutorDeps["paymentWallet"]> | null;
@@ -487,12 +501,15 @@ export function createRunReconciler(
       jobs,
       billingEnabled: deps.billingEnabled,
     }),
-    reconcileExternalExecution: createExternalExecutionService({
-      prisma,
-      jobs,
-      events: deps.events,
-      executor: createDeterministicExecutor({ prisma }),
-    }).reconcile,
+    reconcileExternalExecution: (
+      deps.externalExecutions ??
+      createExternalExecutionService({
+        prisma,
+        jobs,
+        events: deps.events,
+        executor: createExternalExecutionExecutor({ prisma }),
+      })
+    ).reconcile,
     reconcileCloudAgents: () =>
       reconcileCloudAgents({ prisma, jobs, cloudAgent, userCloudAgents: deps.userCloudAgents }),
     reconcilePurchases: () => reconcilePurchases({ prisma, jobs, paymentWallet }),

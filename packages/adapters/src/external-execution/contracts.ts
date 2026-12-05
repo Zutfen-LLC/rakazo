@@ -6,6 +6,7 @@ import { sanitizeJsonValue, stripDirectionalControls } from "@rakazo/core";
 import { stableJsonValue } from "@rakazo/core/node/approval-effect-key";
 import type { HeldLease, Prisma, PrismaClient, RunLease, ThreadEvents } from "@rakazo/db";
 import { ExternalExecutionError } from "./errors.js";
+import type { NativeBinding } from "./native/stored-request.js";
 
 export type FixtureRequest = ExternalExecutionRequest;
 export type FixtureObservation = ExternalExecutionObservation;
@@ -24,6 +25,8 @@ export type ExternalSeam =
   | "intent_committed"
   | "send_marked"
   | "fixture_accepted"
+  | "native_accepted"
+  | "native_receipt_committed"
   | "terminal_writing"
   | "terminal_committed"
   | "continuation_writing"
@@ -32,7 +35,25 @@ export type ExternalSeam =
   | "decision_writing"
   | "status_located"
   | "admission_locked";
-export interface FixtureExecutor {
+export type ExternalAttemptScope = { executionId: string; spaceId: string; requestDigest: string };
+export type PendingObservation = {
+  pending: true;
+  state: "queued" | "running" | "stopping" | "waiting_for_approval";
+};
+export type ExecutorObservation = FixtureObservation | PendingObservation | null;
+export interface ExternalExecutionExecutor {
+  readonly targetIds?: readonly string[];
+  prepare?(input: {
+    tx: Tx;
+    attemptId: string;
+    executionId: string;
+    actor: ExternalActor;
+    grantGeneration: number;
+    deadline: Date;
+    request: FixtureRequest;
+  }): Promise<NativeBinding>;
+  recover?: ExternalExecutionExecutor["submit"];
+
   submit(input: {
     attemptId: string;
     executionId: string;
@@ -41,14 +62,24 @@ export interface FixtureExecutor {
     requestDigest: string;
     lease: HeldLease;
   }): Promise<{ nativeId: string }>;
-  inspect(attemptId: string, signal: AbortSignal): Promise<FixtureObservation | null>;
-  stop(attemptId: string, signal: AbortSignal): Promise<FixtureObservation | null>;
+  inspect(
+    attemptId: string,
+    signal: AbortSignal,
+    scope?: ExternalAttemptScope,
+  ): Promise<ExecutorObservation>;
+  stop(
+    attemptId: string,
+    signal: AbortSignal,
+    scope?: ExternalAttemptScope,
+  ): Promise<ExecutorObservation>;
 }
+/** Compatibility name retained for EA01 deterministic fixtures and existing tests. */
+export type FixtureExecutor = ExternalExecutionExecutor;
 export interface ExternalExecutionDeps {
   prisma: PrismaClient;
   jobs: JobPublisher;
   events?: Pick<ThreadEvents, "publishSpaceChange">;
-  executor: FixtureExecutor;
+  executor: ExternalExecutionExecutor;
   /** Internal crash/rollback seam. Never configured from a tool or stored request. */
   seam?: (point: ExternalSeam, executionId: string) => Promise<void>;
   leaseMs?: number;

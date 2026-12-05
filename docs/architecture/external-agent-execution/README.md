@@ -1,6 +1,8 @@
 # Decision: a bot delegates execution, not accountability
 
-Status: maintainer-accepted direction (2026-12-04); implementation authorized beginning with EA-01 (#25) after this documentation merges. Not implemented; no pilot or deployment authorization. Audited Rakazo `5d6431c83a65b6471933da89d657fd45aad33553`, tree `a17054a93c1eb3c1746090692f7fa8735d74d1e1`; canonical main matched. Read [source lifecycles](lifecycles.md), [reuse matrix](reuse.md), [configuration and custody](configuration-custody.md), [Hermes](hermes.md), [OpenCode](opencode.md), [placement](placement.md), [backlog](backlog.md) and [review disposition](review.md). Applies to the accepted downstream tree; not authorization to deploy. Evidence and native qualifications are separate from this normative design.
+Status: maintainer-accepted direction (2026-12-04). EA-01's durable fixture lifecycle and EA-02's default-disabled native target integration are implemented. Native qualification and independent release gates remain incomplete; no pilot or deployment is authorized. Read the [current native adapter contract](hermes-native-adapter.md) and [integration/configuration contract](native-integration.md) for the implemented boundary and remaining limits.
+
+Historical audit: the source inventory below was recorded against Rakazo `5d6431c83a65b6471933da89d657fd45aad33553`, tree `a17054a93c1eb3c1746090692f7fa8735d74d1e1`, when canonical main matched. Its source references describe that audited snapshot, not current implementation status. The accepted architecture and requirements below remain normative; they are not a claim that every proposed control or interface has shipped. See [source lifecycles](lifecycles.md), [reuse matrix](reuse.md), [configuration and custody](configuration-custody.md), [Hermes](hermes.md), [OpenCode](opencode.md), [placement](placement.md), [backlog](backlog.md) and [review disposition](review.md). Native runtime evidence and qualification are separate from this design.
 
 ## Alternatives
 
@@ -14,7 +16,7 @@ D — A universal external scheduler/agent management plane would need to mirror
 
 E — Combine B with C and short Graphile jobs. Reuse normal Rakazo runs for _continuation_, not to impersonate Hermes/OpenCode. Use native structured transports; never infer completion from terminal output, a socket closing, a session existing or an agent promising success. Keep core tables/authority/projections harness-neutral, shared transport code limited to deadlines/auth/schema validation, and harness/version-specific mappings in adapters. No changes required to existing non-delegated behavior. The harness-neutral core must support both Hermes and OpenCode; OpenCode development and qualification must not depend on completing a Hermes production pilot.
 
-## The nearest existing implementation, not a greenfield design
+## Historical reuse inventory
 
 `packages/adapters/src/tasks/background-helpers.ts:54–56,99–248` already demonstrates asynchronous delegation: fenced originating turn, `background-helper:<effectKey>` replay check, thread/bot locking, per-bot cap, card/event, private helper thread, task and queued child run in one transaction. It then notifies and nudges the worker. The child does not block the parent. Do not wrap Hermes in this helper unchanged: admission is limited to conversational triggers, resolves a Pi model pin, copies source attachments and binds a Rakazo helper run to the original bot/thread. External execution needs a distinct authority, independent provider, explicit release manifest and independently recoverable native handle.
 

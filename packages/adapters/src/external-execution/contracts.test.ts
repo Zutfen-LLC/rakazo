@@ -1,6 +1,7 @@
 import { DelegateExternalExecution } from "@rakazo/contracts";
 import { describe, expect, it } from "vitest";
 import { digest, validateFixtureRequest } from "./contracts.js";
+import { externalExecutionInputForTargets } from "./external-execution.tool-definition.js";
 
 const request = {
   target: "deterministic-fixture",
@@ -34,4 +35,18 @@ describe("external execution request boundary", () => {
     });
     expect(digest(source)).toBe(digest(stored));
   });
+});
+
+it("advertises only configured native targets in the delegation tool schema", () => {
+  const call = {
+    request: {
+      target: "native-runs",
+      targetId: "isolated",
+      objective: "Check",
+      acceptanceChecks: ["Result"],
+    },
+  };
+  expect(externalExecutionInputForTargets([]).safeParse(call).success).toBe(false);
+  expect(externalExecutionInputForTargets(["isolated"]).safeParse(call).success).toBe(true);
+  expect(externalExecutionInputForTargets(["other"]).safeParse(call).success).toBe(false);
 });

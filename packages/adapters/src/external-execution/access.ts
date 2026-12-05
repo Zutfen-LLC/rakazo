@@ -107,6 +107,7 @@ export async function withLockedExecution<T>(
   id: string,
   work: (tx: Tx, locked: LockedExecution) => Promise<T>,
   extraBotIds: string[] = [],
+  transactionOptions: { timeout?: number } = {},
 ): Promise<T> {
   for (let turn = 0; turn < 3; turn += 1) {
     const execution = await deps.prisma.externalExecution.findUnique({ where: { id } });
@@ -159,7 +160,7 @@ export async function withLockedExecution<T>(
             : await eligibleOwner(tx, fresh.spaceId, current.accountableBotId);
         if (owner && owner.threadId !== threadId) throw new RoutingMoved();
         return work(tx, { execution: fresh, routing: current, owner });
-      });
+      }, transactionOptions);
     } catch (error) {
       if (!(error instanceof RoutingMoved)) throw error;
     }
