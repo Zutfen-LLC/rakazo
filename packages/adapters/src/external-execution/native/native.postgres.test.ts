@@ -254,16 +254,16 @@ describePostgres("native adapter durable lifecycle (PostgreSQL)", () => {
       if (point === "send_marked") {
         await f.service.stop(f.a, receipt.executionId);
         // Wait for the durable stop intent, not its asynchronously scheduled worker.
-        for (let i = 0; i < 100; i++) {
-          if (
-            await f.db.externalExecutionIntent.findFirst({
-              where: { executionId: receipt.executionId, kind: "stop" },
-            })
-          )
-            return;
-          await new Promise((resolve) => setTimeout(resolve, 10));
-        }
-        throw new Error("Authorized stop intent did not commit");
+        await vi.waitFor(
+          async () => {
+            expect(
+              await f.db.externalExecutionIntent.findFirst({
+                where: { executionId: receipt.executionId, kind: "stop" },
+              }),
+            ).not.toBeNull();
+          },
+          { timeout: 2_000, interval: 10 },
+        );
       }
     };
     await expect(dispatch(receipt.executionId)).resolves.toMatchObject({ unresolved: true });
