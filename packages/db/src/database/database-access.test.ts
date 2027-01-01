@@ -50,6 +50,17 @@ describe("databaseUrls", () => {
     );
   });
 
+  it("compares the effective PostgreSQL login when the URL overrides its user", () => {
+    expect(
+      databaseUrls({ DATABASE_URL: `${runtime}?user=rakazo`, DATABASE_MIGRATION_URL: owner })
+        .separate,
+    ).toBe(false);
+    expect(
+      databaseUrls({ DATABASE_URL: `${owner}?user=rakazo_app`, DATABASE_MIGRATION_URL: owner })
+        .separate,
+    ).toBe(true);
+  });
+
   it("requires DATABASE_URL", () => {
     expect(() => databaseUrls({ DATABASE_MIGRATION_URL: owner })).toThrow("DATABASE_URL");
   });
