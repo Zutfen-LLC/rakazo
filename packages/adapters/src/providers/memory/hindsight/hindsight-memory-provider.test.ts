@@ -1028,6 +1028,22 @@ describe("Hindsight conversations", () => {
     });
   });
 
+  it("does not treat a missing operation as a terminal historical receipt", async () => {
+    const fake = hindsightFake({ operations: ["not_found"] });
+    const memory = provider(fake.fetch);
+    const result = await memory.retainConversation!(turn, context);
+    expect(result.ok).toBe(true);
+    if (!result.ok || !result.value.pending) throw new Error("fixture did not return a receipt");
+    await expect(
+      memory.retainedConversationSettled(result.value.pending, context, {
+        requireTerminalReceipt: true,
+      }),
+    ).resolves.toEqual({
+      ok: true,
+      value: { settled: false },
+    });
+  });
+
   it("stays unsettled while a status check gets no answer, in either bank", async () => {
     for (const down of [OWN_BANK, TEAM_BANK]) {
       const fake = hindsightFake({ statusDown: [down] });

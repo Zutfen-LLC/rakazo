@@ -4,10 +4,8 @@ import { blocksToAgentHistoryText, botMessageContext, sliceWellFormed } from "@r
 import type { PrismaClient } from "@rakazo/db";
 import { isSpaceMember, recordUsage, runAsTenant, storedMessageBlocks } from "@rakazo/db";
 import { getLogger, unwrapJobPayload } from "@rakazo/logging";
-import type {
-  ConfiguredMemoryProvider,
-  MemoryProviderResolver,
-} from "../../memory/memory-provider-factory.js";
+import type { HistoryMemoryResolver } from "../../memory/conversation-memory-cleanup.js";
+import type { ConfiguredMemoryProvider } from "../../memory/memory-provider-factory.js";
 import { modelCreditOfferings } from "../../model-credits/offerings.js";
 import { resolveDeploymentModel } from "../../models/deployment-model.js";
 import { modelBilling } from "../../models/model-secret.js";
@@ -212,7 +210,7 @@ export interface CompactHistoryDeps {
   prisma: PrismaClient;
   runtime: AgentRuntime;
   jobs: JobPublisher;
-  memoryProviders: MemoryProviderResolver;
+  memoryProviders: HistoryMemoryResolver;
   deploymentModelKey?: string;
   deploymentModelConfigured?: boolean;
   resolveModel?: (scope: {
@@ -560,7 +558,8 @@ export async function compactHistory(
   let semanticMemory: ConfiguredMemoryProvider | null = null;
   if (!isPrivateMemberThread) {
     try {
-      semanticMemory = await deps.memoryProviders.resolve(thread.spaceId);
+      const resolution = { botId, retryOnFailure: true };
+      semanticMemory = await deps.memoryProviders.resolve(thread.spaceId, resolution);
     } catch (error) {
       getLogger().error("Failed to load semantic memory provider for history compaction", error);
     }
@@ -572,6 +571,7 @@ export async function compactHistory(
     spaceId: thread.spaceId,
     userId,
     botId,
+    threadId,
     signal: new AbortController().signal,
   };
   if (semanticMemory && !semanticMemory.provider.conversationStorage) {
@@ -611,15 +611,16 @@ export async function compactHistory(
     latest.historyCompactionGeneration !== previousGeneration
   ) {
     try {
-      const removed = await semanticMemory.provider.purgeHistory(
-        { botId, threadId, generations: [previousGeneration] },
-        memoryContext,
-      );
-      if (!removed.ok) {
-        getLogger().error(
-          `history.compact could not purge stale semantic memory: ${removed.error}`,
-        );
-      }
+      const outcome = await deps.memoryProviders.removeRetiredHistory?.(memoryContext, {
+        kind: "bot",
+        botId,
+        threadId,
+        generation: previousGeneration,
+      });
+      if (outcome !== "removed" && outcome !== "no_origin")
+        getLogger().warn("history.compact did not confirm stale semantic memory removal", {
+          outcome,
+        });
     } catch (error) {
       getLogger().error("history.compact could not purge stale semantic memory", error);
     }

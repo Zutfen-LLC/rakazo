@@ -1,5 +1,14 @@
 import { Dispatcher, fetch as undiciFetch } from "undici";
 
+/** Run the caller's guard at each actual dispatch, including Fetch-internal re-dispatch. */
+export function withDispatchGuard(dispatcher: Dispatcher, guard?: () => void): Dispatcher {
+  if (!guard) return dispatcher;
+  return dispatcher.compose((dispatch) => (options, handler) => {
+    guard();
+    return dispatch(options, handler);
+  });
+}
+
 /** The fetch that must drive any `Agent` built from the `undici` package.
  *
  * Node's built-in fetch bundles its own undici, and undici 8 rejects a request from it through
@@ -14,6 +23,16 @@ export const dispatcherFetch = (async (input: RequestInfo | URL, init?: RequestI
   );
   return responseForGlobalRealm(response as object);
 }) as unknown as typeof globalThis.fetch;
+
+export function guardedDispatcherFetch(
+  url: URL,
+  init: RequestInit,
+  dispatcher: Dispatcher,
+  guard?: () => void,
+): Promise<Response> {
+  const request = { ...init, dispatcher: withDispatchGuard(dispatcher, guard) };
+  return dispatcherFetch(url, request);
+}
 
 const HOP_BY_HOP_HEADERS = new Set([
   "connection",

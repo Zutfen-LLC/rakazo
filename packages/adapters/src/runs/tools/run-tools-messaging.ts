@@ -24,6 +24,7 @@ import {
 } from "../../computers/screens/computer-support.js";
 import { emitSpaceEvent } from "../../events/space-events.js";
 import { messageBot, unresolvedBotError } from "../../messaging/bot-messages.js";
+import { collectionTicketForRun } from "../../messaging/collection-ticket.js";
 import { startBackgroundHelper } from "../../tasks/background-helpers.js";
 import { stopBackgroundHelper } from "../../tasks/running-helpers.js";
 import type { RunContext } from "../assembly/run-context.js";
@@ -403,6 +404,14 @@ export const messagingTools: ToolHandlers = {
     const { args, effectKey } = call;
     const invalid = messageError(ctx, args.message);
     if (invalid) return call.finish({ error: invalid });
+    if (
+      Array.isArray(args.files) &&
+      args.files.length &&
+      (ctx.source?.peerMessage?.collectionTicket ||
+        (run.trigger === "tickets" && (await collectionTicketForRun(deps.prisma, run))))
+    ) {
+      return call.finish({ error: "Ticket delegation messages must be text." });
+    }
     const stored = await prepareSentFiles(ctx, call, {
       botId: args.bot_id ? String(args.bot_id) : undefined,
       name: args.confirm_name ? String(args.confirm_name) : undefined,

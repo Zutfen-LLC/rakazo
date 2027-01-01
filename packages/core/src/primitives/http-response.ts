@@ -24,6 +24,7 @@ type StreamReadOptions = {
   tooLarge?: () => Error;
   onTruncate?: () => void;
   preallocate?: number;
+  awaitCancellation?: boolean;
 };
 
 async function readStream(
@@ -65,7 +66,8 @@ async function readStream(
       total += value.byteLength;
     }
   } catch (error) {
-    cancelReader(reader);
+    if (options.awaitCancellation) await cancelAndWait(reader);
+    else cancelReader(reader);
     throw error;
   } finally {
     try {
@@ -95,6 +97,7 @@ export function readBoundedResponseBytes(
     maxBytes: number;
     tooLargeMessage: string;
     read: <T>(operation: () => Promise<T>) => Promise<T>;
+    awaitCancellation?: boolean;
   },
 ): Promise<Uint8Array> {
   const { maxBytes, tooLargeMessage, read } = options;
@@ -108,33 +111,43 @@ export function readBoundedResponseBytes(
     maxBytes,
     read,
     tooLarge: () => new ResponseTooLargeError(tooLargeMessage),
+    awaitCancellation: options.awaitCancellation,
   });
 }
 
-type ReadWithinOptions = { maxBytes: number; tooLargeMessage?: string; signal?: AbortSignal };
+type ReadWithinOptions = {
+  maxBytes: number;
+  tooLargeMessage?: string;
+  signal?: AbortSignal;
+  /** Retain the caller's transport lease until the failed stream settles. */
+  awaitCancellation?: boolean;
+};
 
 /**
  * Read a response within a byte budget, refusing an oversized declared length before reading and
  * rejecting as soon as `signal` aborts.
  */
-export function readResponseWithin(
+export async function readResponseWithin(
   response: Response,
   options: ReadWithinOptions,
 ): Promise<Uint8Array> {
   const { maxBytes, tooLargeMessage = "Response is too large", signal } = options;
   const declared = Number(response.headers.get("content-length") ?? 0);
   if (Number.isFinite(declared) && declared > maxBytes) {
-    cancelResponseBody(response);
-    return Promise.reject(new ResponseTooLargeError(tooLargeMessage));
+    if (options.awaitCancellation) await cancelResponseBodyAndWait(response);
+    else cancelResponseBody(response);
+    throw new ResponseTooLargeError(tooLargeMessage);
   }
   if (signal?.aborted) {
-    cancelResponseBody(response);
-    return Promise.reject(abortReason(signal));
+    if (options.awaitCancellation) await cancelResponseBodyAndWait(response);
+    else cancelResponseBody(response);
+    throw abortReason(signal);
   }
   return readBoundedResponseBytes(response, {
     maxBytes,
     tooLargeMessage,
     read: signal ? (operation) => withAbort(operation(), signal) : (operation) => operation(),
+    awaitCancellation: options.awaitCancellation,
   });
 }
 
@@ -320,6 +333,18 @@ export function cancelResponseBody(response: Pick<Response, "body">): void {
     void Promise.resolve(response.body?.cancel()).catch(() => undefined);
   } catch {
     // Cancellation is best-effort and must not delay the bounded failure.
+  }
+}
+
+export async function cancelResponseBodyAndWait(response: Pick<Response, "body">): Promise<void> {
+  if (response.body) await cancelAndWait(response.body);
+}
+
+async function cancelAndWait(stream: { cancel(): Promise<void> }): Promise<void> {
+  try {
+    await stream.cancel();
+  } catch {
+    // Preserve the original failure if cancellation itself failed.
   }
 }
 

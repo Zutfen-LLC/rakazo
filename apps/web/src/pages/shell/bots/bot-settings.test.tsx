@@ -1,10 +1,10 @@
 // @vitest-environment ctrl-dom
 
-import type { Bot } from "@rakazo/contracts";
+import type { Bot, MemoryProviderDescriptor, RpcInput, RpcOutput } from "@rakazo/contracts";
 import type { Deferred } from "@rakazo/core/test-async";
 import { deferred, flush } from "@rakazo/core/test-async";
 import type * as UiWeb from "@rakazo/ui-web";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { notifyManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ComponentProps, ReactNode } from "react";
 import { act } from "react";
 import type { Root } from "react-dom/client";
@@ -13,8 +13,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { subscribeComposerOffer } from "../../../lib/composer/composer-draft";
 
 const updateSpeech = vi.fn(async (_input: unknown) => ({}));
+const memory = vi.hoisted(() => ({
+  botProviderConfig: vi.fn(),
+  providerConfig: vi.fn(),
+  providers: vi.fn(),
+  saveBotProviderConfig: vi.fn(),
+}));
 vi.mock("../../../lib/query/rpc", () => {
   const rpc = {
+    memory,
     // No earlier versions of the computer's files to restore.
     computer: {
       status: vi.fn(async () => ({ state: "stopped" })),
@@ -70,6 +77,9 @@ vi.mock("../../../lib/query/rpc", () => {
 });
 vi.mock("@rakazo/ui-web", async (importOriginal) => ({
   OptionSelect: (await importOriginal<typeof UiWeb>()).OptionSelect,
+  Label: (await importOriginal<typeof UiWeb>()).Label,
+  FormActions: (await importOriginal<typeof UiWeb>()).FormActions,
+  toast: { success: vi.fn(), error: vi.fn() },
   SectionHeading: ({ variant, ...props }: ComponentProps<"h3"> & { variant?: string }) => (
     <h3 data-variant={variant} {...props} />
   ),
@@ -150,6 +160,8 @@ vi.mock("../../../components/pages/PagesList", () => ({ PagesList: () => null })
 
 import { BotSettings } from "./bot-panel";
 
+notifyManager.setScheduler((callback) => callback());
+
 const bot = {
   id: "bot-1",
   spaceId: "space-1",
@@ -190,6 +202,11 @@ let root: Root;
 let queryClient: QueryClient;
 
 beforeEach(() => {
+  memory.botProviderConfig.mockReset().mockRejectedValue({ code: "NOT_FOUND" });
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  memory.providerConfig.mockReset();
+  memory.providers.mockReset();
+  memory.saveBotProviderConfig.mockReset();
   container = document.createElement("div");
   document.body.appendChild(container);
   root = createRoot(container);
@@ -202,6 +219,7 @@ afterEach(() => {
   });
   queryClient.clear();
   container.remove();
+  vi.unstubAllGlobals();
 });
 
 type SavePatch = {
@@ -246,6 +264,162 @@ async function renderSettings(onSave: (patch: SavePatch) => Promise<void>, curre
   });
   await act(flush);
 }
+
+it("reads the effective inherited memory provider in advanced bot settings", async () => {
+  memory.botProviderConfig.mockResolvedValue({
+    mode: "INHERIT",
+    revision: null,
+    provider: null,
+    settings: {},
+    defaultMemoryScope: "isolated",
+    configured: false,
+  });
+  memory.providers.mockResolvedValue([
+    { id: "native-fixture", displayName: "Example memory", fields: [] },
+  ]);
+  memory.providerConfig.mockResolvedValue({ provider: "native-fixture" });
+  await renderSettings(async () => undefined);
+  expect(
+    container.querySelector('[data-testid="bot-memory-provider-settings"]')?.textContent ?? "",
+  ).toContain("Example memory");
+});
+
+it("saves bot memory modes and reads back an Engram binding without its key", async () => {
+  const providers: MemoryProviderDescriptor[] = [
+    {
+      id: "engram",
+      displayName: "Engram",
+      fields: [
+        {
+          key: "baseUrl",
+          label: "Service origin",
+          kind: "url",
+          required: true,
+          scopesSecrets: true,
+        },
+        { key: "apiKey", label: "Bot API key", kind: "secret", required: true },
+      ],
+    },
+  ];
+  let saved: RpcOutput<"memory/botProviderConfig"> = {
+    mode: "INHERIT",
+    revision: null,
+    provider: null,
+    settings: {},
+    defaultMemoryScope: "isolated",
+    configured: false,
+  };
+  memory.botProviderConfig.mockImplementation(async () => saved);
+  memory.providerConfig.mockResolvedValue(null);
+  memory.providers.mockResolvedValue(providers);
+  let revision = 0;
+  memory.saveBotProviderConfig.mockImplementation(
+    async (input: RpcInput<"memory/saveBotProviderConfig">) => {
+      expect(input.revision).toBe(saved.revision);
+      const nextRevision = `rev-${++revision}`;
+      saved =
+        input.mode === "CUSTOM"
+          ? {
+              mode: input.mode,
+              revision: nextRevision,
+              provider: input.provider,
+              settings: input.settings,
+              defaultMemoryScope: input.defaultMemoryScope,
+              configured: true,
+            }
+          : {
+              mode: input.mode,
+              revision: nextRevision,
+              provider: null,
+              settings: {},
+              defaultMemoryScope: "isolated",
+              configured: false,
+            };
+      return saved;
+    },
+  );
+  const region = () => container.querySelector('[data-testid="bot-memory-provider-settings"]');
+  const pick = async (suffix: string, label: string) => {
+    const picker = region()?.querySelector<HTMLElement>(`[role="combobox"][id$="-${suffix}"]`);
+    expect(picker).not.toBeNull();
+    expect(picker).toBeDefined();
+    await submitToolName(picker!, label);
+  };
+  const press = async (name: string) => {
+    const button = [...region()!.querySelectorAll("button")].find(
+      (entry) => entry.textContent === name,
+    );
+    expect(button?.disabled).toBe(false);
+    await act(async () => button!.click());
+    await act(flush);
+  };
+  const origin = () => {
+    const label = [...region()!.querySelectorAll("label")].find(
+      (entry) => entry.textContent === "Service origin",
+    );
+    return document.getElementById(label!.htmlFor) as HTMLInputElement;
+  };
+  const credential = () => region()!.querySelector<HTMLInputElement>("input[type=password]")!;
+  const syntheticKey = "fixture-write-only";
+  const baseUrl = "https://memory.example.test";
+  await renderSettings(async () => undefined);
+  expect(region()?.textContent ?? "").toContain("No provider configured");
+  await pick("mode", "Use a separate provider");
+  await pick("provider", "Engram");
+  await pick("scope", "Shared");
+  await act(async () => {
+    setField(origin(), baseUrl);
+    setField(credential(), syntheticKey);
+  });
+  const reads = memory.botProviderConfig.mock.calls.length;
+  await press("Connect");
+  expect(memory.saveBotProviderConfig).toHaveBeenCalledExactlyOnceWith({
+    botId: bot.id,
+    revision: null,
+    mode: "CUSTOM",
+    provider: "engram",
+    settings: { baseUrl },
+    credentials: { apiKey: syntheticKey },
+    defaultMemoryScope: "shared",
+  });
+  expect(memory.botProviderConfig.mock.calls.length).toBeGreaterThan(reads);
+  expect(region()?.textContent).toContain("Configured");
+  await press("Edit");
+  expect(origin().value).toBe(baseUrl);
+  expect(credential().value).toBe("");
+  await press("Save");
+  expect(memory.saveBotProviderConfig).toHaveBeenLastCalledWith(
+    expect.objectContaining({
+      revision: "rev-1",
+      credentials: {},
+      defaultMemoryScope: "shared",
+    }),
+  );
+  await pick("mode", "Off");
+  await press("Save memory settings");
+  expect(memory.saveBotProviderConfig).toHaveBeenLastCalledWith({
+    botId: bot.id,
+    revision: "rev-2",
+    mode: "DISABLED",
+  });
+  expect(region()?.textContent).not.toContain("Engram");
+  await pick("mode", "Use Space settings");
+  await press("Save memory settings");
+  expect(memory.saveBotProviderConfig).toHaveBeenLastCalledWith({
+    botId: bot.id,
+    revision: "rev-3",
+    mode: "INHERIT",
+  });
+  expect(region()?.textContent).toContain("No provider configured");
+});
+
+it.each(["FORBIDDEN", "NOT_FOUND"])("hides bot memory setup on a %s read", async (code) => {
+  memory.botProviderConfig.mockRejectedValue({ code });
+  await renderSettings(async () => undefined);
+  expect(memory.botProviderConfig).toHaveBeenCalled();
+  expect(container.querySelector('[data-testid="bot-memory-provider-settings"]')).toBeNull();
+  expect(memory.providers).not.toHaveBeenCalled();
+});
 
 it("changes meeting speech independently without overwriting the other audience", async () => {
   const { rpc } = await import("../../../lib/query/rpc");

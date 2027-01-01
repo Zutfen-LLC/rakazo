@@ -9,13 +9,19 @@ const LOCK_ORDER = [
   ["organization", "id"],
   ["user", "id"],
   ["spaces", "id"],
+  ["space_members", "id"],
   ["mcp_servers", "id"],
   ["secrets", "id"],
   ["chat_groups", "id"],
   ["threads", "id"],
   ["runs", "id"],
+  ["messages", "id"],
   ["bots", "id"],
+  ["bot_memory_connections", "botId"],
+  ["memory_history_writes", "id"],
   ["routines", "id"],
+  ["collections", "id"],
+  ["collection_records", "id"],
   ["pages", "id"],
   ["taught_skills", "id"],
   ["computers", "id"],
@@ -82,10 +88,15 @@ export async function lockRows(
     const ids = [...new Set(typeof value === "string" ? [value] : value)].sort();
     if (ids.length === 0) continue;
     if (isVitestRuntime()) recordInOrder(tx, rank, ids);
+    if (table === "bot_memory_connections" && spaceId === undefined) {
+      throw new Error("A bot memory connection lock requires a Space.");
+    }
     const inSpace =
       spaceId === undefined
         ? Prisma.empty
-        : Prisma.sql`${Prisma.raw(table === "spaces" ? "id" : `"spaceId"`)} = ${spaceId} AND`;
+        : table === "messages"
+          ? Prisma.sql`EXISTS (SELECT 1 FROM threads WHERE threads.id = messages."threadId" AND threads."spaceId" = ${spaceId}) AND`
+          : Prisma.sql`${Prisma.raw(table === "spaces" ? "id" : `"spaceId"`)} = ${spaceId} AND`;
     const column = Prisma.raw(`"${key}"`);
     const rowsOf = Prisma.sql`${column} AS id FROM ${Prisma.raw(`"${table}"`)} WHERE ${inSpace}`;
     const found = await MODES[mode](tx, rowsOf, column, ids, wait ? WAITS[wait] : Prisma.empty);

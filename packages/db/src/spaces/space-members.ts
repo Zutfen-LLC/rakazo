@@ -111,6 +111,17 @@ function spaceMemberWhere(
   };
 }
 
+export function readSpaceMembership(
+  db: Pick<PrismaClient, "spaceMember">,
+  ref: SpaceRef,
+  options?: SpaceMemberCheckOptions,
+) {
+  return db.spaceMember.findUnique({
+    where: spaceMemberWhere(ref, options),
+    select: { id: true, role: true },
+  });
+}
+
 export async function isSpaceMember(
   db: Pick<PrismaClient, "spaceMember">,
   ref: SpaceRef,

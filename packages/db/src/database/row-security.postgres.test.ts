@@ -1317,6 +1317,120 @@ describePostgres("row-level security (PostgreSQL)", () => {
     }
   });
 
+  it("keeps external memory rows Space-scoped and supports system jobs", async () => {
+    const where = { botId: { in: tenants.map((t) => t.botId) } };
+    const own = { botId: a.botId, spaceId: a.spaceId };
+    const connection = { ...own, revision: "fixture" };
+    const originId = (t: Tenant) => `rls-origin-${t.botId}`;
+    const visibility = () =>
+      Promise.all([
+        db.botMemoryConnection.count({ where }),
+        db.memoryHistoryWrite.count({ where }),
+        db.legacyMemoryHistoryCleanup.count({ where }),
+      ]);
+    try {
+      await expect(
+        runAsTenant(a, () =>
+          db.botMemoryConnection.create({ data: { ...connection, botId: b.botId } }),
+        ),
+      ).rejects.toMatchObject({ code: "P2003" });
+      await expect(
+        runAsTenant(b, () => db.botMemoryConnection.create({ data: connection })),
+      ).rejects.toThrow(/row-level security/);
+      for (const t of tenants) {
+        const target = { spaceId: t.spaceId, botId: t.botId, threadId: t.threadId, generation: 0 };
+        await runAsTenant(t, async () => {
+          await db.botMemoryConnection.create({
+            data: { botId: t.botId, spaceId: t.spaceId, revision: "fixture", secretId: t.secretId },
+          });
+          await db.memoryHistoryWrite.create({
+            data: {
+              ...target,
+              id: originId(t),
+              userId: t.userId,
+              provider: "fixture",
+              settings: {},
+              secretId: "synthetic-account-secret-reference",
+              secretKind: "memory-provider-account",
+              accountSecretOwnerId: a.userId,
+              secretVersion: "fixture-v1",
+            },
+          });
+          await db.legacyMemoryHistoryCleanup.create({ data: target });
+        });
+      }
+      expect(await runAsTenant(a, visibility)).toEqual([1, 1, 1]);
+      expect(await runAsTenant(b, visibility)).toEqual([1, 1, 1]);
+      expect(await runAsSystem("row-level security test", visibility)).toEqual([2, 2, 2]);
+    } finally {
+      await runAsSystem("remove memory test fixtures", async () => {
+        await owner.prisma.memoryHistoryWrite.deleteMany({ where });
+        await owner.prisma.legacyMemoryHistoryCleanup.deleteMany({ where });
+        await owner.prisma.botMemoryConnection.deleteMany({ where });
+      });
+    }
+  });
+
+  it("keeps external origin custody immutable after runtime grants are refreshed", async () => {
+    await provisionRuntimeRole(migrationUrl!, runtimeUrl!);
+    const id = `rls-receipt-${suffix}`;
+    const task = "memory.remove-retired-history";
+    const jobKey = `${task}:${id}`;
+    try {
+      await runAsTenant(a, async () => {
+        await db.memoryHistoryWrite.create({
+          data: {
+            id,
+            spaceId: a.spaceId,
+            botId: a.botId,
+            threadId: a.threadId,
+            generation: 0,
+            userId: a.userId,
+            provider: "fixture",
+            settings: {},
+            secretId: a.secretId,
+            secretKind: "bot-memory-provider",
+            secretVersion: "fixture-v1",
+          },
+        });
+        await expect(
+          db.memoryHistoryWrite.update({ where: { id }, data: { secretId: b.secretId } }),
+        ).rejects.toThrow(/permission denied/);
+        await expect(db.memoryHistoryWrite.delete({ where: { id } })).rejects.toThrow(
+          /permission denied/,
+        );
+        const settled = await db.memoryHistoryWrite.update({
+          where: { id },
+          data: { writeState: "accepted", pendingReceipt: "fixture-receipt" },
+        });
+        expect(settled).toMatchObject({
+          secretId: a.secretId,
+          writeState: "accepted",
+          pendingReceipt: "fixture-receipt",
+        });
+        await db.thread.update({
+          where: { id: a.threadId },
+          data: { historyCompactionGeneration: { increment: 1 } },
+        });
+        await expect(
+          db.memoryHistoryWrite.findUniqueOrThrow({ where: { id } }),
+        ).resolves.toMatchObject({
+          cleanupState: "pending",
+        });
+      });
+      const jobs = await owner.pool.query(
+        "SELECT task_identifier FROM graphile_worker.jobs WHERE key = $1",
+        [jobKey],
+      );
+      expect(jobs.rows).toEqual([{ task_identifier: task }]);
+    } finally {
+      await owner.pool.query("DELETE FROM graphile_worker._private_jobs WHERE key = $1", [jobKey]);
+      await runAsSystem("remove memory test fixture", () =>
+        owner.prisma.memoryHistoryWrite.deleteMany({ where: { id } }),
+      );
+    }
+  });
+
   it("protects exactly the tables the client treats as protected", async () => {
     const rows = await owner.prisma.$queryRaw<Array<{ relname: string }>>`
       SELECT relname FROM pg_class

@@ -4,8 +4,12 @@ import type { MemoryProviderDescriptor, ProviderSettingsField } from "@rakazo/co
 
 /** One memory provider: everything the factory, Settings and tests read about it. */
 export interface MemoryProviderDefinition {
+  /** Requires a separately authenticated principal for each bot, never a Space default. */
+  botOnly?: true;
+  nonRetainingQueries?: true;
+  principalBinding?(settings: Record<string, string>): string;
   /** The settings form the provider asks for, and how it names a saved connection. */
-  settings: Omit<MemoryProviderDescriptor, "id"> & {
+  settings: Omit<MemoryProviderDescriptor, "id" | "botOnly"> & {
     /** One line naming a saved connection, shown beside its connected state. */
     connectionLabel(settings: Record<string, string>): string;
     /** Saved settings no field edits; an edit keeps their stored values. */

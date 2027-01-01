@@ -1,5 +1,7 @@
 import { createHash } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import type {
+  AdapterContext,
   DurableMemoryScope,
   SecretStore,
   SemanticMemoryProvider,
@@ -8,15 +10,31 @@ import type {
 import type { MemoryProviderDescriptor } from "@rakazo/contracts";
 import { settingsFieldProblem, visibleSettingsFields } from "@rakazo/core";
 import type { PrismaClient, ThreadEvents } from "@rakazo/db";
-import { accountPreferencesChangesScope, isOwnerRole, runAsSystem } from "@rakazo/db";
+import {
+  accountPreferencesChangesScope,
+  botMemoryActivationStatus,
+  currentDbContext,
+  isOwnerRole,
+  runAsSystem,
+} from "@rakazo/db";
 import { bestEffort, getLogger } from "@rakazo/logging";
 import {
   ACCOUNT_MEMORY_PROVIDER_KIND,
   isUnreadableAccountMemoryProvider,
   loadAccountMemoryProvider,
+  openAccountMemoryProvider,
 } from "./account-memory-provider.js";
+import { guardBotMemoryProvider } from "./bot-memory-generation.js";
+import type { HistoryCleanupResult, HistoryCleanupTarget } from "./memory-history-origin.js";
+import { removeRetiredMemoryHistory } from "./memory-history-origin.js";
 import type { MemoryProviderDefinition } from "./memory-provider-descriptor.js";
-import { knownMemoryProvider, memoryProviders } from "./memory-providers.js";
+import { memoryConnectionIdentity } from "./memory-provider-descriptor.js";
+import {
+  botMemoryProviders,
+  knownBotOnlyMemoryProvider,
+  knownMemoryProvider,
+  memoryProviders,
+} from "./memory-providers.js";
 
 export { MemoryProviderPrivateEndpointRequiredError } from "../providers/memory/serenity/serenity-memory-provider.js";
 
@@ -39,11 +57,21 @@ export interface ConfiguredMemoryProvider {
   defaultScope: DurableMemoryScope;
 }
 
+interface MemoryProviderResolveOptions {
+  retryOnFailure?: boolean;
+  botId?: string;
+}
+
 export interface MemoryProviderResolver {
   resolve(
     spaceId: string,
-    options?: { retryOnFailure: boolean },
+    options?: MemoryProviderResolveOptions,
   ): Promise<ConfiguredMemoryProvider | null>;
+  hasNonRetainingProfile?(spaceId: string, botId: string): Promise<boolean>;
+  removeRetiredHistory?(
+    context: AdapterContext,
+    target: HistoryCleanupTarget,
+  ): Promise<HistoryCleanupResult>;
 }
 
 function memoryProviderAdapter(provider: string): MemoryProviderDefinition {
@@ -53,19 +81,35 @@ function memoryProviderAdapter(provider: string): MemoryProviderDefinition {
 }
 
 /** Every provider's settings form, in the order a Space picks from; the first is offered first. */
-export function memoryProviderDescriptors(): MemoryProviderDescriptor[] {
-  return Object.entries(memoryProviders).map(
-    ([
-      id,
-      {
-        settings: { displayName, fields },
-      },
-    ]) => ({
-      id,
-      displayName,
-      fields,
-    }),
-  );
+export function memoryProviderDescriptors(
+  scope: "space" | "bot" = "space",
+): MemoryProviderDescriptor[] {
+  const providers =
+    scope === "bot" ? { ...memoryProviders, ...botMemoryProviders } : memoryProviders;
+  return Object.entries<MemoryProviderDefinition>(providers).map(([id, definition]) => ({
+    id,
+    displayName: definition.settings.displayName,
+    fields: definition.settings.fields,
+    ...(definition.botOnly && { botOnly: definition.botOnly }),
+  }));
+}
+
+export function memoryProviderIsBotOnly(provider: string): boolean {
+  return knownBotOnlyMemoryProvider(provider) !== undefined;
+}
+
+/** Matches the stored principal reservation without persisting its raw tenant/principal pair. */
+export function memoryProviderPrincipalBinding(
+  provider: string,
+  preparedSettings: Record<string, string>,
+) {
+  const adapter = knownBotOnlyMemoryProvider(provider);
+  if (!adapter) return undefined;
+  const binding = adapter.principalBinding?.(preparedSettings);
+  if (!binding) throw new Error("The memory provider principal could not be bound.");
+  return createHash("sha256")
+    .update(JSON.stringify([provider, binding]))
+    .digest("hex");
 }
 
 /** One line naming a saved connection, or nothing for a provider this build does not have. */
@@ -206,6 +250,27 @@ export function spaceMemoryConnection(
 }
 
 type EffectiveMemoryClient = Pick<PrismaClient, "spaceMemoryConfig" | "spaceMember" | "secret">;
+type StoredSpaceConnection = {
+  id: string;
+  provider: string;
+  settings: unknown;
+  defaultMemoryScope: string;
+  secretId: string;
+  secret?: { id: string; ciphertext: string; accountRefusedAt?: Date | null };
+};
+type RuntimeMemorySelection = {
+  memoryScope: string | null;
+  botConnection: {
+    mode: string;
+    revision: string;
+    provider: string | null;
+    settings: unknown;
+    defaultMemoryScope: string;
+    principalBinding: string | null;
+    secretId: string | null;
+  } | null;
+  spaceConnection: StoredSpaceConnection | null;
+};
 
 export interface EffectiveMemoryProvider {
   provider: string;
@@ -229,14 +294,17 @@ export async function findEffectiveMemoryProvider(
   prisma: EffectiveMemoryClient,
   secrets: Pick<SecretStore, "load">,
   spaceId: string,
+  stored?: StoredSpaceConnection | null,
 ): Promise<EffectiveMemoryProvider | null> {
-  const own = await prisma.spaceMemoryConfig.findUnique({
-    where: { spaceId },
-  });
+  const own =
+    stored === undefined
+      ? await prisma.spaceMemoryConfig.findUnique({
+          where: { spaceId },
+        })
+      : stored;
   if (own) {
-    const inlineSecret = (
-      own as { secret?: { id: string; ciphertext: string; accountRefusedAt?: Date | null } }
-    ).secret;
+    if (memoryProviderIsBotOnly(own.provider)) return null;
+    const inlineSecret = (own as StoredSpaceConnection).secret;
     const secret =
       inlineSecret ??
       (await prisma.secret.findUniqueOrThrow({
@@ -269,7 +337,7 @@ export async function findEffectiveMemoryProvider(
     getLogger().warn("Account memory provider could not be read", { error });
     return null;
   });
-  if (!account) return null;
+  if (!account || memoryProviderIsBotOnly(account.provider)) return null;
   const credentials = Object.entries(account.credentials).sort(([a], [b]) => a.localeCompare(b));
   return {
     provider: account.provider,
@@ -370,17 +438,202 @@ function trackMemoryAccountRefusal(
 
 export class SpaceMemoryProviderResolver implements MemoryProviderResolver {
   constructor(
-    private readonly prisma: EffectiveMemoryClient,
+    private readonly prisma: EffectiveMemoryClient &
+      Pick<PrismaClient, "botMemoryConnection" | "$queryRaw" | "$transaction">,
     private readonly secrets: Pick<SecretStore, "load">,
     private readonly allowPrivateEndpoint: boolean,
     private readonly events?: MemoryChangeEvents,
   ) {}
 
+  removeRetiredHistory(context: AdapterContext, target: HistoryCleanupTarget) {
+    return removeRetiredMemoryHistory(
+      this.prisma,
+      context,
+      target,
+      async ({ provider, settings, secret, accountOwned }) => {
+        const adapter = accountOwned
+          ? knownMemoryProvider(provider)
+          : (knownBotOnlyMemoryProvider(provider) ?? knownMemoryProvider(provider));
+        const values = toStringRecord(settings);
+        if (!adapter || (adapter.requiresPrivateEndpoint(values) && !this.allowPrivateEndpoint))
+          return null;
+        try {
+          await adapter.revalidate?.(values);
+          const account = accountOwned
+            ? await openAccountMemoryProvider(this.secrets, secret)
+            : null;
+          if (
+            accountOwned &&
+            (!account ||
+              account.provider !== provider ||
+              !isDeepStrictEqual(account.settings, values))
+          )
+            return null;
+          const credentials =
+            account?.credentials ??
+            (await loadMemoryProviderCredentials(this.secrets, provider, secret));
+          return adapter.create(values, credentials);
+        } catch {
+          return null;
+        }
+      },
+    );
+  }
+
+  async hasNonRetainingProfile(spaceId: string, botId: string): Promise<boolean> {
+    const actor = currentDbContext();
+    if (actor?.kind === "tenant" && actor.spaceId !== spaceId) return false;
+    const configured = await runAsSystem("inspect bot memory retention profile", () =>
+      this.prisma.botMemoryConnection.findUnique({
+        where: { botId_spaceId: { botId, spaceId } },
+        select: { mode: true, provider: true },
+      }),
+    );
+    // Broken/unavailable custom settings must not enable retention to the inherited store.
+    return (
+      configured?.mode === "CUSTOM" &&
+      !!configured.provider &&
+      knownBotOnlyMemoryProvider(configured.provider)?.nonRetainingQueries === true
+    );
+  }
+
+  private async selectBot(spaceId: string, botId: string) {
+    const readSelection = () => {
+      // Selection and the inherited Space profile are one snapshot and one hot-path query.
+      // No credential is read here, and the Space profile is never used for another mode.
+      return this.prisma.$queryRaw<RuntimeMemorySelection[]>`
+        SELECT b."memoryScope", to_jsonb(c) AS "botConnection", to_jsonb(s) AS "spaceConnection"
+        FROM bots b
+        LEFT JOIN bot_memory_connections c ON c."botId" = b.id AND c."spaceId" = b."spaceId"
+        LEFT JOIN space_memory_configs s ON s."spaceId" = b."spaceId"
+          AND (c.mode IS NULL OR c.mode = 'INHERIT')
+        WHERE b.id = ${botId} AND b."spaceId" = ${spaceId}
+      `;
+    };
+    const [bot] = currentDbContext()
+      ? await readSelection()
+      : await runAsSystem("resolve the bot’s memory profile in its Space", readSelection);
+    if (!bot) return { kind: "disabled" } as const;
+    const selection = bot.botConnection;
+    if (!selection || selection.mode === "INHERIT")
+      return { kind: "inherit", stored: bot.spaceConnection } as const;
+    return runAsSystem("check activation and open the bot’s custom connection", async () => {
+      if (
+        selection.mode !== "CUSTOM" ||
+        !selection.provider ||
+        !selection.secretId ||
+        !selection.principalBinding
+      )
+        return { kind: "disabled" } as const;
+      const adapter = knownBotOnlyMemoryProvider(selection.provider);
+      if (
+        !adapter?.nonRetainingQueries ||
+        (await botMemoryActivationStatus(this.prisma)) !== "ready"
+      )
+        return { kind: "disabled" } as const;
+      const secret = await this.prisma.secret.findFirst({
+        where: {
+          id: selection.secretId,
+          spaceId,
+          kind: "bot-memory-provider",
+          memoryCleanupUntil: null,
+        },
+        select: { id: true, ciphertext: true },
+      });
+      return secret
+        ? ({
+            kind: "custom",
+            bot,
+            selection,
+            secret,
+            adapter,
+            provider: selection.provider,
+            principalBinding: selection.principalBinding,
+          } as const)
+        : ({ kind: "disabled" } as const);
+    });
+  }
+
+  private async resolveCustom(
+    spaceId: string,
+    botId: string,
+    options: MemoryProviderResolveOptions,
+  ) {
+    try {
+      const chosen = await this.selectBot(spaceId, botId);
+      if (chosen.kind !== "custom") return chosen;
+      const { bot, selection, secret, adapter, provider, principalBinding } = chosen;
+      const settings = toStringRecord(selection.settings);
+      if (
+        principalBinding !== memoryProviderPrincipalBinding(provider, settings) ||
+        (adapter.requiresPrivateEndpoint(settings) && !this.allowPrivateEndpoint)
+      )
+        return { kind: "disabled" } as const;
+      await adapter.revalidate?.(settings);
+      // Custom credentials do not have the Space providers' legacy plaintext format.
+      const credentials = toStringRecord(
+        JSON.parse(await this.secrets.load(secret.ciphertext, secret.id)),
+      );
+      const defaultScope = selection.defaultMemoryScope === "shared" ? "shared" : "isolated";
+      const identity = memoryConnectionIdentity(
+        JSON.stringify([
+          spaceId,
+          botId,
+          selection.revision,
+          provider,
+          secret.id,
+          createHash("sha256").update(secret.ciphertext).digest("hex"),
+          principalBinding,
+          Object.entries(settings).sort(([a], [b]) => a.localeCompare(b)),
+          defaultScope,
+          bot.memoryScope,
+        ]),
+        adapter.credentialTarget(settings),
+      )!;
+      return {
+        kind: "custom",
+        config: {
+          provider: guardBotMemoryProvider(
+            this.prisma,
+            {
+              spaceId,
+              botId,
+              revision: selection.revision,
+              provider,
+              settings,
+              principalBinding,
+              defaultScope,
+              memoryScope: bot.memoryScope,
+              secretId: secret.id,
+              ciphertext: secret.ciphertext,
+              identity,
+            },
+            adapter.create(settings, credentials),
+            credentials,
+          ),
+          defaultScope,
+        },
+      } as const;
+    } catch {
+      if (options.retryOnFailure) throw new Error("Bot memory connection resolution failed");
+      getLogger().warn("Bot memory disabled: stored connection unavailable");
+      return { kind: "disabled" } as const;
+    }
+  }
+
   async resolve(
     spaceId: string,
-    options?: { retryOnFailure: boolean },
+    options?: MemoryProviderResolveOptions,
   ): Promise<ConfiguredMemoryProvider | null> {
-    const config = await findEffectiveMemoryProvider(this.prisma, this.secrets, spaceId);
+    let stored: StoredSpaceConnection | null | undefined;
+    if (options?.botId !== undefined) {
+      const actor = currentDbContext();
+      if (actor?.kind === "tenant" && actor.spaceId !== spaceId) return null;
+      const chosen = await this.resolveCustom(spaceId, options.botId, options);
+      if (chosen.kind !== "inherit") return chosen.kind === "custom" ? chosen.config : null;
+      stored = chosen.stored;
+    }
+    const config = await findEffectiveMemoryProvider(this.prisma, this.secrets, spaceId, stored);
     if (!config) return null;
     const { settings } = config;
     if (memoryProviderRequiresPrivateEndpoint(config.provider, settings)) {

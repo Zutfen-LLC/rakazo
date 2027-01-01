@@ -67,12 +67,13 @@ import {
   abandonRetainedConversation,
   settleRetainedConversation,
 } from "../../memory/conversation-memory.js";
+import type { HistoryMemoryResolver } from "../../memory/conversation-memory-cleanup.js";
 import { retryConversationMemoryPurge } from "../../memory/conversation-memory-cleanup.js";
 import {
   RETAIN_TURN_FIRST_CHECK_MS,
   submitConversation,
 } from "../../memory/conversation-submission.js";
-import type { MemoryProviderResolver } from "../../memory/memory-provider-factory.js";
+import { runRetiredHistoryJob } from "../../memory/memory-history-origin.js";
 import { settleInboundMessage } from "../../messaging/intake/settle-inbound.js";
 import type { MessagingDelivery } from "../../messaging/messaging-delivery.js";
 import type { TeamChat } from "../../messaging/team-chat/team-chat.js";
@@ -137,7 +138,7 @@ export function createBackgroundJobHandlers(deps: {
   workerId: string;
   runtime: AgentRuntime;
   secretStore: SecretStore;
-  memoryProviders: MemoryProviderResolver;
+  memoryProviders: HistoryMemoryResolver;
   deploymentModelKey?: string;
   deploymentModelConfigured?: boolean;
   messagingDelivery?: MessagingDelivery;
@@ -592,6 +593,13 @@ export function createBackgroundJobHandlers(deps: {
         payload.userId,
       );
     }),
+    "memory.remove-retired-history": ({ originId }, _execution, attempt) =>
+      runRetiredHistoryJob(
+        deps.prisma,
+        deps.memoryProviders.removeRetiredHistory?.bind(deps.memoryProviders),
+        originId,
+        attempt,
+      ),
     "memory.purge-history": asOwner(
       async (payload: BackgroundJobPayloads["memory.purge-history"]) => payload,
       async (payload) => retryConversationMemoryPurge(deps, payload),
@@ -599,12 +607,15 @@ export function createBackgroundJobHandlers(deps: {
     "memory.submit-turn": spaceWork(run, (payload: BackgroundJobPayloads["memory.submit-turn"]) =>
       submitConversation(deps, payload),
     ),
-    "memory.retain-turn": spaceWork(
+    "memory.retain-turn": asOwner(
       async (payload: Retention) =>
         // Source was captured from the run before submission; group deletion may remove that row.
         payload.pending ? payload.pending.source : run(payload),
       async (payload: Retention) => {
-        if (!payload.pending) return submitConversation(deps, payload);
+        if (!payload.pending) {
+          // Legacy submissions did not bind a destination and cannot safely replay.
+          return;
+        }
         // Never rebuild the turn: a clear may have deleted its messages meanwhile.
         const { settled } = await settleRetainedConversation(
           deps,

@@ -56,6 +56,7 @@ function makeDeps(
     .fn()
     .mockResolvedValue({ id: "secret-new", createdAt: new Date("2026-08-19T00:00:00.000Z") });
   const secretDeleteMany = vi.fn().mockResolvedValue({ count: 1 });
+  const retireSecrets = vi.fn().mockResolvedValue({ count: 1 });
   const findUnique = vi
     .fn()
     .mockResolvedValue(
@@ -93,6 +94,7 @@ function makeDeps(
       create: secretCreate,
       update: vi.fn().mockResolvedValue({ id: "secret-old" }),
       deleteMany: secretDeleteMany,
+      updateMany: retireSecrets,
       findUnique: vi.fn().mockResolvedValue({ id: "secret-old", ciphertext: "old-cipher" }),
       findFirst: vi.fn().mockResolvedValue(null),
       findMany: vi.fn().mockResolvedValue([]),
@@ -114,6 +116,7 @@ function makeDeps(
     deps,
     secretCreate,
     secretDeleteMany,
+    retireSecrets,
     findUnique,
     upsert,
     update,
@@ -132,6 +135,29 @@ function connectionInput(mode: "cloud" | "local", baseUrl?: string) {
 }
 
 describe("persistMemoryProviderConfig", () => {
+  it.each(["space", "account"] as const)(
+    "does not connect a bot-only provider as %s memory",
+    async (scope) => {
+      const { deps } = makeDeps();
+      const classifySettings = vi.fn();
+      const prepareConnection = vi.fn();
+      await expect(
+        persistMemoryProviderConfig({ ...deps, classifySettings, prepareConnection }, actor, {
+          scope,
+          provider: "engram",
+          settings: { baseUrl: "https://memory.example.test" },
+          credentials: { apiKey: "eng_fixture_secret" },
+          defaultMemoryScope: "isolated",
+        }),
+      ).rejects.toMatchObject({
+        code: "BAD_REQUEST",
+        message: "This memory provider requires a bot connection.",
+      });
+      expect(classifySettings).not.toHaveBeenCalled();
+      expect(prepareConnection).not.toHaveBeenCalled();
+      expect(deps.secrets.put).not.toHaveBeenCalled();
+    },
+  );
   it("keeps a provider that connected after an empty Space settings read", async () => {
     const { deps, upsert } = makeDeps({ existing: { id: "cfg-new", secretId: "secret-newer" } });
     const settings = { mode: "cloud", baseUrl: "https://api.supermemory.ai" };
@@ -493,7 +519,9 @@ describe("persistMemoryProviderConfig", () => {
 
   it("seals the account's connection for every Space, without asking for Space ownership", async () => {
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response("[]", { status: 200 })));
-    const { deps, upsert, secretCreate, secretDeleteMany } = makeDeps({ spaceOwner: false });
+    const { deps, upsert, secretCreate, secretDeleteMany, retireSecrets } = makeDeps({
+      spaceOwner: false,
+    });
     vi.mocked(deps.prisma.secret.findMany).mockResolvedValue([
       { id: "account-old", ciphertext: "account-old-cipher" },
     ] as never);
@@ -512,22 +540,39 @@ describe("persistMemoryProviderConfig", () => {
       credentials: { apiKey: "sm_test_key_12345" },
       defaultMemoryScope: "isolated",
     });
-    expect(secretDeleteMany).toHaveBeenCalledWith({ where: { id: { in: ["account-old"] } } });
-    expect(deps.secrets.delete).toHaveBeenCalledWith("account-old-cipher", "account-old");
+    expect(retireSecrets).toHaveBeenCalledWith({
+      where: expect.objectContaining({
+        id: { in: ["account-old"] },
+        kind: "memory-provider-account",
+        memoryCleanupUntil: null,
+      }),
+      data: { memoryCleanupUntil: new Date("2026-08-20T00:00:00.000Z") },
+    });
+    expect(secretDeleteMany).not.toHaveBeenCalled();
+    expect(deps.secrets.delete).not.toHaveBeenCalled();
     expect(result).not.toHaveProperty("credentials");
     vi.unstubAllGlobals();
   });
 
-  it("deletes the old secret when replacing an existing config with a new key", async () => {
+  it("retires the old secret when replacing a Space configuration with a new key", async () => {
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response("[]", { status: 200 })));
-    const { deps, secretDeleteMany } = makeDeps({
+    const { deps, secretDeleteMany, retireSecrets } = makeDeps({
       existing: { id: "cfg-1", secretId: "secret-old" },
     });
     await persistMemoryProviderConfig(deps, actor, {
       ...connectionInput("cloud"),
       credentials: { apiKey: "sm_new_key_12345" },
     });
-    expect(secretDeleteMany).toHaveBeenCalledWith({ where: { id: "secret-old" } });
+    expect(retireSecrets).toHaveBeenCalledWith({
+      where: {
+        id: "secret-old",
+        spaceId: "ws-1",
+        kind: "memory-provider",
+        memoryCleanupUntil: null,
+      },
+      data: { memoryCleanupUntil: new Date("2026-08-20T00:00:00.000Z") },
+    });
+    expect(secretDeleteMany).not.toHaveBeenCalled();
     vi.unstubAllGlobals();
   });
 
@@ -619,7 +664,7 @@ describe("disconnectMemoryProvider", () => {
     expect(secretDeleteMany).not.toHaveBeenCalled();
   });
 
-  it("disconnects an existing provider and removes its secret in the same transaction", async () => {
+  it("disconnects an existing provider and removes active and retired Space secrets in the same transaction", async () => {
     const { deps, transaction, deleteConfig, secretDeleteMany } = makeDeps({
       existing: { id: "cfg-1", secretId: "secret-old" },
     });
@@ -630,7 +675,9 @@ describe("disconnectMemoryProvider", () => {
       isolationLevel: "Serializable",
     });
     expect(deleteConfig).toHaveBeenCalledWith({ where: { id: "cfg-1" } });
-    expect(secretDeleteMany).toHaveBeenCalledWith({ where: { id: "secret-old" } });
+    expect(secretDeleteMany).toHaveBeenCalledWith({
+      where: { spaceId: "ws-1", kind: "memory-provider" },
+    });
   });
 
   it("leaves secrets untouched when no provider is configured", async () => {
@@ -737,7 +784,8 @@ describe("the account's connection", () => {
     await expect(persistMemoryProviderConfig(configured, actor, input)).resolves.toMatchObject({
       provider: input.provider,
     });
-    expect(secretDeleteMany).toHaveBeenCalledWith({ where: { id: { in: [damaged.id] } } });
+    expect(secretDeleteMany).not.toHaveBeenCalled();
+    expect(deps.prisma.secret.updateMany).toHaveBeenCalledOnce();
   });
 
   it("reseals it with a new default scope, refusing a save that another one replaced", async () => {
@@ -1166,13 +1214,14 @@ describe("updateMemoryProviderConfig", () => {
     );
   });
 
-  it("removes the replaced key from the secret store once saved", async () => {
+  it("keeps the replaced key available only to its retired origins", async () => {
     const { deps } = updateDeps();
     await updateMemoryProviderConfig(deps, actor, {
       settings,
       credentials: { apiKey: "sm_replacement_key_1" },
     });
-    expect(deps.secrets.delete).toHaveBeenCalledWith("old-cipher", "secret-old");
+    expect(deps.secrets.delete).not.toHaveBeenCalledWith("old-cipher", "secret-old");
+    expect(deps.prisma.secret.updateMany).toHaveBeenCalledOnce();
     expect(deps.secrets.delete).not.toHaveBeenCalledWith("cipher", "secret-new");
   });
 

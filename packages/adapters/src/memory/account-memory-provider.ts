@@ -16,7 +16,7 @@ const AccountMemoryProviderSchema = z.object({
 });
 export type AccountMemoryProviderValue = z.infer<typeof AccountMemoryProviderSchema>;
 
-export interface AccountMemoryProvider extends AccountMemoryProviderValue {
+interface AccountMemoryProvider extends AccountMemoryProviderValue {
   secret: { id: string; ciphertext: string };
   savedAt: Date;
   accountRefusedAt: Date | null;
@@ -26,8 +26,23 @@ export function accountMemoryProviderWhere(userId: string) {
   return { userId, spaceId: null, organizationId: null, kind: ACCOUNT_MEMORY_PROVIDER_KIND };
 }
 
+export function activeAccountMemoryProviderWhere(userId: string) {
+  return { ...accountMemoryProviderWhere(userId), memoryCleanupUntil: null };
+}
+
+export async function openAccountMemoryProvider(
+  secrets: Pick<SecretStore, "load">,
+  row: { id: string; ciphertext: string },
+): Promise<AccountMemoryProviderValue> {
+  return parseAccountMemoryProvider(await secrets.load(row.ciphertext, row.id));
+}
+
+function parseAccountMemoryProvider(plaintext: string) {
+  return AccountMemoryProviderSchema.parse(JSON.parse(plaintext));
+}
+
 /** The record opened but no longer reads as a connection, so connecting again replaces it. */
-export class UnreadableAccountMemoryProviderError extends Error {
+class UnreadableAccountMemoryProviderError extends Error {
   constructor(
     readonly secretId: string,
     cause: unknown,
@@ -49,14 +64,14 @@ export async function loadAccountMemoryProvider(
   userId: string,
 ): Promise<AccountMemoryProvider | null> {
   const row = await prisma.secret.findFirst({
-    where: accountMemoryProviderWhere(userId),
-    orderBy: { createdAt: "desc" },
+    where: activeAccountMemoryProviderWhere(userId),
+    orderBy: [{ createdAt: "desc" }, { id: "desc" }],
     select: { id: true, ciphertext: true, createdAt: true, accountRefusedAt: true },
   });
   if (!row) return null;
   const plaintext = await secrets.load(row.ciphertext, row.id);
   try {
-    const value = AccountMemoryProviderSchema.parse(JSON.parse(plaintext));
+    const value = parseAccountMemoryProvider(plaintext);
     return {
       ...value,
       secret: { id: row.id, ciphertext: row.ciphertext },

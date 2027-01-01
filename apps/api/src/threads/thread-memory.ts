@@ -3,13 +3,13 @@ import type { Actor } from "@rakazo/contracts";
 import type { RouterDeps } from "../router.js";
 import { computerContext } from "../routes/shared.js";
 
-export function purgeClearedThreadMemory(
+export async function purgeClearedThreadMemory(
   deps: Pick<RouterDeps, "prisma" | "memoryProviders" | "jobs">,
   actor: Actor,
   target: Parameters<typeof purgeClearedConversationMemory>[2],
-  historyCompactionGeneration: number,
+  _historyCompactionGeneration: number,
 ): Promise<void> {
-  return purgeClearedConversationMemory(
+  await purgeClearedConversationMemory(
     deps,
     computerContext(
       actor,
@@ -17,6 +17,5 @@ export function purgeClearedThreadMemory(
       `thread-clear:${target.threadId}`,
     ),
     target,
-    historyCompactionGeneration,
   );
 }

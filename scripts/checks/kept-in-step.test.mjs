@@ -85,14 +85,21 @@ test("Kubernetes computers use the published Compose image repository", () => {
   );
 });
 
-test("Depot's pull request test workflow is the one GitHub runs on main", () => {
-  const [depot, github] = [".depot", ".github"].map((folder) =>
-    readFileSync(path.join(root, folder, "workflows/test-suites.yml"), "utf8"),
+test("downstream CI runs only pull request validation on GitHub-hosted runners", () => {
+  const workflow = readFileSync(
+    path.join(root, ".github/workflows/downstream-validation.yml"),
+    "utf8",
   );
-  assert.ok(
-    depot === github,
-    "copy .github/workflows/test-suites.yml to .depot/workflows/test-suites.yml",
+  assert.match(
+    workflow,
+    /^on:\n {2}pull_request:\n {4}branches: \[baseline\/rakazo-v0\.51\.0, main\]\n\n/m,
   );
+  assert.deepEqual(
+    [...workflow.matchAll(/runs-on: (.+)/g)].map(([, runner]) => runner),
+    ["ubuntu-latest"],
+  );
+  assert.match(workflow, /^permissions:\n {2}contents: read\n\n/m);
+  assert.doesNotMatch(workflow, /\bsecrets\.|pull_request_target|workflow_run|: write\b/);
 });
 
 test("remote computers install the same uv release as the Docker computer image", () => {

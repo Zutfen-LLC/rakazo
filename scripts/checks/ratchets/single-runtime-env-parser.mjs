@@ -1,5 +1,5 @@
 export const message =
-  "Read shared runtime environment variables once through runRuntimeEnvFromProcess (packages/adapters/src/runs/assembly/run-runtime.ts), mcpStdioOptionsFromEnv (packages/adapters/src/mcp/mcp-connector.ts), or messagingEnvFromProcess (packages/adapters/src/messaging/messaging-platforms.ts) instead of re-parsing process.env.";
+  "Read shared runtime environment variables once through runRuntimeEnvFromProcess (packages/adapters/src/runs/assembly/run-runtime.ts), mcpStdioOptionsFromEnv (packages/adapters/src/mcp/mcp-connector.ts), mcpPrivateEndpointAllowed (packages/adapters/src/network/local-service-endpoint.ts), or messagingEnvFromProcess (packages/adapters/src/messaging/messaging-platforms.ts) instead of re-parsing process.env.";
 
 export const include = ["{apps,packages}/**/*.{ts,tsx,mts}"];
 
@@ -11,7 +11,7 @@ const MESSAGING_PLATFORMS = "packages/adapters/src/messaging/messaging-platforms
 
 /** Each shared runtime variable has exactly one file that parses it. */
 const OWNER_BY_VAR = {
-  MCP_ALLOW_PRIVATE_ENDPOINT: RUN_RUNTIME,
+  MCP_ALLOW_PRIVATE_ENDPOINT: "packages/adapters/src/network/local-service-endpoint.ts",
   MCP_STDIO_ENABLED: RUN_RUNTIME,
   MCP_STDIO_ALLOWED_COMMANDS: RUN_RUNTIME,
   MCP_OAUTH_DEFAULT_CLIENTS: RUN_RUNTIME,

@@ -7,6 +7,7 @@ import type { BundleEnd, BundleHeader } from "./transfer-bundle.js";
 import { readBundle } from "./transfer-bundle.js";
 import { holdOpen, TransferClock } from "./transfer-export.js";
 import type { DestinationSeals } from "./transfer-keys.js";
+import { assertTransferableMemorySecret } from "./transfer-memory-custody.js";
 import type { Catalog, Row } from "./transfer-selection.js";
 import { quote, readCatalog, schemaFingerprint, TransferError } from "./transfer-selection.js";
 import { isSkipped, TABLE_PLANS } from "./transfer-tables.js";
@@ -95,8 +96,10 @@ export async function importBundle(input: {
         const plan = TABLE_PLANS[record.table];
         if (!plan || isSkipped(plan))
           throw new TransferError(`The bundle has rows for ${record.table}, which does not move`);
-        for (const row of record.rows as Row[])
+        for (const row of record.rows as Row[]) {
+          assertTransferableMemorySecret(record.table, row);
           await input.seals.assertReadable(row, plan.secrets, plan.rewrap);
+        }
         try {
           await client.query(
             `INSERT INTO ${quote(record.table)} SELECT * FROM json_populate_recordset(NULL::${quote(record.table)}, $1::json)`,

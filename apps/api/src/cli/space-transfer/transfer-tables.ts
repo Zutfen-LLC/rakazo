@@ -133,6 +133,9 @@ export const TABLE_PLANS: Readonly<Record<string, TablePlan>> = {
   space_setting_overrides: bySpace,
   notification_preferences: bySpace,
   space_memory_configs: bySpace,
+  bot_memory_connections: { skip: "source-bound memory connection authority" },
+  legacy_memory_history_cleanup: { skip: "indeterminate historical cleanup custody" },
+  memory_history_writes: { skip: "source-bound historical write custody" },
   space_policies: bySpace,
 
   // Bots, chats and work

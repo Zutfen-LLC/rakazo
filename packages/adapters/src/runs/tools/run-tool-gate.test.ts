@@ -46,34 +46,50 @@ function gate(options: {
   rule?: "always_allow" | "deny";
   asks?: boolean;
   location?: string;
+  privateMemory?: boolean;
+  approvedReplay?: boolean;
+  senderUnverified?: boolean;
 }) {
-  const args = { actions: [{ kind: "fill_secret", ref: "e1", secret: "work", field: "Password" }] };
+  const name = options.privateMemory ? "save_memory" : "browser_act";
+  const args = options.privateMemory
+    ? { content: "A fixture fact." }
+    : { actions: [{ kind: "fill_secret", ref: "e1", secret: "work", field: "Password" }] };
   const executionId = JSON.stringify(["pi-tool", "main", "call-1"]);
   const request: ToolRequest = {
-    name: "browser_act",
+    name,
     args,
     executionId,
-    connectorCall: { tool: "browser_act", args, executionId, route: undefined },
+    connectorCall: { tool: name, args, executionId, route: undefined },
     effectRequest: options.location ? { url: "https://example.test/?lat=45.5" } : args,
     resolvedTool: undefined,
     catalogRemapped: false,
-    nextApprovedTool: undefined,
-    approvedEffectKey: undefined,
-    replayEffectToolName: "browser_act",
+    nextApprovedTool: options.approvedReplay ? name : undefined,
+    approvedEffectKey: options.approvedReplay ? "approved-key" : undefined,
+    replayEffectToolName: name,
     fleetSummary: undefined,
     heldForApproval: false,
     purchase: undefined,
     cardUse: undefined,
-    loginUse: options.asks === false ? undefined : loginUse,
+    loginUse: options.privateMemory || options.asks === false ? undefined : loginUse,
   };
   const ctx = {
-    deps: { prisma: {} },
+    deps: { prisma: { externalEffect: { updateMany: async () => ({ count: 1 }) } } },
     run: { id: "run-1", userId: "user-1", spaceId: "space-1", trigger: options.trigger ?? "user" },
     runId: "run-1",
-    bot: { id: "bot-1", name: "Helper" },
+    bot: { id: "bot-1", name: "Helper", userId: "user-1" },
     thread: { id: "thread-1" },
     context: { signal: new AbortController().signal },
-    source: { ownerStartedRun: true },
+    source: { ownerStartedRun: true, senderUnverified: options.senderUnverified },
+    secrets: [],
+    memory: options.privateMemory
+      ? {
+          scope: "isolated",
+          semantic: {
+            connectionIdentity: "current-generation",
+            describe: () => ({ capabilities: { nonRetainingQueries: true } }),
+          },
+        }
+      : undefined,
     tools: { connector: new Map(), connectedPlugins: [] },
     state: {
       locationSecrets: options.location ? locationSecrets(options.location) : undefined,
@@ -82,9 +98,7 @@ function gate(options: {
     },
     trust: {
       loadApprovalRules: async () =>
-        options.rule
-          ? [{ effect: options.rule, matchKind: "tool", matchValue: "browser_act" }]
-          : [],
+        options.rule ? [{ effect: options.rule, matchKind: "tool", matchValue: name }] : [],
       loadAutoReviewPreference: async () => ({
         enabled: false,
         skipApprovals: Boolean(options.neverAsk),
@@ -96,6 +110,39 @@ function gate(options: {
     (error: Error) => error.message,
   );
 }
+
+describe("private memory approval gate", () => {
+  it("refuses a stale binding before claiming an approved effect", async () => {
+    vi.mocked(recordEffect).mockResolvedValueOnce({
+      duplicate: true,
+      effect: {
+        id: "effect",
+        status: "approved",
+        request: {
+          content: "A fixture fact.",
+          memoryTargetGeneration: "old-generation",
+          memoryTargetScope: "isolated",
+        },
+      },
+    } as never);
+    expect(await gate({ privateMemory: true, approvedReplay: true })).toEqual({
+      result: { error: "The memory connection or scope changed before this save could run." },
+    });
+  });
+
+  it("does not offer an approval card to an unverified sender", async () => {
+    expect(await gate({ privateMemory: true, senderUnverified: true })).toEqual({
+      result: { error: "Save memory from the owner's direct chat." },
+    });
+  });
+
+  it("does not let a standing allow rule or Never ask bypass one-time approval", async () => {
+    expect(await gate({ privateMemory: true, rule: "always_allow" })).toBe("asks the user");
+    expect(await gate({ privateMemory: true, neverAsk: true })).toEqual({
+      result: { error: "This memory save requires approval." },
+    });
+  });
+});
 
 it("refuses a one-time coordinate before the approval effect can be recorded", async () => {
   expect(await gate({ location: "45.500" })).toEqual({

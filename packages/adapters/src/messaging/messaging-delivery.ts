@@ -40,6 +40,7 @@ import {
   OwnerChatMovedError,
 } from "../threads/linked-chat-thread.js";
 import { loadBotMessageContext } from "./bot-messages.js";
+import { collectionTicketFromDelivery } from "./collection-ticket.js";
 import type { PageLinker } from "./messaging-delivery-text.js";
 import { extractText } from "./messaging-delivery-text.js";
 import type { OutboundLane, OutboundRow } from "./messaging-outbound-queue.js";
@@ -94,6 +95,12 @@ export class MessagingDelivery extends MessagingOutboundQueue {
         },
       });
       if (!run) return;
+      if (
+        run.trigger === "bot_message" &&
+        run.sourceMessage &&
+        collectionTicketFromDelivery(run.sourceMessage, storedMessageBlocks(run.sourceMessage))
+      )
+        return;
       const terminal = TERMINAL_RUN.includes(run.status);
       const lanes: OutboundLane[] = [];
       if (run.trigger === "helper_result") {

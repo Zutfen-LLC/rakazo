@@ -38,6 +38,12 @@ import { runLeaseFor } from "../runs/assembly/run-messages.js";
 import type { ExecutorDeps } from "../runs/executor/executor-deps.js";
 import { wakeRun } from "../runs/wakeups/wake-run.js";
 import {
+  collectionTicketForRun,
+  collectionTicketFromDelivery,
+  collectionTicketNonce,
+  returnCollectionTicketOutcome,
+} from "./collection-ticket.js";
+import {
   findOpenRequestTo,
   hasQueuedStatus,
   requestBehindInitialFyi,
@@ -71,12 +77,13 @@ export async function loadBotMessageContext(
       blocks: true,
       threadId: true,
       seq: true,
+      clientNonce: true,
+      authorUserId: true,
       replyTo: { select: { id: true, blocks: true } },
     },
   });
-  const context = botMessageContext(
-    source ? storedMessageBlocks({ id: sourceMessageId, blocks: source.blocks }) : [],
-  );
+  const blocks = source ? storedMessageBlocks({ id: sourceMessageId, blocks: source.blocks }) : [];
+  const context = botMessageContext(blocks);
   if (!context) return undefined;
   const replyBlocks = source?.replyTo ? storedMessageBlocks(source.replyTo) : [];
   const repliedTo = replyBlocks.find(
@@ -104,8 +111,10 @@ export async function loadBotMessageContext(
   // Conservative visibility treats an inconclusive receipt lookup ("unknown") as reportable,
   // whereas explicit NO_RESPONSE silence only applies when a request match is confirmed.
   const confirmedRequestReply = repliesToRequest && openRequest !== "unknown";
+  const collectionTicket = collectionTicketFromDelivery(source, blocks);
   return {
     ...context,
+    ...(collectionTicket ? { collectionTicket } : {}),
     repliesToRequest,
     repliesToOwnRequest,
     confirmedRequestReply,
@@ -188,6 +197,7 @@ export async function messageBot(
     threadId: string;
     botId: string;
     userId: string;
+    trigger?: string;
     sourceMessageId?: string | null;
   },
   sender: { id: string; name: string },
@@ -212,6 +222,13 @@ export async function messageBot(
   }
 
   const sourceContext = await loadBotMessageContext(deps.prisma, run.sourceMessageId);
+  const collectionTicket =
+    run.trigger === "tickets"
+      ? await collectionTicketForRun(deps.prisma, run)
+      : sourceContext?.collectionTicket;
+  if (run.trigger === "tickets" && !collectionTicket) {
+    return { ok: false as const, error: "No shared collection ticket is bound to this run." };
+  }
   const sourceHop =
     sourceContext?.hop ?? (await currentBotMessageHop(deps.prisma, run.sourceMessageId));
   const intent = input.intent ?? "request";
@@ -243,9 +260,63 @@ export async function messageBot(
     return { ok: false as const, error: unresolvedBotError(reachable, sender.id) };
   }
   if (target.id === sender.id) return { ok: false as const, error: "a bot cannot message itself" };
+  const returnFrom = options?.returnFrom;
+  if (collectionTicket?.assigneeBotId === target.id) {
+    if (intent !== "result" && intent !== "status" && intent !== "fyi") {
+      return { ok: false as const, error: "Only a reply can return to the ticket assignee." };
+    }
+    const solicited =
+      sourceContext?.fromBotId === target.id &&
+      (sourceContext.intent === undefined ||
+        sourceContext.intent === "request" ||
+        sourceContext.intent === "question");
+    let note = "No ticket reply was requested.";
+    if (solicited && intent !== "fyi") {
+      if (input.files?.length || input.hasSharedFiles) {
+        return { ok: false as const, error: "Ticket replies must be text." };
+      }
+      const disposition = await returnCollectionTicketOutcome(deps, {
+        run,
+        sender,
+        ticket: collectionTicket,
+        text: message,
+        hop: sourceHop,
+        from: returnFrom ?? "running",
+        terminal: intent === "result" || returnFrom === "ended",
+        key: input.deliveryKey,
+      });
+      switch (disposition) {
+        case "recorded":
+          note = "Recorded on the ticket.";
+          break;
+        case "already_recorded":
+          return {
+            ok: true as const,
+            botId: target.id,
+            name: target.name,
+            note: "A reply was already recorded on the ticket.",
+          };
+        case "unavailable":
+          return { ok: false as const, error: "The ticket reply destination is unavailable." };
+        case "settled_unverified":
+          return {
+            ok: false as const,
+            error: "Could not confirm that a ticket reply was recorded.",
+          };
+        case "retryable":
+          return { ok: false as const, error: "The ticket reply could not be recorded." };
+      }
+    }
+    return {
+      ok: true as const,
+      botId: target.id,
+      name: target.name,
+      delivered: message,
+      note,
+    };
+  }
   const route = await botMessageRoute(deps.prisma, run, target);
   if ("error" in route) return { ok: false as const, error: route.error };
-  const returnFrom = options?.returnFrom;
   const returnsToSender =
     returnFrom !== undefined &&
     (intent === "result" || intent === "status") &&
@@ -265,7 +336,11 @@ export async function messageBot(
 
   // A tool call can be re-executed after a lease expiry, so a delivery has to be
   // replayable: without this the recipient is messaged twice and woken twice.
-  const deliveryKey = input.deliveryKey ? `bot-message:${input.deliveryKey}` : undefined;
+  const deliveryKey = collectionTicket
+    ? collectionTicketNonce(collectionTicket, input.deliveryKey ?? `message:${run.id}:${target.id}`)
+    : input.deliveryKey
+      ? `bot-message:${input.deliveryKey}`
+      : undefined;
   const replayed = () =>
     ({
       ok: true as const,
@@ -599,8 +674,9 @@ type DelegatedRun = {
 async function requesterBotId(
   prisma: PrismaClient,
   run: DelegatedRun,
+  source?: Awaited<ReturnType<typeof loadBotMessageContext>>,
 ): Promise<string | undefined> {
-  const source = await loadBotMessageContext(prisma, run.sourceMessageId);
+  source ??= await loadBotMessageContext(prisma, run.sourceMessageId);
   if (!source) return undefined;
   const sourceIntent = source.intent ?? "request";
   if (sourceIntent !== "request" && sourceIntent !== "question") return undefined;
@@ -778,7 +854,26 @@ export async function returnBotMessageOutcome(
     failed?: boolean;
   },
 ) {
-  const requesterId = await requesterBotId(deps.prisma, run);
+  const source = await loadBotMessageContext(deps.prisma, run.sourceMessageId);
+  const ticket = source?.collectionTicket;
+  if (
+    ticket &&
+    ticket.assigneeBotId === source?.fromBotId &&
+    (source.intent === undefined || source.intent === "request" || source.intent === "question")
+  ) {
+    const disposition = await returnCollectionTicketOutcome(deps, {
+      run,
+      sender,
+      ticket,
+      text,
+      hop: source.hop ?? 0,
+      from: "ended",
+      terminal: true,
+    });
+    // Reconciliation needs settlement, not an acknowledgment that a comment was recorded.
+    return disposition !== "retryable";
+  }
+  const requesterId = await requesterBotId(deps.prisma, run, source);
   if (!requesterId) {
     await markBotOutcomeReturned(deps.prisma, run.id);
     // Handled: nothing to deliver. Return true so callers do not release a reservation.

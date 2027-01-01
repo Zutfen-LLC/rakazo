@@ -270,6 +270,7 @@ export function selectBuiltinToolsForRun(options: {
   pageBrowserAllowed?: boolean;
   groupId: string | null;
   trigger: string;
+  collectionTicket?: boolean;
   semanticMemoryEnabled: boolean;
   /** The configured provider can forget individual facts. */
   semanticMemoryForgets?: boolean;
@@ -413,7 +414,9 @@ export function selectBuiltinToolsForRun(options: {
       (!options.privateChat || !PRIVATE_CHAT_HIDDEN_TOOLS.has(tool.name)) &&
       (options.privateChat || tool.name !== "suggest_team_learning") &&
       (options.calendarEnabled || tool.name !== "workspace_calendar") &&
-      (!isBackgroundRunTrigger(options.trigger) || !BACKGROUND_DROPPED_TOOL_NAMES.has(tool.name)) &&
+      (!(isBackgroundRunTrigger(options.trigger) || options.collectionTicket) ||
+        !BACKGROUND_DROPPED_TOOL_NAMES.has(tool.name) ||
+        (options.collectionTicket && tool.name === "message_bot")) &&
       (options.voiceCall || tool.name !== "end_call") &&
       (emailMailbox || !EMAIL_INBOX_TOOL_NAMES.has(tool.name)) &&
       ((emailMailbox && options.emailSend) || tool.name !== "send_email") &&

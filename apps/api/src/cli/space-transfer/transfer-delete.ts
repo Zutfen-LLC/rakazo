@@ -3,6 +3,7 @@ import type { Pool, PoolClient } from "@rakazo/db";
 import { bestEffort } from "@rakazo/logging";
 import { assertNoWorkInFlight, holdOpen } from "./transfer-export.js";
 import { artifactObjectKey, TransferFiles } from "./transfer-files.js";
+import { assertNoSourceOnlyMemoryRows } from "./transfer-memory-custody.js";
 import { leavingRows, organizationsLeaving, receiptDigest } from "./transfer-receipt.js";
 import type { Catalog, SelectorParams } from "./transfer-selection.js";
 import {
@@ -87,6 +88,7 @@ export async function deleteSource(input: {
     await client.query(`SELECT id FROM spaces WHERE id = ANY($1) FOR UPDATE`, [input.spaceIds]);
     const catalog = await readCatalog(client);
     const scope = await resolveScope(client, input.spaceIds);
+    await assertNoSourceOnlyMemoryRows(client, scope);
     await assertNoWorkInFlight(client, scope);
     const { leaving } = await organizationsLeaving(client, catalog, scope);
     const scanned = await receiptDigest(
@@ -130,6 +132,7 @@ export async function deleteSource(input: {
       await client.query("ROLLBACK");
       return { counts, files: files.length + homes.length, deleted: false };
     }
+    await assertNoSourceOnlyMemoryRows(client, scope, true);
     // Every row goes by its key; triggers would schedule work for rows that are leaving.
     await client.query("SET LOCAL session_replication_role = replica");
     for (const table of tables) {

@@ -33,7 +33,11 @@ import {
   withPinnedDnsLookup,
 } from "../network/network-address.js";
 import { createCheckedProxyDispatcher } from "../network/proxy-dispatcher.js";
-import { dispatcherFetch, fetchPairedWithDispatcher } from "../network/undici-fetch.js";
+import {
+  dispatcherFetch,
+  fetchPairedWithDispatcher,
+  guardedDispatcherFetch,
+} from "../network/undici-fetch.js";
 import { mcpToolAppResourceUri, mcpToolVisibleToModel } from "./mcp-app.js";
 import type { McpCallAsker } from "./mcp-elicitation.js";
 import {
@@ -696,6 +700,7 @@ export function createSafeRemoteFetch(
   beforeSend?: () => void,
   /** The HTTP client's waits for headers and between body chunks; its defaults otherwise. */
   responseTimeouts?: { headersTimeout: number; bodyTimeout: number },
+  dispatchGuard?: () => void,
 ): SafeRemoteFetch {
   const dispatcher = createCheckedProxyDispatcher(
     resolve,
@@ -721,9 +726,7 @@ export function createSafeRemoteFetch(
         if (firstHop) beforeSend?.();
         try {
           const response = usePackageFetch
-            ? await dispatcherFetch(url, { ...hopInit, dispatcher } as RequestInit & {
-                dispatcher: Agent;
-              })
+            ? await guardedDispatcherFetch(url, hopInit, dispatcher, dispatchGuard)
             : await withPinnedDnsLookup(url.hostname, addresses, () =>
                 baseFetch!(url, requestInitWithHost(url, hopInit)),
               );
@@ -765,6 +768,7 @@ export function createPrivateNetworkFetch(
   resolve: ResolveHostname = resolveHostname,
   /** As for `createSafeRemoteFetch`. */
   beforeSend?: () => void,
+  dispatchGuard?: () => void,
 ): SafeRemoteFetch {
   const dispatcher = new Agent({
     connect: { lookup: createAddressCheckedLookup(resolve, assertPrivateAddresses) },
@@ -785,10 +789,7 @@ export function createPrivateNetworkFetch(
     try {
       const requestInit = { ...init, redirect: "manual" as const };
       response = usePackageFetch
-        ? await dispatcherFetch(url, {
-            ...requestInit,
-            dispatcher,
-          } as RequestInit & { dispatcher: Agent })
+        ? await guardedDispatcherFetch(url, requestInit, dispatcher, dispatchGuard)
         : await withPinnedDnsLookup(url.hostname, addresses, () =>
             baseFetch!(url, requestInitWithHost(url, requestInit)),
           );

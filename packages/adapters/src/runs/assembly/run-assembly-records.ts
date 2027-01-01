@@ -10,6 +10,7 @@ import {
 import {
   BACKGROUND_HELPER_TRIGGER,
   expandSkillReferencesInPrompt,
+  isCallClientNonce,
   isMessagingChannelRun,
   messagingChannelId,
 } from "@rakazo/core";
@@ -47,6 +48,7 @@ import {
   persistLivePluginConnections,
   selectRunConnections,
 } from "../../integrations/connection-context.js";
+import { isNonRetainingMemoryProvider } from "../../memory/bot-memory-generation.js";
 import { loadBotMessageContext } from "../../messaging/bot-messages.js";
 import { isUnverifiedSenderClientNonce } from "../../messaging/intake/message-nonce.js";
 import { resolveMainModelSettings } from "../../models/model-roles.js";
@@ -402,7 +404,7 @@ export async function loadRunRecords(
     deps.prisma.deploymentSettings.findUnique({
       where: { id: "default" },
     }),
-    deps.memoryProviders.resolve(run.spaceId),
+    deps.memoryProviders.resolve(run.spaceId, { botId: run.botId }),
     deps.prisma.taughtSkill.findMany({
       where: { botId: run.botId, spaceId: run.spaceId, status: "saved" },
     }),
@@ -625,8 +627,10 @@ export async function connectRun(
   const {
     bot,
     configuredMemory,
+    messagingChannelRun,
     nonOwnerMessagingRun,
     privateMemberUserId,
+    sourceMessage,
     storedConnections,
     teamChatAccess,
     thread,
@@ -666,6 +670,7 @@ export async function connectRun(
     userId: run.userId,
     botId: bot.id,
     runId,
+    memoryRunFence: fence,
     screenLeaseId: screenLeaseIdForRun(computerLease, runId, fence),
     signal: AbortSignal.any([runAbortController.signal, toolAbortController.signal]),
     ...connectedContext(connectedPlugins),
@@ -673,10 +678,34 @@ export async function connectRun(
   const memoryScope = configuredMemory
     ? effectiveMemoryScope(bot.memoryScope, configuredMemory.defaultScope)
     : null;
+  const provider = configuredMemory?.provider;
+  // Keep a private profile out of all other runs, including the tools and model context.
+  // The provider independently checks the current database rows before any effect.
+  const ownerDirect =
+    !messagingChannelRun &&
+    !nonOwnerMessagingRun &&
+    (run.trigger === "user" || run.trigger === "follow_up") &&
+    !run.delegatedFromRunId &&
+    thread.botId === bot.id &&
+    thread.userId === run.userId &&
+    bot.userId === run.userId &&
+    !thread.groupId &&
+    !thread.externalConversationId &&
+    !thread.helperBotId &&
+    !thread.memberBotId &&
+    !thread.memberUserId &&
+    !thread.sideChatOfMessageId &&
+    sourceMessage?.role === "user" &&
+    sourceMessage.threadId === thread.id &&
+    sourceMessage.authorUserId === run.userId &&
+    !isCallClientNonce(sourceMessage.clientNonce) &&
+    !isUnverifiedSenderClientNonce(sourceMessage.clientNonce) &&
+    !sourceMessage.clientNonce?.startsWith("messaging:");
   // A member's private chat sends nothing to the Space's outside memory connection.
-  const semanticMemory: SemanticMemoryProvider | null = privateMemberUserId
-    ? null
-    : (configuredMemory?.provider ?? null);
+  const semanticMemory: SemanticMemoryProvider | null =
+    privateMemberUserId || (isNonRetainingMemoryProvider(provider) && !ownerDirect)
+      ? null
+      : (provider ?? null);
 
   await deps.events.append({
     spaceId: run.spaceId,
@@ -836,6 +865,7 @@ async function loadRunSourceMessage({ deps, run }: RunHold) {
             id: true,
             nativeCalendarDeviceDigest: true,
             clientNonce: true,
+            authorUserId: true,
             role: true,
             blocks: true,
             replyQuotes: true,

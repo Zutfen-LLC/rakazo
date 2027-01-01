@@ -26,6 +26,7 @@ import {
 } from "@rakazo/db";
 import { bestEffort, getLogger } from "@rakazo/logging";
 import { memorySuggestionNotice } from "../../memory/memory-suggestions.prompt.js";
+import { collectionTicketForRun } from "../../messaging/collection-ticket.js";
 import { notificationIdentity } from "../../notifications/notification-identity.js";
 import { messageBlocksText } from "../assembly/run-replies.prompt.js";
 import type { ExecutorDeps } from "../executor/executor-deps.js";
@@ -158,6 +159,7 @@ export async function notifyRun(
     (isBackgroundRunTrigger(run.trigger) && message.kind !== "help" && message.kind !== "takeover")
   )
     return;
+  if (await collectionTicketForRun(deps.prisma, run)) return;
   if (run.trigger === BACKGROUND_HELPER_TRIGGER && run.sourceMessageId) {
     const card = await deps.prisma.message.findFirst({
       where: { id: run.sourceMessageId, botId: run.botId, thread: { spaceId: run.spaceId } },

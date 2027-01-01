@@ -8,7 +8,6 @@ import { deploymentModelChangesScope } from "@rakazo/db";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { RouterDeps } from "../router.js";
 import { botIntroPrompt } from "../router.js";
-import type { RouterHandler } from "../router-test-support.js";
 import {
   createRouter,
   enqueueBotIntroRun,
@@ -505,17 +504,13 @@ describe("groups.remove", () => {
       calls.push("cancel run work");
       return [];
     });
-    const purgeHistory = vi.fn(async (_request: { botId: string }) => ({
-      ok: true as const,
-      value: undefined,
-    }));
+    const removeRetiredHistory = vi.fn(async () => "removed" as const);
+    const resolve = vi.fn();
     const deps = {
       prisma,
       memoryProviders: {
-        resolve: async () => ({
-          provider: { describe: () => ({ capabilities: { purgesByThread: true } }), purgeHistory },
-          defaultScope: "isolated",
-        }),
+        resolve,
+        removeRetiredHistory,
       },
       env: {
         defaultProvider: "fake",
@@ -547,14 +542,13 @@ describe("groups.remove", () => {
     );
 
     expect(response?.status).toBe(200);
-    expect(
-      purgeHistory.mock.calls.map(([request]) => (request as { botId: string }).botId).sort(),
-    ).toEqual(["bot-1", "past-bot"]);
-    expect(purgeHistory).toHaveBeenCalledWith(
-      expect.objectContaining({ threadId: "thread-1", generations: [2, 3] }),
-      expect.any(Object),
-    );
-    expect(purgeHistory.mock.invocationCallOrder[0]).toBeGreaterThan(
+    expect(resolve).not.toHaveBeenCalled();
+    expect(removeRetiredHistory).toHaveBeenCalledExactlyOnceWith(expect.any(Object), {
+      kind: "group",
+      threadId: "thread-1",
+      memberBotIds: ["bot-1", "past-bot"],
+    });
+    expect(removeRetiredHistory.mock.invocationCallOrder[0]).toBeGreaterThan(
       tx.chatGroup.delete.mock.invocationCallOrder[0]!,
     );
     expect(releaseScreen).toHaveBeenCalledWith(

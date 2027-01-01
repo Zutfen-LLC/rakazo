@@ -76,6 +76,15 @@ import {
 } from "./scratchpad.js";
 import { UpdateBotInput } from "./update-bot.js";
 
+const BotMemoryProviderConfigSchema = z.object({
+  mode: z.enum(["INHERIT", "CUSTOM", "DISABLED"]),
+  revision: z.string().nullable(),
+  provider: z.string().nullable(),
+  settings: z.record(z.string(), z.string()),
+  defaultMemoryScope: MemoryScopeSchema,
+  configured: z.boolean(),
+});
+
 const memoryConnectionVersion = z.string().regex(/^[a-f0-9]{64}$/);
 
 export const botsRpc = {
@@ -247,8 +256,32 @@ export const botsRpc = {
     providerConfig: oc
       .input(settingsScopeInput.optional())
       .output(SpaceMemoryConfigSchema.nullable()),
-    /** The providers a Space can connect, with the settings form each one asks for. */
-    providers: oc.output(z.array(MemoryProviderDescriptorSchema)),
+    botProviderConfig: oc.input(z.object({ botId: Id })).output(BotMemoryProviderConfigSchema),
+    saveBotProviderConfig: oc
+      .input(
+        z.discriminatedUnion("mode", [
+          z.object({
+            botId: Id,
+            revision: z.string().nullable(),
+            mode: z.enum(["INHERIT", "DISABLED"]),
+          }),
+          z.object({
+            botId: Id,
+            revision: z.string().nullable(),
+            mode: z.literal("CUSTOM"),
+            provider: z.string().min(1),
+            settings: z.record(z.string(), z.string()),
+            credentials: z.record(z.string(), z.string()),
+            defaultMemoryScope: MemoryScopeSchema,
+          }),
+        ]),
+      )
+      .output(BotMemoryProviderConfigSchema),
+
+    /** Connection form catalog. Bot-only entries cannot be used at Space or account scope. */
+    providers: oc
+      .input(z.object({ scope: z.literal("bot") }).optional())
+      .output(z.array(MemoryProviderDescriptorSchema)),
     connectProvider: oc
       .input(
         settingsScopeInput.extend({

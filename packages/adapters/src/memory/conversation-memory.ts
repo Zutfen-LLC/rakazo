@@ -22,9 +22,8 @@ import {
   isUserProgressClientNonce,
   USER_PROGRESS_CLIENT_NONCE_PREFIX,
 } from "../runs/lifecycle/user-progress.js";
-import { purgeConversation } from "./conversation-memory-cleanup.js";
+import type { HistoryMemoryResolver } from "./conversation-memory-cleanup.js";
 import { warnMemoryAccountRefused } from "./memory-failures.js";
-import type { MemoryProviderResolver } from "./memory-provider-factory.js";
 
 /** A person or another bot talking to the bot; routines, webhooks and channels are not. */
 export const CONVERSATION_MEMORY_TRIGGERS: ReadonlySet<string> = new Set([
@@ -181,7 +180,7 @@ export async function answeredSteeringMessageIds(
 type RetainDeps = {
   jobs: JobPublisher;
   prisma: PrismaClient;
-  memoryProviders: MemoryProviderResolver;
+  memoryProviders: HistoryMemoryResolver;
 };
 
 type PendingTurn = Omit<
@@ -236,7 +235,8 @@ export async function retainRunConversation(
   if (!thread || thread.spaceId !== run.spaceId || (thread.botId !== run.botId && !thread.groupId))
     return done;
   const inGroup = Boolean(thread.groupId);
-  const configured = await deps.memoryProviders.resolve(run.spaceId, { retryOnFailure: true });
+  const resolution = { botId: run.botId, retryOnFailure: true };
+  const configured = await deps.memoryProviders.resolve(run.spaceId, resolution);
   const provider = configured?.provider;
   if (!configured || !provider?.retainConversation) return done;
   // Switching storage mid-retry can duplicate a write or put earlier messages in a session.
@@ -274,8 +274,8 @@ export async function retainRunConversation(
   ]);
   // A cleared thread no longer has the message the turn answered.
   if (!source || !bot) return done;
-  const scope = effectiveMemoryScope(bot.memoryScope, configured.defaultScope);
-  if (target && target.scope !== scope) return done;
+  const currentScope = effectiveMemoryScope(bot.memoryScope, configured.defaultScope);
+  const scope = currentScope === "shared" && target?.scope === "shared" ? "shared" : "isolated";
   const author = await loadMessageAuthor(deps.prisma, source.authorUserId ?? run.userId);
   // Interim progress beats are status narration, and a partial reply was cut off by an error.
   const kept = replies.filter(
@@ -399,7 +399,7 @@ export async function retainRunConversation(
   if (!result.ok) throw new Error(result.error);
   if (result.value.pending) return { pending: { ...pending, token: result.value.pending } };
   try {
-    await purgeIfCleared(deps, provider, run, generation, context);
+    await purgeIfCleared(deps, run, generation, context);
   } catch (error) {
     // A retry would rebuild the turn from messages the clear deleted, and skip it: hand back the
     // stored generation so a later check purges it.
@@ -421,25 +421,18 @@ export async function settleRetainedConversation(
   runId: string,
   pending: PendingTurn,
 ): Promise<{ settled: boolean }> {
-  if (
-    !pending.token &&
-    (await retainedConversationStillCurrent(deps.prisma, pending.source, pending.generation, runId))
-  ) {
-    return { settled: !pending.unconfirmed };
-  }
+  const run = { id: runId, ...pending.source };
+  const context = retainContext(run);
+  if (await purgeIfCleared(deps, run, pending.generation, context)) return { settled: true };
+  if (!pending.token) return { settled: !pending.unconfirmed };
   const found = await retainedRunProvider(deps, runId, pending);
   if (!found) return { settled: true };
-  const { run, provider } = found;
-  const context = retainContext(run);
-  if (pending.token && provider.retainedConversationSettled) {
-    const result = await provider.retainedConversationSettled(pending.token, context);
-    if (!result.ok) throw new Error(result.error);
-    if (!result.value.settled) return { settled: false };
-  }
-  await purgeIfCleared(deps, provider, run, pending.generation, context);
-  // Without the submission response we cannot know when a remote write finishes. Keep checking
-  // through the bounded cleanup window, including after an early purge found nothing yet.
-  return { settled: pending.unconfirmed !== true };
+  if (!found.provider.retainedConversationSettled) return { settled: false };
+  const result = await found.provider.retainedConversationSettled(pending.token, context);
+  if (!result.ok) throw new Error(result.error);
+  if (!result.value.settled) return { settled: false };
+  await purgeIfCleared(deps, run, pending.generation, context);
+  return { settled: true };
 }
 
 /**
@@ -453,10 +446,8 @@ export async function abandonRetainedConversation(
   pending: PendingTurn,
 ): Promise<void> {
   try {
-    const found = await retainedRunProvider(deps, runId, pending);
-    if (!found) return;
-    const { run, provider } = found;
-    await purgeIfCleared(deps, provider, run, pending.generation, retainContext(run));
+    const run = { id: runId, ...pending.source };
+    await purgeIfCleared(deps, run, pending.generation, retainContext(run));
   } catch (error) {
     getLogger().error("memory.retain-turn could not purge a cleared conversation", error);
   }
@@ -468,8 +459,8 @@ async function retainedRunProvider(
   pending: PendingTurn,
 ): Promise<{ run: RetainRun; provider: SemanticMemoryProvider } | undefined> {
   const run = { id: runId, ...pending.source };
-  const provider = (await deps.memoryProviders.resolve(run.spaceId, { retryOnFailure: true }))
-    ?.provider;
+  const resolution = { botId: run.botId, retryOnFailure: true };
+  const provider = (await deps.memoryProviders.resolve(run.spaceId, resolution))?.provider;
   if (!provider || provider.connectionIdentity !== pending.connectionIdentity) {
     getLogger().warn("memory.retain-turn stopped after its memory connection changed");
     return undefined;
@@ -498,18 +489,28 @@ function retainContext(run: RetainRun) {
  */
 async function purgeIfCleared(
   deps: RetainDeps,
-  provider: SemanticMemoryProvider,
   run: RetainRun,
   generation: number,
   context: ReturnType<typeof retainContext>,
-): Promise<void> {
-  if (await retainedConversationStillCurrent(deps.prisma, run, generation, run.id)) return;
-  await purgeConversation(
-    deps.jobs,
-    provider,
-    { botId: run.botId, threadId: run.threadId, generations: [generation] },
-    context,
-  );
+): Promise<boolean> {
+  if (await retainedConversationStillCurrent(deps.prisma, run, generation, run.id)) return false;
+  // A pending job is a wakeup, not authority. The clear/deletion transaction retired the
+  // exact provider origin; missing provenance never authorizes a guessed destination.
+  const outcome =
+    (await deps.memoryProviders.removeRetiredHistory?.(context, {
+      kind: "bot",
+      botId: run.botId,
+      threadId: run.threadId,
+      generation,
+    })) ?? "unknown";
+  if (outcome === "retry") throw new Error("Retired semantic history cleanup needs retry");
+  if (outcome === "unknown" || outcome === "no_origin") {
+    await deps.prisma.legacyMemoryHistoryCleanup.createMany({
+      data: [{ spaceId: run.spaceId, botId: run.botId, threadId: run.threadId, generation }],
+      skipDuplicates: true,
+    });
+  }
+  return true;
 }
 
 async function retainedConversationStillCurrent(

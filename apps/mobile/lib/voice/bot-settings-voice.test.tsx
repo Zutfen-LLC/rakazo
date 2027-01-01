@@ -1,5 +1,6 @@
 // @vitest-environment ctrl-dom
 
+import type { MemoryProviderDescriptor, RpcInput, RpcOutput } from "@rakazo/contracts";
 import { BOT_COLORS, BOT_SETTINGS_SECTIONS } from "@rakazo/contracts";
 import { deferred } from "@rakazo/core/test-async";
 import { notifyManager } from "@tanstack/react-query";
@@ -34,6 +35,7 @@ const mocks = vi.hoisted(() => ({
   voiceForBot: vi.fn(),
   setVoiceForBot: vi.fn(),
   rpc: vi.fn(),
+  botMemory: vi.fn(),
   saved: {} as Record<string, unknown>,
   loadBot: vi.fn(),
   back: vi.fn(),
@@ -75,6 +77,16 @@ vi.mock("../api/api", () => ({
     headers: { "x-rakazo-space-id": "space-a" },
   }),
   rpc: async (procedure: string, input?: unknown) => {
+    if (
+      [
+        "memory/botProviderConfig",
+        "memory/saveBotProviderConfig",
+        "memory/providerConfig",
+        "memory/providers",
+      ].includes(procedure)
+    ) {
+      return mocks.botMemory(procedure, input);
+    }
     if (procedure === "bots/update") {
       const answer = await mocks.rpc(procedure, input);
       // The server keeps what a write saved, so the next read returns it.
@@ -228,6 +240,7 @@ vi.mock("react-native", () => {
       accessibilityLabel,
       placeholder,
       multiline,
+      secureTextEntry,
       value,
       onChangeText,
       scrollEnabled,
@@ -241,8 +254,10 @@ vi.mock("react-native", () => {
       accessibilityLabel?: string;
       placeholder?: string;
       multiline?: boolean;
+      secureTextEntry?: boolean;
     }) =>
       createElement("textarea", {
+        "data-secure": secureTextEntry,
         value,
         disabled: editable === false,
         onChange: () => undefined,
@@ -388,6 +403,7 @@ describe("bot settings device voice menu", () => {
     mocks.avatarSet = undefined;
     vi.clearAllMocks();
     mocks.loadBot.mockReset();
+    mocks.botMemory.mockReset().mockRejectedValue({ code: "NOT_FOUND" });
     vi.mocked(Notifications.getPresentedNotificationsAsync).mockResolvedValue([]);
     mocks.focus = undefined;
     mocks.instructions = "";
@@ -416,6 +432,173 @@ describe("bot settings device voice menu", () => {
     await expand();
   };
   const menu = () => container.querySelector('[data-menu="Device voice"]');
+
+  it("reads the effective inherited memory provider in advanced bot settings", async () => {
+    mocks.botMemory.mockImplementation(async (procedure: string) => {
+      if (procedure === "memory/botProviderConfig")
+        return {
+          mode: "INHERIT",
+          revision: null,
+          provider: null,
+          settings: {},
+          defaultMemoryScope: "isolated",
+          configured: false,
+        };
+      if (procedure === "memory/providers")
+        return [{ id: "native-fixture", displayName: "Example memory", fields: [] }];
+      if (procedure === "memory/providerConfig") return { provider: "native-fixture" };
+      throw new Error("Unexpected operation");
+    });
+    await render();
+    expect(
+      container.querySelector('[aria-label="Bot memory provider"]')?.textContent ?? "",
+    ).toContain("Example memory");
+  });
+
+  it("saves bot memory modes and reads back an Engram binding without its key", async () => {
+    const providers: MemoryProviderDescriptor[] = [
+      {
+        id: "engram",
+        displayName: "Engram",
+        fields: [
+          {
+            key: "baseUrl",
+            label: "Service origin",
+            kind: "url",
+            required: true,
+            scopesSecrets: true,
+          },
+          { key: "apiKey", label: "Bot API key", kind: "secret", required: true },
+        ],
+      },
+    ];
+    let saved: RpcOutput<"memory/botProviderConfig"> = {
+      mode: "INHERIT",
+      revision: null,
+      provider: null,
+      settings: {},
+      defaultMemoryScope: "isolated",
+      configured: false,
+    };
+    let reads = 0;
+    let revision = 0;
+    mocks.botMemory.mockImplementation(
+      async (procedure: string, input: RpcInput<"memory/saveBotProviderConfig">) => {
+        if (procedure === "memory/botProviderConfig") {
+          reads++;
+          return saved;
+        }
+        if (procedure === "memory/providers") return providers;
+        if (procedure === "memory/providerConfig") return null;
+        if (procedure !== "memory/saveBotProviderConfig") throw new Error("Unexpected operation");
+        expect(input.revision).toBe(saved.revision);
+        const nextRevision = `rev-${++revision}`;
+        saved =
+          input.mode === "CUSTOM"
+            ? {
+                mode: input.mode,
+                revision: nextRevision,
+                provider: input.provider,
+                settings: input.settings,
+                defaultMemoryScope: input.defaultMemoryScope,
+                configured: true,
+              }
+            : {
+                mode: input.mode,
+                revision: nextRevision,
+                provider: null,
+                settings: {},
+                defaultMemoryScope: "isolated",
+                configured: false,
+              };
+        return saved;
+      },
+    );
+    const region = () => container.querySelector('[aria-label="Bot memory provider"]');
+    const press = async (name: string, label?: string) => {
+      const scope = label ? region()?.querySelector(`[data-menu="${label}"]`) : region();
+      const button = [...(scope?.querySelectorAll("button") ?? [])].find(
+        (entry) => entry.textContent === name,
+      );
+      expect(button?.disabled).toBe(false);
+      await act(async () => button!.click());
+    };
+    const input = (label: string) =>
+      region()!.querySelector<HTMLTextAreaElement>(`textarea[aria-label="${label}"]`)!;
+    const typeIn = (label: string, value: string) => {
+      const field = input(label);
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(
+        field,
+        value,
+      );
+      field.dispatchEvent(new Event("input", { bubbles: true }));
+    };
+    const syntheticKey = "fixture-write-only";
+    const baseUrl = "https://memory.example.test";
+    await render();
+    expect(region()?.textContent ?? "").toContain("No provider configured");
+    await press("Use a separate provider", "Memory mode");
+    await press("Engram", "Provider");
+    await press("Shared", "Default memory scope");
+    expect(input("Bot API key").dataset.secure).toBe("true");
+    await act(async () => {
+      typeIn("Service origin", baseUrl);
+      typeIn("Bot API key", syntheticKey);
+    });
+    const readsBeforeSave = reads;
+    await press("Save memory settings");
+    expect(mocks.botMemory).toHaveBeenCalledWith("memory/saveBotProviderConfig", {
+      botId: "bot-fixture",
+      revision: null,
+      mode: "CUSTOM",
+      provider: "engram",
+      settings: { baseUrl },
+      credentials: { apiKey: syntheticKey },
+      defaultMemoryScope: "shared",
+    });
+    expect(reads).toBeGreaterThan(readsBeforeSave);
+    expect(region()?.textContent).toContain("Configured");
+    await act(async () =>
+      region()!.querySelector<HTMLButtonElement>('[aria-label="Edit memory provider"]')!.click(),
+    );
+    expect(input("Service origin").value).toBe(baseUrl);
+    expect(input("Bot API key").value).toBe("");
+    await press("Save memory settings");
+    expect(mocks.botMemory).toHaveBeenCalledWith(
+      "memory/saveBotProviderConfig",
+      expect.objectContaining({
+        revision: "rev-1",
+        credentials: {},
+        defaultMemoryScope: "shared",
+      }),
+    );
+    await press("Off", "Memory mode");
+    await press("Save memory settings");
+    expect(mocks.botMemory).toHaveBeenCalledWith("memory/saveBotProviderConfig", {
+      botId: "bot-fixture",
+      revision: "rev-2",
+      mode: "DISABLED",
+    });
+    expect(region()?.textContent).not.toContain("Engram");
+    await press("Use Space settings", "Memory mode");
+    await press("Save memory settings");
+    expect(mocks.botMemory).toHaveBeenCalledWith("memory/saveBotProviderConfig", {
+      botId: "bot-fixture",
+      revision: "rev-3",
+      mode: "INHERIT",
+    });
+    expect(region()?.textContent).toContain("No provider configured");
+  });
+
+  it.each(["FORBIDDEN", "NOT_FOUND"])("hides bot memory setup on a %s read", async (code) => {
+    mocks.botMemory.mockRejectedValue({ code });
+    await render();
+    expect(mocks.botMemory).toHaveBeenCalledWith("memory/botProviderConfig", {
+      botId: "bot-fixture",
+    });
+    expect(container.querySelector('[aria-label="Bot memory provider"]')).toBeNull();
+    expect(mocks.botMemory).not.toHaveBeenCalledWith("memory/providers", { scope: "bot" });
+  });
 
   it("adds a colleague only after confirming the Space and email", async () => {
     mocks.saved = { canManageAccess: true, conversationMode: "private" };
