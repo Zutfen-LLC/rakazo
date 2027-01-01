@@ -12,6 +12,7 @@ import {
   botMemoryActivationStatus,
   currentDbContext,
   effectiveMemoryScope,
+  lockRows,
   runAsSystem,
 } from "@rakazo/db";
 import { isUnverifiedSenderClientNonce } from "../messaging/intake/message-nonce.js";
@@ -90,7 +91,7 @@ export function isNonRetainingMemoryProvider(provider: SemanticMemoryProvider | 
   );
 }
 
-async function admitOwnerDirect(
+async function ownerDirectSource(
   tx: Prisma.TransactionClient,
   spaceId: string,
   botId: string,
@@ -98,8 +99,16 @@ async function admitOwnerDirect(
   runId: string,
   fence: number,
 ) {
-  const [source] = await tx.$queryRaw<Array<{ clientNonce: string | null }>>`
-    SELECT message."clientNonce"
+  const [source] = await tx.$queryRaw<
+    Array<{
+      clientNonce: string | null;
+      messageId: string;
+      memberId: string;
+      threadId: string;
+    }>
+  >`
+    SELECT message."clientNonce", message.id AS "messageId", member.id AS "memberId",
+      thread.id AS "threadId"
     FROM runs run
     JOIN threads thread ON thread.id = run."threadId" AND thread."spaceId" = run."spaceId"
     JOIN messages message ON message.id = run."sourceMessageId" AND message."threadId" = thread.id
@@ -112,7 +121,6 @@ async function admitOwnerDirect(
       AND thread."helperBotId" IS NULL AND thread."memberBotId" IS NULL
       AND thread."memberUserId" IS NULL AND thread."sideChatOfMessageId" IS NULL
       AND message.role = 'user' AND message."authorUserId" = ${userId}
-    FOR SHARE OF run, thread, message, member
   `;
   if (
     !source ||
@@ -120,7 +128,11 @@ async function admitOwnerDirect(
     isCallClientNonce(source.clientNonce) ||
     source.clientNonce?.startsWith("messaging:")
   )
-    return false;
+    return undefined;
+  return source;
+}
+
+async function hasOutsideSteering(tx: Prisma.TransactionClient, runId: string, userId: string) {
   // A direct run can claim inbound steering without changing its initial trigger.
   const outside = await tx.steeringMessage.findFirst({
     where: {
@@ -135,7 +147,7 @@ async function admitOwnerDirect(
     },
     select: { id: true },
   });
-  return !outside;
+  return Boolean(outside);
 }
 
 /** Fence the saved profile and current requester through the provider operation, not just resolution. */
@@ -191,10 +203,30 @@ export function guardBotMemoryProvider(
           prisma.$transaction(
             async (tx) => {
               if ((await botMemoryActivationStatus(tx)) !== "ready") return unavailable;
-              // Mode changes take the bot lock first; rotation and scope edits share the row fence.
+              const directSource = () =>
+                ownerDirectSource(tx, bound.spaceId, botId, userId, runId, fence);
+              const source = await directSource();
+              if (!source) return unavailable;
+              const rows = {
+                space_members: source.memberId,
+                secrets: bound.secretId,
+                threads: source.threadId,
+                runs: runId,
+                messages: source.messageId,
+                bots: botId,
+                bot_memory_connections: botId,
+              };
+              const locked = await lockRows(tx, rows, { mode: "share", spaceId: bound.spaceId });
+              // Lookups can change while the lock waits. Only trust the exact locked rows.
+              if (
+                locked.length !== Object.keys(rows).length ||
+                !isDeepStrictEqual(await directSource(), source) ||
+                (await hasOutsideSteering(tx, runId, userId))
+              )
+                return unavailable;
               const [bot] = await tx.$queryRaw<Array<{ memoryScope: string | null }>>`
             SELECT "memoryScope" FROM bots WHERE id = ${botId} AND "spaceId" = ${bound.spaceId}
-              AND "userId" = ${userId} FOR SHARE
+              AND "userId" = ${userId}
           `;
               if (
                 !bot ||
@@ -218,7 +250,6 @@ export function guardBotMemoryProvider(
             FROM bot_memory_connections c JOIN secrets s ON s.id = c."secretId" AND s."spaceId" = c."spaceId"
             WHERE c."botId" = ${botId} AND c."spaceId" = ${bound.spaceId} AND c.mode = 'CUSTOM'
               AND s.kind = 'bot-memory-provider' AND s."memoryCleanupUntil" IS NULL
-            FOR SHARE OF c, s
           `;
               if (
                 !current ||
@@ -231,11 +262,7 @@ export function guardBotMemoryProvider(
                 !isDeepStrictEqual(current.settings, bound.settings)
               )
                 return unavailable;
-              if (
-                !(await admitOwnerDirect(tx, bound.spaceId, botId, userId, runId, fence)) ||
-                signal.aborted
-              )
-                return unavailable;
+              if (signal.aborted) return unavailable;
               invoked = true;
               const result = await effect(tx, { ...context, signal });
               return hasCredentialEcho(result) ? uncertain : result;

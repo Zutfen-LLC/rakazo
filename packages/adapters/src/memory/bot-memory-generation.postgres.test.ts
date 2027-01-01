@@ -1,20 +1,38 @@
 import { generateKeyPairSync, randomUUID } from "node:crypto";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { AgentRunRequest } from "@rakazo/adapter-kit";
 import {
+  answerRunInput,
   asSystem,
   botMemoryActivationStatus,
   createDb,
+  createThreadEvents,
+  describeRowSecurity,
   installAuditEventStore,
+  lockRows,
+  Prisma,
   runAsSystem,
   runAsTenant,
 } from "@rakazo/db";
 import { describe, expect, it, vi } from "vitest";
-import { claimApprovedEffect, resolveDuplicateEffectGate } from "../approvals/approval-effect.js";
+import {
+  claimApprovedEffect,
+  isApprovalPausedResult,
+  resolveDuplicateEffectGate,
+} from "../approvals/approval-effect.js";
+import { InMemoryRealtimeFanout } from "../notifications/realtime.js";
+import { FakeSandboxProvider } from "../providers/computer/fake/fake-sandbox.js";
 import { assemblyTiming } from "../runs/assembly/assembly-timing.js";
 import { recalledMemoryHistory } from "../runs/assembly/run-assembly-context.js";
 import { loadTurnContext } from "../runs/assembly/run-assembly-history.js";
 import { connectRun } from "../runs/assembly/run-assembly-records.js";
-
+import { createRunExecutor } from "../runs/executor/executor.js";
 import { memoryTools, privateMemorySaveApproval } from "../runs/tools/run-tools-memory.js";
+import { ScriptedAgentRuntime } from "../runtime/scripted-runtime.js";
+import { EncryptedSecretStore } from "../secrets/secrets.js";
+import { LocalAgentHomeStore } from "../storage/home.js";
 import {
   memoryProviderPrincipalBinding,
   SpaceMemoryProviderResolver,
@@ -57,6 +75,7 @@ suite("bot memory authority on an attested runtime", () => {
       privateKeyEncoding: { type: "pkcs8", format: "pem" },
     }).publicKey.toString("base64");
     const calls: string[] = [];
+    const writes: unknown[] = [];
     try {
       // Ordinary CI fixtures do not confer deployment attestation. This test needs a
       // dedicated database with the migration owner and attested restricted login.
@@ -68,6 +87,8 @@ suite("bot memory authority on an attested runtime", () => {
         skip();
         return;
       }
+      const security = await describeRowSecurity(db.prisma);
+      expect(security.enforced).toBe(true);
       await o.user.create({
         data: { id: userId, email: `${userId}@example.test`, name: "Memory fixture" },
       });
@@ -99,7 +120,7 @@ suite("bot memory authority on an attested runtime", () => {
       await o.bot.create({
         data: { id: botId, spaceId, userId, name: "Fixture bot", color: "blue" },
       });
-      await o.thread.create({ data: { id: threadId, botId, spaceId, userId } });
+      await o.thread.create({ data: { id: threadId, botId, spaceId, userId, nextMessageSeq: 2 } });
       await o.message.create({
         data: {
           id: message,
@@ -149,7 +170,7 @@ suite("bot memory authority on an attested runtime", () => {
 
       vi.stubEnv("MCP_ALLOW_PRIVATE_ENDPOINT", "true");
       vi.stubEnv("SEMANTIC_MEMORY_TRUSTED_ORIGINS", baseUrl);
-      vi.stubGlobal("fetch", async (input: string) => {
+      vi.stubGlobal("fetch", async (input: string, init?: RequestInit) => {
         const parsed = new URL(input);
         expect(parsed.origin).toBe(baseUrl);
         calls.push(parsed.pathname);
@@ -187,6 +208,7 @@ suite("bot memory authority on an attested runtime", () => {
               ],
             });
           case "/v1/remember":
+            writes.push(JSON.parse(String(init?.body)));
             return Response.json({ id: randomUUID(), status: "created" });
           default:
             throw new Error("Unexpected fixture request");
@@ -253,6 +275,33 @@ suite("bot memory authority on an attested runtime", () => {
       await expect(recall()).resolves.toMatchObject({ ok: false });
       await o.run.update({ where: { id: runId }, data: { trigger: "user" } });
       expect(calls).toEqual([]);
+      let waitingRecall: ReturnType<typeof recall> | undefined;
+      try {
+        await o.$transaction(async (tx) => {
+          const [holder] = await tx.$queryRaw<
+            Array<{ pid: number }>
+          >`SELECT pg_backend_pid() AS pid`;
+          await lockRows(tx, { secrets: secret }, { spaceId });
+          waitingRecall = recall();
+          await vi.waitFor(async () => {
+            const { rows } = await owner.pool.query(
+              `SELECT 1 FROM pg_stat_activity
+              WHERE datname = current_database() AND usename = $1
+                AND $2 = ANY(pg_blocking_pids(pid))`,
+              [security.role, holder!.pid],
+            );
+            expect(rows).toHaveLength(1);
+          });
+          // A rotation holding the secret must be able to take the later bot lock.
+          await lockRows(tx, { bots: botId }, { spaceId, wait: "noWait" });
+          await tx.bot.update({ where: { id: botId }, data: { memoryScope: "shared" } });
+        });
+      } finally {
+        await waitingRecall;
+      }
+      await expect(waitingRecall).resolves.toMatchObject({ ok: false });
+      expect(calls).toEqual([]);
+      await o.bot.update({ where: { id: botId }, data: { memoryScope: null } });
       await expect(recall()).resolves.toMatchObject({
         ok: true,
         value: [{ memory: "The fixture likes tea." }],
@@ -395,6 +444,178 @@ suite("bot memory authority on an attested runtime", () => {
       });
       expect(resolveDuplicateEffectGate(interrupted, "save_memory").action).toBe("uncertain");
       expect(calls.filter((path) => path === "/v1/remember")).toHaveLength(1);
+
+      const computer = await o.computer.create({
+        data: { spaceId, userId, scopeKey: botId, homeKey: botId, kind: "fake", state: "running" },
+      });
+      await o.bot.update({ where: { id: botId }, data: { computerId: computer.id } });
+      const approvalRun = await o.run.create({
+        data: {
+          botId,
+          threadId,
+          spaceId,
+          userId,
+          prompt: "Save the fixture fact.",
+          trigger: "user",
+          status: "queued",
+          sourceMessageId: message,
+        },
+      });
+      const dataDir = await mkdtemp(join(tmpdir(), "rakazo-memory-approval-"));
+      try {
+        const realtime = new InMemoryRealtimeFanout();
+        const toolResults: unknown[] = [];
+        const buildExecutor = (
+          prisma: typeof db.prisma,
+          attempt: string,
+          args: { content: string },
+        ) =>
+          createRunExecutor({
+            prisma,
+            events: createThreadEvents(prisma, realtime),
+            realtime,
+            jobs: {
+              enqueue: async () => undefined,
+              enqueueIn: async () => undefined,
+              cancel: async () => undefined,
+              cancelIn: async () => undefined,
+            },
+            sandbox: new FakeSandboxProvider(),
+            runtime: {
+              describe: () => ({
+                ...new ScriptedAgentRuntime().describe(),
+                capabilities: { streaming: true, compaction: false, tools: true, scripted: false },
+              }),
+              abort: async () => undefined,
+              async *run(request: AgentRunRequest) {
+                const result = await request.executeTool!("save_memory", args, attempt);
+                toolResults.push(result);
+                if (!isApprovalPausedResult(result))
+                  yield { type: "done" as const, text: "Finished." };
+              },
+            },
+            home: new LocalAgentHomeStore(dataDir),
+            memory: { read: async () => ({ documents: [] }) },
+            memoryProviders: new SpaceMemoryProviderResolver(
+              prisma,
+              { load: async () => JSON.stringify({ apiKey }) },
+              true,
+            ),
+            secretStore: new EncryptedSecretStore("fake-fixture-encryption-key"),
+            secrets: [],
+            deploymentModelKey: "fake-fixture-model-key",
+            deploymentModelConfigured: true,
+            dataDir,
+          } as unknown as Parameters<typeof createRunExecutor>[0]);
+        const runState = () => o.run.findUniqueOrThrow({ where: { id: approvalRun.id } });
+        const effects = () =>
+          o.externalEffect.findMany({ where: { runId: approvalRun.id, kind: "save_memory" } });
+        const approvedContent = "The approval fixture likes green tea.";
+        await runAsTenant(actor, () =>
+          buildExecutor(db.prisma, "original-save", { content: approvedContent }).continueRun(
+            approvalRun.id,
+            "first-worker",
+          ),
+        );
+        const waiting = await runState();
+        expect(waiting.status, JSON.stringify({ toolResults, error: waiting.error })).toBe(
+          "waiting_input",
+        );
+        expect(isApprovalPausedResult(toolResults[0])).toBe(true);
+        const [pending, ...other] = await effects();
+        expect(other).toEqual([]);
+        expect(pending).toMatchObject({
+          status: "intended",
+          request: { ...approval, content: approvedContent },
+        });
+        const card = await o.message.findFirstOrThrow({
+          where: {
+            runId: approvalRun.id,
+            role: "bot",
+            blocks: { array_contains: [{ kind: "ask", approvalEffectId: pending!.id }] },
+          },
+        });
+        expect(card.blocks).toContainEqual(
+          expect.objectContaining({
+            kind: "ask",
+            approvalEffectId: pending!.id,
+            status: "pending",
+            detail: approvedContent,
+            actions: [
+              { id: "allow", label: "Allow once" },
+              { id: "deny", label: "Deny" },
+            ],
+          }),
+        );
+        expect(writes).toHaveLength(1);
+        const answer = (value: string) =>
+          runAsTenant(actor, () =>
+            answerRunInput(
+              db.prisma,
+              {
+                spaceId,
+                threadId,
+                runId: approvalRun.id,
+                messageId: card.id,
+                approvalEffectId: pending!.id,
+                answeredByUserId: userId,
+                answer: value,
+              },
+              realtime,
+            ),
+          );
+        await expect(answer("always")).resolves.toBe(false);
+        await expect(answer("allow")).resolves.toBe(true);
+        expect(await effects()).toMatchObject([{ id: pending!.id, status: "approved" }]);
+        const fresh = createDb(url!, { encryptContent: false });
+        try {
+          await runAsTenant(actor, () =>
+            buildExecutor(fresh.prisma, "resumed-save", {
+              content: "Changed by the model",
+            }).continueRun(approvalRun.id, "second-worker"),
+          );
+          expect(await effects()).toMatchObject([
+            {
+              id: pending!.id,
+              status: "completed",
+              result: { ok: true, durableWrite: { status: "created" } },
+            },
+          ]);
+          expect(writes).toHaveLength(2);
+          expect(writes[1]).toMatchObject({ content: approvedContent });
+          // Re-drive the old invocation as a recovered attempt, not a no-op on a terminal run.
+          await o.run.update({ where: { id: approvalRun.id }, data: { status: "queued" } });
+          await runAsTenant(actor, () =>
+            buildExecutor(fresh.prisma, "retry-save", { content: approvedContent }).continueRun(
+              approvalRun.id,
+              "third-worker",
+            ),
+          );
+          expect(toolResults).toHaveLength(3);
+          expect(toolResults[2]).toMatchObject({ ok: true, durableWrite: { status: "created" } });
+          expect(await effects()).toHaveLength(1);
+          expect(writes).toHaveLength(2);
+
+          // Model the crash window after the provider accepted the write but before completion persisted.
+          await o.externalEffect.update({
+            where: { id: pending!.id },
+            data: { status: "executing", result: Prisma.DbNull },
+          });
+          await o.run.update({ where: { id: approvalRun.id }, data: { status: "queued" } });
+          await runAsTenant(actor, () =>
+            buildExecutor(fresh.prisma, "interrupted-save", {
+              content: approvedContent,
+            }).continueRun(approvalRun.id, "recovery-worker"),
+          );
+          expect(toolResults[3]).toMatchObject({ uncertain: true });
+          expect(await effects()).toMatchObject([{ id: pending!.id, status: "uncertain" }]);
+          expect(writes).toHaveLength(2);
+        } finally {
+          await fresh.pool.end();
+        }
+      } finally {
+        await rm(dataDir, { recursive: true, force: true });
+      }
 
       await o.botMemoryConnection.update({
         where: profileKey,
