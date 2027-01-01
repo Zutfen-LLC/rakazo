@@ -72,13 +72,11 @@ describe("emitCollectionRecordChanges", () => {
       $queryRaw: vi.fn().mockResolvedValue([]),
       space: { findUnique: vi.fn().mockResolvedValue({ deletingAt: null }) },
       collectionRecord: {
-        findFirst: vi
-          .fn()
-          .mockResolvedValue({
-            id: "rec-1",
-            values: { assignee: "bot-1", status: "todo" },
-            collection: { fields: ticketFields },
-          }),
+        findFirst: vi.fn().mockResolvedValue({
+          id: "rec-1",
+          values: { assignee: "bot-1", status: "todo" },
+          collection: { fields: ticketFields },
+        }),
       },
       bot: { findFirst: vi.fn().mockResolvedValue({ id: "bot-1", name: "Coordinator" }) },
       thread: {

@@ -2354,13 +2354,11 @@ describe("automatic outcome return", () => {
     });
     Object.assign(harness.tx, {
       collectionRecord: {
-        findFirst: vi
-          .fn()
-          .mockResolvedValue({
-            id: ticket.recordId,
-            values: { status: "doing", assignee: "Coordinator" },
-            collection: { fields: [{ id: "comments", name: "Comments", type: "text" }] },
-          }),
+        findFirst: vi.fn().mockResolvedValue({
+          id: ticket.recordId,
+          values: { status: "doing", assignee: "Coordinator" },
+          collection: { fields: [{ id: "comments", name: "Comments", type: "text" }] },
+        }),
         update: recordUpdate,
       },
     });
