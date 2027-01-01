@@ -59,10 +59,7 @@ import { isSandboxGoneError } from "../computers/sandbox/sandbox-errors.js";
 import { sandboxKindCapabilities } from "../computers/sandbox/sandbox-kind-capabilities.js";
 import { BrowserStoppedReleaseError } from "../computers/screens/computer-screens.js";
 import { screenIsAsleep, toComputerRef } from "../computers/screens/computer-support.js";
-import {
-  purgeDeletedBotMemory,
-  recordDeletedBotMemoryPurge,
-} from "../memory/conversation-memory-cleanup.js";
+import { purgeDeletedBotMemory } from "../memory/conversation-memory-cleanup.js";
 import { wakeRun } from "../runs/wakeups/wake-run.js";
 import { removePiBotSessions } from "../runtime/pi/pi-session.js";
 import { forgetPageShareSecrets } from "../secrets/vault/page-share-secrets.js";
@@ -473,14 +470,6 @@ export async function destroyBot(
   if (options.strictTeardown) await deps.messagingInstallations?.removeForBot(bot);
   // Keep the bot deletion transaction from committing if raw transcript cleanup fails.
   await removePiBotSessions(deps.dataDir, bot.userId, bot.id);
-  // Read before the transaction, so the deletion can record its memory purge with it.
-  const memoryConnection = options.deleteMemories
-    ? await deps.memoryProviders?.resolve(bot.spaceId).catch((error) => {
-        getLogger().error("semantic memory resolution before bot deletion failed", error);
-        return null;
-      })
-    : null;
-  const connectionIdentity = memoryConnection?.provider.connectionIdentity;
   // Deleting the bot deletes its thread, so this waits out snapshot reads holding that row.
   const deletion = await withTransactionRetry(() =>
     deps.prisma.$transaction(async (tx) => {
@@ -498,20 +487,6 @@ export async function destroyBot(
               select: { id: true, historyCompactionGeneration: true },
             })
           : null;
-      if (directMemory && connectionIdentity) {
-        await recordDeletedBotMemoryPurge(
-          tx,
-          deps.jobs,
-          {
-            spaceId: bot.spaceId,
-            userId: context.userId,
-            botId: bot.id,
-            threadId: directMemory.id,
-            connectionIdentity,
-          },
-          directMemory.historyCompactionGeneration,
-        );
-      }
       // Members' private files are hidden from whoever removes the bot, but go with it too.
       const botArtifacts = await runAsSystemInTransaction(tx, "bot removal files", async () => {
         const where = { botId: bot.id, groupId: null, spaceId: bot.spaceId };
@@ -622,8 +597,7 @@ export async function destroyBot(
     }),
   );
   const { memoryProviders } = deps;
-  if (memoryProviders)
-    await purgeDeletedBotMemory({ ...deps, memoryProviders }, context, bot.id, deletion);
+  if (memoryProviders) await purgeDeletedBotMemory({ memoryProviders }, context, bot.id, deletion);
   if (dedicated) {
     await recordComputerRunEnd(deps.prisma, { id: dedicated.id }, "deleted");
     await removeAgentHome(deps.home, dedicated.homeKey, deps.dataDir).catch(() => undefined);

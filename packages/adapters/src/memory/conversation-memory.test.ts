@@ -14,6 +14,7 @@ import {
   retainsConversationTurn,
   settleRetainedConversation,
 } from "./conversation-memory.js";
+import type { HistoryCleanupResult } from "./memory-history-origin.js";
 
 function memoryProvider(connectionIdentity = "connection-1") {
   const retain = vi.fn(
@@ -267,6 +268,7 @@ function harness(
         return [bea].filter((bot) => where.id.in.includes(bot.id));
       }),
     },
+    legacyMemoryHistoryCleanup: { createMany: vi.fn(async () => ({ count: 1 })) },
     spaceMember: { count: vi.fn(async () => options.memberCount ?? 1) },
     user: {
       findMany: vi.fn(async ({ where }: { where: { id: { in: string[] } } }) =>
@@ -285,6 +287,7 @@ function harness(
     },
     prisma: prisma as unknown as PrismaClient,
     memoryProviders: {
+      removeRetiredHistory: vi.fn(async (): Promise<HistoryCleanupResult> => "removed"),
       resolve: vi.fn(async () => ({
         provider,
         defaultScope: options.defaultScope ?? ("isolated" as const),
@@ -478,7 +481,6 @@ describe("retainRunConversation", () => {
 
   it("keeps cleanup after losing the submission response, even after group deletion", async () => {
     const { deps, provider, prisma } = harness();
-    let stored = false;
     provider.retainConversation.mockImplementationOnce(async () => {
       expect(deps.jobs.enqueue).toHaveBeenCalledOnce();
       // The remote service accepts the write, then the worker loses its response.
@@ -499,21 +501,15 @@ describe("retainRunConversation", () => {
     prisma.run.findUnique.mockResolvedValue(null as never);
     prisma.thread.findUnique.mockResolvedValue(null as never);
     prisma.message.findFirst.mockResolvedValue(null);
-    provider.purgeHistory.mockImplementation(async () => {
-      stored = false;
-      return { ok: true, value: undefined };
-    });
+    deps.memoryProviders.removeRetiredHistory.mockResolvedValueOnce("blocked");
     await expect(settleRetainedConversation(deps, "run-1", recovery)).resolves.toEqual({
-      settled: false,
+      settled: true,
     });
-    expect(stored).toBe(false);
-    stored = true;
-    // An earlier successful purge must not stop polling while remote completion is unknown.
-    await expect(settleRetainedConversation(deps, "run-1", recovery)).resolves.toEqual({
-      settled: false,
-    });
-    expect(stored).toBe(false);
-    expect(provider.purgeHistory).toHaveBeenCalledTimes(2);
+    expect(deps.memoryProviders.removeRetiredHistory).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ spaceId: "space-1" }),
+      { kind: "bot", botId: "bot-1", threadId: "thread-1", generation: 3 },
+    );
+    expect(provider.purgeHistory).not.toHaveBeenCalled();
     expect(provider.retainedConversationSettled).not.toHaveBeenCalled();
     expect(prisma.run.findUnique).toHaveBeenCalledTimes(1);
   });
@@ -545,10 +541,11 @@ describe("retainRunConversation", () => {
     if (guard.name !== "memory.retain-turn") throw new Error("Wrong cleanup job");
     await expect(
       settleRetainedConversation(deps, "run-1", guard.payload.pending!),
-    ).resolves.toEqual({ settled: false });
-    expect(provider.purgeHistory).toHaveBeenCalledWith(
-      { botId: "bot-1", threadId: "thread-1", generations: [3] },
+    ).resolves.toEqual({ settled: true });
+    expect(provider.purgeHistory).not.toHaveBeenCalled();
+    expect(deps.memoryProviders.removeRetiredHistory).toHaveBeenCalledWith(
       expect.objectContaining({ spaceId: "space-1" }),
+      { kind: "bot", botId: "bot-1", threadId: "thread-1", generation: 3 },
     );
   });
 
@@ -582,11 +579,12 @@ describe("retainRunConversation", () => {
     prisma.thread.findUnique.mockResolvedValue(null as never);
     await expect(
       settleRetainedConversation(deps, "run-1", guard.payload.pending!),
-    ).resolves.toEqual({ settled: false });
-    expect(deps.memoryProviders.resolve).toHaveBeenCalledOnce();
-    expect(provider.purgeHistory).toHaveBeenCalledWith(
-      { botId: "bot-1", threadId: "thread-1", generations: [3] },
+    ).resolves.toEqual({ settled: true });
+    expect(deps.memoryProviders.resolve).not.toHaveBeenCalled();
+    expect(provider.purgeHistory).not.toHaveBeenCalled();
+    expect(deps.memoryProviders.removeRetiredHistory).toHaveBeenCalledWith(
       expect.objectContaining({ spaceId: "space-1" }),
+      { kind: "bot", botId: "bot-1", threadId: "thread-1", generation: 3 },
     );
   });
 
@@ -656,14 +654,37 @@ describe("retainRunConversation", () => {
   it.each([
     ["the bot's own scope", { memoryScope: "shared" }],
     ["the Space default", { defaultScope: "shared" as const }],
-  ])("passes a shared scope from %s", async (_case, change) => {
+  ])("passes a shared scope from %s when captured", async (_case, change) => {
     const { deps, provider } = harness(change);
-    await retainRunConversation(deps, "run-1");
+    await retainRunConversation(deps, "run-1", [], {
+      connectionIdentity: "connection-1",
+      scope: "shared",
+      generation: 3,
+    });
     expect(provider.retainConversation).toHaveBeenCalledWith(
       expect.objectContaining({ scope: "shared" }),
       expect.any(Object),
     );
   });
+
+  it.each([
+    ["isolated", "shared"],
+    ["shared", "isolated"],
+  ] as const)(
+    "never widens captured %s under current %s authority",
+    async (scope, defaultScope) => {
+      const { deps, provider } = harness({ defaultScope });
+      await retainRunConversation(deps, "run-1", [], {
+        connectionIdentity: "connection-1",
+        scope,
+        generation: 3,
+      });
+      expect(provider.retainConversation).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ scope: "isolated", generation: 3 }),
+        expect.anything(),
+      );
+    },
+  );
 
   it("sends a message from another of the owner's bots under that bot's name", async () => {
     const { deps, provider } = fromBea();
@@ -960,15 +981,18 @@ describe("retainRunConversation", () => {
   it("purges the turn again when the thread was cleared during the retain", async () => {
     const { deps, provider } = harness({ generations: [3, 4] });
     await retainRunConversation(deps, "run-1");
-    expect(provider.purgeHistory).toHaveBeenCalledWith(
-      { botId: "bot-1", threadId: "thread-1", generations: [3] },
-      expect.any(Object),
-    );
+    expect(provider.purgeHistory).not.toHaveBeenCalled();
+    expect(deps.memoryProviders.removeRetiredHistory).toHaveBeenCalledWith(expect.any(Object), {
+      kind: "bot",
+      botId: "bot-1",
+      threadId: "thread-1",
+      generation: 3,
+    });
   });
 
   it("hands back the stored generation when the purge after a clear fails, so it runs again", async () => {
     const { deps, provider } = harness({ generations: [3, 4] });
-    provider.purgeHistory.mockResolvedValueOnce({ ok: false, error: "memory request failed: 503" });
+    deps.memoryProviders.removeRetiredHistory.mockResolvedValueOnce("retry");
     await expect(retainRunConversation(deps, "run-1")).resolves.toEqual({
       pending: {
         connectionIdentity: "connection-1",
@@ -1009,7 +1033,7 @@ describe("retainRunConversation", () => {
     expect(deps.jobs.cancel).not.toHaveBeenCalled();
   });
 
-  it("keeps a pruned chat’s pending turn in its original session and stops when connection, storage or scope changes", async () => {
+  it("keeps a pruned chat’s pending turn in its original session and stops when connection or storage changes", async () => {
     const { deps, provider, prisma } = harness({ generations: [4] });
     prisma.event.findFirst.mockResolvedValue(null);
     const target = {
@@ -1035,7 +1059,6 @@ describe("retainRunConversation", () => {
     await retainRunConversation(deps, "run-1", [], target);
     deps.memoryProviders.resolve.mockResolvedValue(configured);
     await retainRunConversation(deps, "run-1", [], { ...target, storage: "turn" });
-    await retainRunConversation(deps, "run-1", [], { ...target, scope: "shared" });
     expect(provider.retainConversation).toHaveBeenCalledOnce();
     await retainRunConversation(deps, "run-1", [], target);
     expect(provider.retainConversation).toHaveBeenCalledTimes(2);
@@ -1072,11 +1095,12 @@ describe("settleRetainedConversation", () => {
         ? { ...retained.pending!, token: undefined, unconfirmed: true as const }
         : retained.pending!;
       await expect(settleRetainedConversation(deps, "run-1", pending)).resolves.toEqual({
-        settled: !unconfirmed,
+        settled: true,
       });
-      expect(provider.purgeHistory).toHaveBeenCalledWith(
-        { botId: "bot-1", threadId: "thread-1", generations: [3] },
+      expect(provider.purgeHistory).not.toHaveBeenCalled();
+      expect(deps.memoryProviders.removeRetiredHistory).toHaveBeenCalledWith(
         expect.objectContaining({ spaceId: "space-1", botId: "bot-1" }),
+        { kind: "bot", botId: "bot-1", threadId: "thread-1", generation: 3 },
       );
     },
   );
@@ -1087,7 +1111,7 @@ describe("settleRetainedConversation", () => {
     source: { spaceId: "space-1", userId: "user-1", botId: "bot-1", threadId: "thread-1" },
   };
 
-  it("settles pre-upgrade retain cleanup with the saved trailing-slash identity", async () => {
+  it("does not use a pre-upgrade trailing-slash identity as cleanup authority", async () => {
     const baseUrl = "http://127.0.0.1:8888/";
     const legacy = createHash("sha256")
       .update(JSON.stringify(["version-1", baseUrl]))
@@ -1098,7 +1122,8 @@ describe("settleRetainedConversation", () => {
     prisma.run.findUnique.mockResolvedValueOnce(null as never);
     prisma.thread.findUnique.mockResolvedValueOnce(null as never);
     await settleRetainedConversation(deps, "run-1", { ...pending, connectionIdentity: legacy });
-    expect(provider.purgeHistory).toHaveBeenCalledTimes(1);
+    expect(provider.purgeHistory).not.toHaveBeenCalled();
+    expect(deps.memoryProviders.removeRetiredHistory).toHaveBeenCalledOnce();
   });
 
   it("purges a late turn after deleting the group has removed its run", async () => {
@@ -1110,9 +1135,10 @@ describe("settleRetainedConversation", () => {
     prisma.run.findUnique.mockResolvedValueOnce(null as never);
     prisma.thread.findUnique.mockResolvedValueOnce(null as never);
     await settleRetainedConversation(deps, "run-1", retained.pending!);
-    expect(provider.purgeHistory).toHaveBeenCalledWith(
-      { botId: "bot-1", threadId: "thread-1", generations: [3] },
+    expect(provider.purgeHistory).not.toHaveBeenCalled();
+    expect(deps.memoryProviders.removeRetiredHistory).toHaveBeenCalledWith(
       expect.objectContaining({ spaceId: "space-1", userId: "user-1" }),
+      { kind: "bot", botId: "bot-1", threadId: "thread-1", generation: 3 },
     );
   });
 
@@ -1139,8 +1165,8 @@ describe("settleRetainedConversation", () => {
     },
   );
 
-  it("keeps waiting while the provider is still storing the turn", async () => {
-    const { deps, provider } = harness({ generations: [4] });
+  it("keeps waiting while the provider is still storing the live turn", async () => {
+    const { deps, provider } = harness({ generations: [3] });
     provider.retainedConversationSettled.mockResolvedValueOnce({
       ok: true,
       value: { settled: false },
@@ -1167,10 +1193,13 @@ describe("settleRetainedConversation", () => {
     const { deps, provider } = harness(change);
     await settleRetainedConversation(deps, "run-1", pending);
     expect(provider.retainConversation).not.toHaveBeenCalled();
-    expect(provider.purgeHistory).toHaveBeenCalledWith(
-      { botId: "bot-1", threadId: "thread-1", generations: [3] },
-      expect.any(Object),
-    );
+    expect(provider.purgeHistory).not.toHaveBeenCalled();
+    expect(deps.memoryProviders.removeRetiredHistory).toHaveBeenCalledWith(expect.any(Object), {
+      kind: "bot",
+      botId: "bot-1",
+      threadId: "thread-1",
+      generation: 3,
+    });
   });
 
   it("purges a stored turn without asking the provider when there is no token", async () => {
@@ -1185,17 +1214,20 @@ describe("settleRetainedConversation", () => {
       settled: true,
     });
     expect(provider.retainedConversationSettled).not.toHaveBeenCalled();
-    expect(provider.purgeHistory).toHaveBeenCalledWith(
-      { botId: "bot-1", threadId: "thread-1", generations: [3] },
-      expect.any(Object),
-    );
+    expect(provider.purgeHistory).not.toHaveBeenCalled();
+    expect(deps.memoryProviders.removeRetiredHistory).toHaveBeenCalledWith(expect.any(Object), {
+      kind: "bot",
+      botId: "bot-1",
+      threadId: "thread-1",
+      generation: 3,
+    });
   });
 
   it("fails the job so it retries when the purge after a clear fails", async () => {
     const { deps, provider } = harness({ generations: [4] });
-    provider.purgeHistory.mockResolvedValueOnce({ ok: false, error: "memory request failed: 503" });
+    deps.memoryProviders.removeRetiredHistory.mockResolvedValueOnce("retry");
     await expect(settleRetainedConversation(deps, "run-1", pending)).rejects.toThrow(
-      "memory request failed: 503",
+      "Retired semantic history cleanup needs retry",
     );
   });
 });
@@ -1208,10 +1240,13 @@ describe("abandonRetainedConversation", () => {
       connectionIdentity: "connection-1",
       source: { spaceId: "space-1", userId: "user-1", botId: "bot-1", threadId: "thread-1" },
     });
-    expect(provider.purgeHistory).toHaveBeenCalledWith(
-      { botId: "bot-1", threadId: "thread-1", generations: [3] },
-      expect.any(Object),
-    );
+    expect(provider.purgeHistory).not.toHaveBeenCalled();
+    expect(deps.memoryProviders.removeRetiredHistory).toHaveBeenCalledWith(expect.any(Object), {
+      kind: "bot",
+      botId: "bot-1",
+      threadId: "thread-1",
+      generation: 3,
+    });
   });
 
   it("leaves the turn alone when its chat was not cleared", async () => {
@@ -1226,7 +1261,7 @@ describe("abandonRetainedConversation", () => {
 
   it("never fails: nothing checks again after giving up", async () => {
     const { deps, provider } = harness({ generations: [4] });
-    provider.purgeHistory.mockRejectedValueOnce(new Error("socket hang up"));
+    deps.memoryProviders.removeRetiredHistory.mockRejectedValueOnce(new Error("socket hang up"));
     await expect(
       abandonRetainedConversation(deps, "run-1", {
         generation: 3,

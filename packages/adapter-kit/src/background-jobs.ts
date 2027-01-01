@@ -44,6 +44,8 @@ export interface BackgroundJobPayloads {
   "history.compact": { threadId: string; userId?: string };
   /** Retry a failed post-clear purge without relying on deleted thread/run rows. */
   "memory.purge-history": z.infer<typeof memoryPurge>;
+  /** Resolve deletion authority from the immutable historical origin, never the job payload. */
+  "memory.remove-retired-history": { originId: string };
   /**
    * `messageIds`: what the person sent while the run worked, which the run also answered.
    * `pending`: cleanup captured before submission. `unconfirmed` keeps checking through the
@@ -347,6 +349,7 @@ const payloadSchemas = {
     userId: z.string().min(1).optional(),
   }),
   "memory.purge-history": memoryPurge,
+  "memory.remove-retired-history": z.object({ originId: z.string().min(1) }).strict(),
   "memory.submit-turn": memorySubmission,
   "memory.retain-turn": z.object({
     runId: z.string().min(1),

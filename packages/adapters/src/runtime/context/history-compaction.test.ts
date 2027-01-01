@@ -417,6 +417,7 @@ function compactionHarness(
     async (): Promise<SemanticMemoryResponse> => ({ ok: true, value: undefined }),
   );
   const memoryProviders = {
+    removeRetiredHistory: vi.fn(async () => "removed" as const),
     resolve: vi.fn(async () =>
       memoryConfig
         ? {
@@ -947,9 +948,10 @@ describe("compactHistory", () => {
       }),
       expect.any(Object),
     );
-    expect(harness.purgeHistory).toHaveBeenCalledWith(
-      { botId: "bot-1", threadId: "thread-1", generations: [0] },
-      expect.any(Object),
+    expect(harness.purgeHistory).not.toHaveBeenCalled();
+    expect(harness.memoryProviders.removeRetiredHistory).toHaveBeenCalledWith(
+      expect.objectContaining({ threadId: "thread-1" }),
+      { kind: "bot", botId: "bot-1", threadId: "thread-1", generation: 0 },
     );
   });
 
@@ -962,7 +964,9 @@ describe("compactHistory", () => {
       harness.thread.historyCompactionGeneration = 1;
       return { ok: true, value: undefined };
     });
-    harness.purgeHistory.mockRejectedValueOnce(new Error("provider unavailable"));
+    harness.memoryProviders.removeRetiredHistory.mockRejectedValueOnce(
+      new Error("provider unavailable"),
+    );
     const sink = createTestSink();
     installLogger(createLogger({ service: "rakazo-worker", sinks: [sink] }));
 

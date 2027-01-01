@@ -43,6 +43,7 @@ import {
   createRunSandbox,
   drainRunAttempts,
   emailProviderConfigFromEnv,
+  expireRetiredBotMemoryCredentials,
   GraphileJobPublisher,
   homeCacheSweeper,
   homeStorageSweeper,
@@ -56,6 +57,7 @@ import {
   RunJobPublisher,
   RunStarter,
   RunWorkerHost,
+  recoverRetiredHistoryJobs,
   resolvePiSessionRoot,
   resolveSandboxProvider,
   runRuntimeEnvFromProcess,
@@ -335,6 +337,7 @@ async function main() {
 
   let lastTriggerRenewAt = 0;
 
+  const pruneDeadJobs = inMemoryJobs ? undefined : createDeadJobPruner(pool);
   const reconciler = createRunReconciler(
     {
       analytics,
@@ -358,7 +361,13 @@ async function main() {
           ),
       reconcileHomeCache: homeCacheSweeper(home, { pool, sandbox, signal: shutdown.signal }),
       reconcileHomeStorage: homeStorageSweeper(home, shutdown.signal),
-      reconcileDeadJobs: inMemoryJobs ? undefined : createDeadJobPruner(pool),
+      reconcileDeadJobs: async () => {
+        if (pruneDeadJobs) {
+          await bestEffort("recover retired history jobs", recoverRetiredHistoryJobs(prisma));
+          await pruneDeadJobs();
+        }
+        await expireRetiredBotMemoryCredentials(prisma);
+      },
       reconcileAbandonedWorkers: inMemoryJobs ? undefined : createAbandonedWorkerSweeper(pool),
       reconcileAppTriggers: appTriggers
         ? async () => {

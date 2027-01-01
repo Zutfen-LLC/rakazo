@@ -44,17 +44,20 @@ const owned = () => ({ findUnique: vi.fn(async () => owner) });
 const unpaused = () => ({ findUnique: vi.fn(async () => ({ pausedAt: null })) });
 const missing = () => ({ findUnique: vi.fn(async () => null) });
 
-it("runs post-clear memory purge as its captured tenant after source rows are deleted", async () => {
-  const purgeHistory = vi.fn(async () => {
+it("quarantines legacy cleanup as its captured tenant without opening the current provider", async () => {
+  const resolve = vi.fn(async () => ({
+    provider: {
+      connectionIdentity: "connection-1",
+      purgeHistory: vi.fn(async () => ({ ok: true })),
+    },
+  }));
+  const createMany = vi.fn(async () => {
     expect(currentDbContext()).toEqual({ kind: "tenant", ...owner });
-    return { ok: true };
+    return { count: 2 };
   });
   const handlers = createBackgroundJobHandlers({
-    memoryProviders: {
-      resolve: vi.fn(async () => ({
-        provider: { connectionIdentity: "connection-1", purgeHistory },
-      })),
-    },
+    prisma: { legacyMemoryHistoryCleanup: { createMany } },
+    memoryProviders: { resolve },
   } as unknown as Parameters<typeof createBackgroundJobHandlers>[0]);
   await handlers["memory.purge-history"]({
     ...owner,
@@ -63,7 +66,16 @@ it("runs post-clear memory purge as its captured tenant after source rows are de
     generations: [2, 3],
     connectionIdentity: "connection-1",
   });
-  expect(purgeHistory).toHaveBeenCalledOnce();
+  expect(resolve).not.toHaveBeenCalled();
+  expect(createMany).toHaveBeenCalledExactlyOnceWith({
+    data: [2, 3].map((generation) => ({
+      spaceId: owner.spaceId,
+      botId: "bot-1",
+      threadId: "deleted-thread",
+      generation,
+    })),
+    skipDuplicates: true,
+  });
 });
 
 describe("createBackgroundJobHandlers", () => {
@@ -504,6 +516,7 @@ describe("memory.retain-turn", () => {
     connectionIdentity: "connection-1",
     source: { ...owner, botId: "bot-1", threadId: "thread-1" },
   };
+  const target = { connectionIdentity: "connection-1", scope: "isolated" as const, generation: 3 };
   const retainTurn = (runExists = true) => {
     const jobs = {
       enqueue: vi.fn(async (_job: BackgroundJob) => undefined),
@@ -523,7 +536,12 @@ describe("memory.retain-turn", () => {
       secretStore: {} as unknown as EncryptedSecretStore,
       memoryProviders: { resolve: vi.fn(async () => null) },
     });
-    return { jobs, run, handle: handlers["memory.retain-turn"] };
+    return {
+      jobs,
+      run,
+      handle: handlers["memory.retain-turn"],
+      submit: handlers["memory.submit-turn"],
+    };
   };
 
   it("uses the captured source tenant when group deletion removed the run", async () => {
@@ -551,9 +569,9 @@ describe("memory.retain-turn", () => {
     vi.mocked(retainRunConversation).mockResolvedValueOnce({
       pending: { ...identity, token: "op-1", generation: 3 },
     });
-    const { jobs, handle } = retainTurn();
+    const { jobs, submit } = retainTurn();
     const before = Date.now();
-    await handle({ runId: "run-1", messageIds: ["m-1"] });
+    await submit({ runId: "run-1", messageIds: ["m-1"], target });
     expect(jobs.enqueue).toHaveBeenCalledWith(
       expect.objectContaining({
         name: "memory.retain-turn",
@@ -583,7 +601,7 @@ describe("memory.retain-turn", () => {
   });
 
   it("keeps the confirmed token when a canceled slow recovery requeues itself", async () => {
-    const { jobs, handle } = retainTurn();
+    const { jobs, handle, submit } = retainTurn();
     const durable = new Map<string, BackgroundJob>();
     jobs.enqueue.mockImplementation(async (job) => {
       durable.set(job.replaceKey!, job);
@@ -605,7 +623,7 @@ describe("memory.retain-turn", () => {
     vi.mocked(retainRunConversation).mockResolvedValueOnce({
       pending: { ...identity, generation: 3, token: "op-1" },
     });
-    await handle({ runId: "run-1" });
+    await submit({ runId: "run-1", target });
     expect(jobs.cancel).toHaveBeenCalledWith(recovery.replaceKey);
     expect(durable.has(recovery.replaceKey!)).toBe(false);
     slow.resolve({ settled: false });
@@ -619,12 +637,12 @@ describe("memory.retain-turn", () => {
   });
 
   it("preserves recovery when the confirmed handoff cannot be queued", async () => {
-    const { jobs, handle } = retainTurn();
+    const { jobs, submit } = retainTurn();
     vi.mocked(retainRunConversation).mockResolvedValueOnce({
       pending: { ...identity, generation: 3, token: "op-1" },
     });
     jobs.enqueue.mockRejectedValueOnce(new Error("queue unavailable"));
-    await expect(handle({ runId: "run-1" })).rejects.toThrow("queue unavailable");
+    await expect(submit({ runId: "run-1", target })).rejects.toThrow("queue unavailable");
     expect(jobs.cancel).not.toHaveBeenCalled();
   });
 
@@ -653,7 +671,7 @@ describe("memory.retain-turn", () => {
   });
 
   it.each([
-    ["a new turn is stored at once", {}],
+    ["a legacy submission lacks a captured connection", {}],
     [
       "a pending turn settles",
       { pending: { ...identity, token: "op-1", generation: 3, checks: 4 } },
