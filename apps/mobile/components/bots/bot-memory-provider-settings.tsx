@@ -31,7 +31,9 @@ export function BotMemoryProviderSettings({ botId }: { botId: string }) {
   const { t } = useLingui();
   const read = formRead(rpcQuery("memory/botProviderConfig", { botId }));
   const config = useScreenQuery(read, { onForeground: false });
-  const providers = useScreenQuery(rpcQuery("memory/providers"), { enabled: config.isSuccess });
+  const providers = useScreenQuery(rpcQuery("memory/providers", { scope: "bot" }), {
+    enabled: config.isSuccess,
+  });
   const save = useSave({
     sensitive: true,
     save: (input: BotMemorySaveInput, send) => send("memory/saveBotProviderConfig", input),

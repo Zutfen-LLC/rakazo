@@ -1,4 +1,4 @@
-import { generateKeyPairSync, randomUUID } from "node:crypto";
+import { createHash, generateKeyPairSync, randomUUID } from "node:crypto";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { createRouterClient } from "@orpc/server";
@@ -250,7 +250,9 @@ describePostgres("principal-bound bot memory configuration", () => {
       });
       const before = await configRow(firstBot);
       expect(before).toMatchObject({
-        principalBinding: `${tenantId}:${principalA}`,
+        principalBinding: createHash("sha256")
+          .update(JSON.stringify(["engram", `${tenantId}:${principalA}`]))
+          .digest("hex"),
         secretId: expect.any(String),
       });
       const callsBeforeStale = calls.length;

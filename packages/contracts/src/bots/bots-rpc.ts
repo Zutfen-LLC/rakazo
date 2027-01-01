@@ -279,7 +279,9 @@ export const botsRpc = {
       .output(BotMemoryProviderConfigSchema),
 
     /** Connection form catalog. Bot-only entries cannot be used at Space or account scope. */
-    providers: oc.output(z.array(MemoryProviderDescriptorSchema)),
+    providers: oc
+      .input(z.object({ scope: z.literal("bot") }).optional())
+      .output(z.array(MemoryProviderDescriptorSchema)),
     connectProvider: oc
       .input(
         settingsScopeInput.extend({

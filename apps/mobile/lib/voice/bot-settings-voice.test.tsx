@@ -597,7 +597,7 @@ describe("bot settings device voice menu", () => {
       botId: "bot-fixture",
     });
     expect(container.querySelector('[aria-label="Bot memory provider"]')).toBeNull();
-    expect(mocks.botMemory).not.toHaveBeenCalledWith("memory/providers", undefined);
+    expect(mocks.botMemory).not.toHaveBeenCalledWith("memory/providers", { scope: "bot" });
   });
 
   it("adds a colleague only after confirming the Space and email", async () => {

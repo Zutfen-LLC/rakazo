@@ -299,7 +299,9 @@ export function memoryRoutes(ctx: RouterContext) {
           return result;
         },
       ),
-      providers: authed.memory.providers.handler(() => memoryProviderDescriptors("bot")),
+      providers: authed.memory.providers.handler(({ input }) =>
+        memoryProviderDescriptors(input?.scope),
+      ),
       connectProvider: authed.memory.connectProvider.handler(async ({ context, input }) => {
         const result = await persistMemoryProviderConfig(deps, context.actor, input);
         await memoryChanged(context.actor, input?.scope);

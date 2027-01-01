@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import type {
   AdapterContext,
   DurableMemoryScope,
@@ -21,8 +22,11 @@ import {
   ACCOUNT_MEMORY_PROVIDER_KIND,
   isUnreadableAccountMemoryProvider,
   loadAccountMemoryProvider,
+  openAccountMemoryProvider,
 } from "./account-memory-provider.js";
 import { guardBotMemoryProvider } from "./bot-memory-generation.js";
+import type { HistoryCleanupResult, HistoryCleanupTarget } from "./memory-history-origin.js";
+import { removeRetiredMemoryHistory } from "./memory-history-origin.js";
 import type { MemoryProviderDefinition } from "./memory-provider-descriptor.js";
 import { memoryConnectionIdentity } from "./memory-provider-descriptor.js";
 import {
@@ -66,11 +70,8 @@ export interface MemoryProviderResolver {
   hasNonRetainingProfile?(spaceId: string, botId: string): Promise<boolean>;
   removeRetiredHistory?(
     context: AdapterContext,
-    target:
-      | { kind: "origin"; originId: string }
-      | { kind: "bot" | "group-member"; botId: string; threadId: string }
-      | { kind: "group"; memberBotIds: string[]; threadId: string },
-  ): Promise<"removed" | "blocked" | "unknown" | "retry" | "no_origin">;
+    target: HistoryCleanupTarget,
+  ): Promise<HistoryCleanupResult>;
 }
 
 function memoryProviderAdapter(provider: string): MemoryProviderDefinition {
@@ -98,12 +99,17 @@ export function memoryProviderIsBotOnly(provider: string): boolean {
 }
 
 /** Matches the stored principal reservation without persisting its raw tenant/principal pair. */
-export function memoryProviderPrincipalBinding(provider: string, preparedSettings: Record<string, string>) {
+export function memoryProviderPrincipalBinding(
+  provider: string,
+  preparedSettings: Record<string, string>,
+) {
   const adapter = knownBotOnlyMemoryProvider(provider);
   if (!adapter) return undefined;
   const binding = adapter.principalBinding?.(preparedSettings);
   if (!binding) throw new Error("The memory provider principal could not be bound.");
-  return createHash("sha256").update(JSON.stringify([provider, binding])).digest("hex");
+  return createHash("sha256")
+    .update(JSON.stringify([provider, binding]))
+    .digest("hex");
 }
 
 /** One line naming a saved connection, or nothing for a provider this build does not have. */
@@ -290,9 +296,12 @@ export async function findEffectiveMemoryProvider(
   spaceId: string,
   stored?: StoredSpaceConnection | null,
 ): Promise<EffectiveMemoryProvider | null> {
-  const own = stored === undefined ? await prisma.spaceMemoryConfig.findUnique({
-    where: { spaceId },
-  }) : stored;
+  const own =
+    stored === undefined
+      ? await prisma.spaceMemoryConfig.findUnique({
+          where: { spaceId },
+        })
+      : stored;
   if (own) {
     if (memoryProviderIsBotOnly(own.provider)) return null;
     const inlineSecret = (own as StoredSpaceConnection).secret;
@@ -436,6 +445,41 @@ export class SpaceMemoryProviderResolver implements MemoryProviderResolver {
     private readonly events?: MemoryChangeEvents,
   ) {}
 
+  removeRetiredHistory(context: AdapterContext, target: HistoryCleanupTarget) {
+    return removeRetiredMemoryHistory(
+      this.prisma,
+      context,
+      target,
+      async ({ provider, settings, secret, accountOwned }) => {
+        const adapter = accountOwned
+          ? knownMemoryProvider(provider)
+          : (knownBotOnlyMemoryProvider(provider) ?? knownMemoryProvider(provider));
+        const values = toStringRecord(settings);
+        if (!adapter || (adapter.requiresPrivateEndpoint(values) && !this.allowPrivateEndpoint))
+          return null;
+        try {
+          await adapter.revalidate?.(values);
+          const account = accountOwned
+            ? await openAccountMemoryProvider(this.secrets, secret)
+            : null;
+          if (
+            accountOwned &&
+            (!account ||
+              account.provider !== provider ||
+              !isDeepStrictEqual(account.settings, values))
+          )
+            return null;
+          const credentials =
+            account?.credentials ??
+            (await loadMemoryProviderCredentials(this.secrets, provider, secret));
+          return adapter.create(values, credentials);
+        } catch {
+          return null;
+        }
+      },
+    );
+  }
+
   async hasNonRetainingProfile(spaceId: string, botId: string): Promise<boolean> {
     const actor = currentDbContext();
     if (actor?.kind === "tenant" && actor.spaceId !== spaceId) return false;
@@ -466,10 +510,13 @@ export class SpaceMemoryProviderResolver implements MemoryProviderResolver {
         WHERE b.id = ${botId} AND b."spaceId" = ${spaceId}
       `;
     };
-    const [bot] = currentDbContext() ? await readSelection() : await runAsSystem("resolve the bot’s memory profile in its Space", readSelection);
+    const [bot] = currentDbContext()
+      ? await readSelection()
+      : await runAsSystem("resolve the bot’s memory profile in its Space", readSelection);
     if (!bot) return { kind: "disabled" } as const;
     const selection = bot.botConnection;
-    if (!selection || selection.mode === "INHERIT") return { kind: "inherit", stored: bot.spaceConnection } as const;
+    if (!selection || selection.mode === "INHERIT")
+      return { kind: "inherit", stored: bot.spaceConnection } as const;
     return runAsSystem("check activation and open the bot’s custom connection", async () => {
       if (
         selection.mode !== "CUSTOM" ||

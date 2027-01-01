@@ -28,6 +28,7 @@ import type { ApprovalCardOptions } from "../../approvals/approval-ask.js";
 import {
   approvalActionName,
   buildApprovalAskBlock,
+  MAX_APPROVAL_DETAIL_LENGTH,
   MAX_FETCH_URL_LENGTH,
   outgoingDraftForApproval,
 } from "../../approvals/approval-ask.js";
@@ -49,6 +50,7 @@ import { pagePaymentPrecheck, paysWithWallet } from "../../billing/spending-gate
 import { resolveBotWorkspacePath } from "../../computers/screens/computer-support.js";
 import { resumeDeviceInvocation } from "../../devices/execution/device-invocations.js";
 import { PHONE_APP_USAGE_TOOL } from "../../devices/tools/phone-app-usage.tool-definition.js";
+import { isNonRetainingMemoryProvider } from "../../memory/bot-memory-generation.js";
 import { reportBotMessageWait } from "../../messaging/bot-messages.js";
 import { businessChatRecipient } from "../../messaging/team-chat/team-chat-messaging.js";
 import { REPLY_BUSINESS_CHAT } from "../../messaging/team-chat/team-chat-tools.tool-definition.js";
@@ -91,6 +93,7 @@ import { SUGGEST_APPROVAL_RULE } from "./run-tools-approval-rules.js";
 import { emailApprovalPreview } from "./run-tools-email.js";
 import { callMediaTool } from "./run-tools-files.js";
 import { callPaidService } from "./run-tools-integrations.js";
+import { privateMemorySaveApproval } from "./run-tools-memory.js";
 import {
   USER_COMPUTER_TOOLS,
   userComputerCallRefusal,
@@ -154,6 +157,29 @@ export async function gateToolCall(
   let { connectorCall } = request;
   const { replayEffectToolName } = request;
   let { args, effectRequest } = request;
+  const privateSave = name === "save_memory" && isNonRetainingMemoryProvider(ctx.memory?.semantic);
+  if (privateSave) {
+    const direct =
+      ctx.source.ownerStartedRun &&
+      !ctx.source.messagingChannelRun &&
+      !ctx.thread.groupId &&
+      !ctx.thread.externalConversationId &&
+      run.userId === ctx.bot.userId &&
+      (run.trigger === "user" || run.trigger === "follow_up");
+    if (!direct)
+      return {
+        result: refusal("memory_save_not_authorized", "Save memory from the owner's direct chat."),
+      };
+    const binding = privateMemorySaveApproval(ctx, args);
+    if (!binding || binding.content.length > MAX_APPROVAL_DETAIL_LENGTH - 100)
+      return {
+        result: refusal(
+          "memory_save_invalid",
+          "Provide a short memory without secrets to approve.",
+        ),
+      };
+    effectRequest = binding;
+  }
   const viaConnector = !BUILTIN_AGENT_TOOL_NAMES.has(name);
   // Install config is immutable per route. Catalog calls use the resolved tool’s effect.
   const connectorTool = viaConnector ? (resolvedTool ?? ctx.tools.connector.get(name)) : undefined;
@@ -187,7 +213,7 @@ export async function gateToolCall(
     ? batch.actions
     : [approvalName, ...(attachesScreenshot ? ["computer_observe"] : [])];
   const explicitApproval =
-    toolRequiresExplicitApproval(name) || connectorTool?.explicitApproval === true;
+    privateSave || toolRequiresExplicitApproval(name) || connectorTool?.explicitApproval === true;
   const { toolDiscoveryRead, declaredReadOnlyFor, vettedReadFor, vettedRead } =
     await connectorReads(ctx, connectorCall, connectorTool, batch, approvalName, name);
   const personal = isPersonalCheckIn(run);
@@ -386,6 +412,10 @@ export async function gateToolCall(
             ),
           )
         : false));
+  if (privateSave && mode === "never" && nextApprovedTool !== name)
+    return {
+      result: refusal("memory_save_requires_approval", "This memory save requires approval."),
+    };
   const denied = approvalResolved.decision === "deny";
   const plan = planActionGate({
     resolved: approvalResolved,
@@ -652,7 +682,13 @@ export async function gateToolCall(
   const card = {
     ...(emailPreview ? { emailPreview } : {}),
     reviewReason,
-    summary: request.fleetSummary,
+    summary: privateSave
+      ? {
+          title: "Save this memory?",
+          lines: [(effectRequest as { content: string }).content],
+          onceOnly: true,
+        }
+      : request.fleetSummary,
     batch: connectorTool?.batch,
     // A standing rule from this card would allow attachments without changing screen permissions,
     // or whitelist a broad shell wrapper/subshell or arbitrary Python execution in browser_run.

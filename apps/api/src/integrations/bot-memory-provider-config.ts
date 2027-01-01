@@ -5,6 +5,7 @@ import {
   botMemoryPublicSettings,
   loadMemoryProviderCredentials,
   MemoryProviderPrivateEndpointRequiredError,
+  memoryProviderPrincipalBinding,
   toStringRecord,
 } from "@rakazo/adapters";
 import type { Actor, RpcInput } from "@rakazo/contracts";
@@ -202,7 +203,7 @@ async function prepareBotConnection(
         "This deployment does not allow private memory endpoints.",
       );
     }
-    const principalBinding = adapter.principalBinding?.(prepared.settings);
+    const principalBinding = memoryProviderPrincipalBinding(input.provider, prepared.settings);
     const unchanged =
       reuse &&
       Object.keys(prepared.credentials).length === Object.keys(credentials).length &&

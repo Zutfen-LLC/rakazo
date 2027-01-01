@@ -20,7 +20,7 @@ export function BotMemoryProviderSettings({ botId }: { botId: string }) {
   const read = queries.memory.botProviderConfig.queryOptions({ input: { botId } });
   const config = useQuery({ ...read, gcTime: 0 });
   const providers = useQuery({
-    ...queries.memory.providers.queryOptions(),
+    ...queries.memory.providers.queryOptions({ input: { scope: "bot" } }),
     enabled: config.isSuccess,
   });
   const save = useSave({
