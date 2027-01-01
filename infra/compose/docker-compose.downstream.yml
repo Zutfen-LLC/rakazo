@@ -1,0 +1,16 @@
+x-downstream-app: &downstream-app
+  image: ${RAKAZO_IMAGE:?Set the downstream app image}:${RAKAZO_IMAGE_TAG:?Set the exact downstream app tag}
+  pull_policy: never
+
+services:
+  migrate: *downstream-app
+  api: *downstream-app
+  worker: *downstream-app
+  web: *downstream-app
+  supervisor:
+    <<: *downstream-app
+    environment:
+      RAKAZO_COMPUTER_IMAGE: ${RAKAZO_COMPUTER_IMAGE:?Set the local computer image}:${RAKAZO_COMPUTER_IMAGE_TAG:?Set the exact computer tag}
+  computer:
+    image: ${RAKAZO_COMPUTER_IMAGE:?Set the local computer image}:${RAKAZO_COMPUTER_IMAGE_TAG:?Set the exact computer tag}
+    pull_policy: never

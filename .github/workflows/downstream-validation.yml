@@ -23,6 +23,7 @@ jobs:
       - uses: ./.github/actions/setup-workspace
         with:
           prisma: "true"
+      - run: bash infra/compose/downstream-config.smoke.sh
       - run: pnpm checks
       - run: pnpm lint --compare-base
       - run: pnpm check --affected
