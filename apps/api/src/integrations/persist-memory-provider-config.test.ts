@@ -132,6 +132,29 @@ function connectionInput(mode: "cloud" | "local", baseUrl?: string) {
 }
 
 describe("persistMemoryProviderConfig", () => {
+  it.each(["space", "account"] as const)(
+    "does not connect a bot-only provider as %s memory",
+    async (scope) => {
+      const { deps } = makeDeps();
+      const classifySettings = vi.fn();
+      const prepareConnection = vi.fn();
+      await expect(
+        persistMemoryProviderConfig({ ...deps, classifySettings, prepareConnection }, actor, {
+          scope,
+          provider: "engram",
+          settings: { baseUrl: "https://memory.example.test" },
+          credentials: { apiKey: "eng_fixture_secret" },
+          defaultMemoryScope: "isolated",
+        }),
+      ).rejects.toMatchObject({
+        code: "BAD_REQUEST",
+        message: "This memory provider requires a bot connection.",
+      });
+      expect(classifySettings).not.toHaveBeenCalled();
+      expect(prepareConnection).not.toHaveBeenCalled();
+      expect(deps.secrets.put).not.toHaveBeenCalled();
+    },
+  );
   it("keeps a provider that connected after an empty Space settings read", async () => {
     const { deps, upsert } = makeDeps({ existing: { id: "cfg-new", secretId: "secret-newer" } });
     const settings = { mode: "cloud", baseUrl: "https://api.supermemory.ai" };

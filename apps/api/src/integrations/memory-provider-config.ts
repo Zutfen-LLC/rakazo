@@ -13,6 +13,7 @@ import {
   MemoryProviderPrivateEndpointRequiredError,
   memoryProviderConnectionLabel,
   memoryProviderCredentialTarget,
+  memoryProviderIsBotOnly,
   memoryProviderRequiresPrivateEndpoint,
   prepareMemoryProviderConnection,
   spaceMemoryConnection,
@@ -308,6 +309,11 @@ async function saveMemoryProviderConnection(
         defaultMemoryScope: MemoryScope;
       },
 ) {
+  if (memoryProviderIsBotOnly(input.provider)) {
+    throw new ORPCError("BAD_REQUEST", {
+      message: "This memory provider requires a bot connection.",
+    });
+  }
   let prepared: Awaited<ReturnType<typeof prepareMemoryProviderConnection>>;
   try {
     assertMemoryProviderSettings(input.provider, input.settings);

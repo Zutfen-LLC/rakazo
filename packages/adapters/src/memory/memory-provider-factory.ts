@@ -16,7 +16,12 @@ import {
   loadAccountMemoryProvider,
 } from "./account-memory-provider.js";
 import type { MemoryProviderDefinition } from "./memory-provider-descriptor.js";
-import { knownMemoryProvider, memoryProviders } from "./memory-providers.js";
+import {
+  botMemoryProviders,
+  knownBotOnlyMemoryProvider,
+  knownMemoryProvider,
+  memoryProviders,
+} from "./memory-providers.js";
 
 export { MemoryProviderPrivateEndpointRequiredError } from "../providers/memory/serenity/serenity-memory-provider.js";
 
@@ -53,19 +58,21 @@ function memoryProviderAdapter(provider: string): MemoryProviderDefinition {
 }
 
 /** Every provider's settings form, in the order a Space picks from; the first is offered first. */
-export function memoryProviderDescriptors(): MemoryProviderDescriptor[] {
-  return Object.entries(memoryProviders).map(
-    ([
-      id,
-      {
-        settings: { displayName, fields },
-      },
-    ]) => ({
-      id,
-      displayName,
-      fields,
-    }),
-  );
+export function memoryProviderDescriptors(
+  scope: "space" | "bot" = "space",
+): MemoryProviderDescriptor[] {
+  const providers =
+    scope === "bot" ? { ...memoryProviders, ...botMemoryProviders } : memoryProviders;
+  return Object.entries<MemoryProviderDefinition>(providers).map(([id, definition]) => ({
+    id,
+    displayName: definition.settings.displayName,
+    fields: definition.settings.fields,
+    ...(definition.botOnly && { botOnly: definition.botOnly }),
+  }));
+}
+
+export function memoryProviderIsBotOnly(provider: string): boolean {
+  return knownBotOnlyMemoryProvider(provider) !== undefined;
 }
 
 /** One line naming a saved connection, or nothing for a provider this build does not have. */
@@ -234,6 +241,7 @@ export async function findEffectiveMemoryProvider(
     where: { spaceId },
   });
   if (own) {
+    if (memoryProviderIsBotOnly(own.provider)) return null;
     const inlineSecret = (
       own as { secret?: { id: string; ciphertext: string; accountRefusedAt?: Date | null } }
     ).secret;
@@ -269,7 +277,7 @@ export async function findEffectiveMemoryProvider(
     getLogger().warn("Account memory provider could not be read", { error });
     return null;
   });
-  if (!account) return null;
+  if (!account || memoryProviderIsBotOnly(account.provider)) return null;
   const credentials = Object.entries(account.credentials).sort(([a], [b]) => a.localeCompare(b));
   return {
     provider: account.provider,

@@ -1,4 +1,5 @@
 import { cauraMemory } from "../providers/memory/caura/caura-memory.js";
+import { engramMemory } from "../providers/memory/engram/engram-memory.js";
 import { hindsightMemory } from "../providers/memory/hindsight/hindsight-memory.js";
 import { honchoMemory } from "../providers/memory/honcho/honcho-memory.js";
 import { mnemoverseMemory } from "../providers/memory/mnemoverse/mnemoverse-memory.js";
@@ -20,7 +21,18 @@ export const memoryProviders = {
   caura: withNoteIndex(cauraMemory),
 } satisfies Record<string, MemoryProviderDefinition>;
 
-/** An id this build has a memory provider for. Outside adapters a provider id is an opaque string. */
+// These definitions must never resolve from Space or account settings.
+export const botMemoryProviders = {
+  engram: engramMemory,
+} satisfies Record<string, MemoryProviderDefinition & { botOnly: true }>;
+
+export function knownBotOnlyMemoryProvider(id: string): MemoryProviderDefinition | undefined {
+  return Object.hasOwn(botMemoryProviders, id)
+    ? botMemoryProviders[id as keyof typeof botMemoryProviders]
+    : undefined;
+}
+
+/** An id this build has a Space memory provider for. Outside adapters a provider id is an opaque string. */
 export type MemoryProviderId = keyof typeof memoryProviders;
 
 export function knownMemoryProvider(id: string): MemoryProviderDefinition | undefined {

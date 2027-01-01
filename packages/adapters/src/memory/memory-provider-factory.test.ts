@@ -49,6 +49,11 @@ afterEach(() => {
 });
 
 describe("SpaceMemoryProviderResolver", () => {
+  it("ignores a bot-only provider on a Space record before opening its credential", async () => {
+    const { resolver, secrets } = resolverFor("fixture secret", { provider: "engram" });
+    await expect(resolver.resolve("space-1", { retryOnFailure: true })).resolves.toBeNull();
+    expect(secrets.load).not.toHaveBeenCalled();
+  });
   it("uses the Space owner's account connection when the Space has none of its own", async () => {
     const { resolver, prisma, secrets } = resolverFor(
       JSON.stringify({

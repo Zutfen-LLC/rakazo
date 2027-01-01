@@ -44,6 +44,15 @@ function form(id: string, saved?: Record<string, string>) {
 }
 
 describe("memory provider descriptors", () => {
+  it("describes Engram only for bot-bound configuration, without exposing binding fields", () => {
+    expect(memoryProviderDescriptors()).not.toContainEqual(
+      expect.objectContaining({ id: "engram" }),
+    );
+    const bot = memoryProviderDescriptors("bot").find(({ id }) => id === "engram");
+    expect(bot).toMatchObject({ botOnly: true, id: "engram" });
+    expect(MemoryProviderDescriptorSchema.strict().safeParse(bot).success).toBe(true);
+    expect(bot?.fields.map(({ key }) => key)).toEqual(["baseUrl", "apiKey", "workspace", "teamId"]);
+  });
   it("lists the providers in the order a Space picks from", () => {
     expect(descriptors.map((entry) => entry.id)).toEqual([
       "supermemory",
