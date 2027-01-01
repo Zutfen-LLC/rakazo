@@ -4,7 +4,7 @@ cd "$(dirname "$0")"
 
 render() {
   env -i PATH="$PATH" HOME="$HOME" \
-    POSTGRES_PASSWORD=fixture-owner POSTGRES_APP_PASSWORD=fixture-app \
+    POSTGRES_PASSWORD=fixture-owner POSTGRES_APP_PASSWORD=fixture-app POSTGRES_APP_USER="$4" \
     SANDBOX_SUPERVISOR_TOKEN=fixture-supervisor SCREEN_PROXY_SECRET=fixture-screens \
     RAKAZO_IMAGE="$1" RAKAZO_IMAGE_TAG=sha-fixture-app \
     RAKAZO_COMPUTER_IMAGE=rakazo-test/computer RAKAZO_COMPUTER_IMAGE_TAG=sha-fixture-computer \
@@ -14,10 +14,10 @@ render() {
       -f docker-compose.downstream.yml config --format json
 }
 
-for limits in '0 0' '5 3'; do
-  read -r user_limit space_limit <<< "$limits"
-  render rakazo-test/app "$user_limit" "$space_limit" |
-    jq -e --arg user "$user_limit" --arg space "$space_limit" '
+for settings in '0 0 rakazo_runtime' '5 3 rakazo_app'; do
+  read -r user_limit space_limit runtime <<< "$settings"
+  render rakazo-test/app "$user_limit" "$space_limit" "$runtime" |
+    jq -e --arg user "$user_limit" --arg space "$space_limit" --arg runtime "$runtime" '
       .services as $s |
       (all(["api", "web", "worker", "migrate", "supervisor"][];
         $s[.].image == "rakazo-test/app:sha-fixture-app" and $s[.].pull_policy == "never")) and
@@ -26,8 +26,12 @@ for limits in '0 0' '5 3'; do
       $s.supervisor.environment.RAKAZO_COMPUTER_IMAGE == $s.computer.image and
       ($s | has("updater") | not) and
       $s.migrate.environment.DATABASE_MIGRATION_URL == "postgres://rakazo:fixture-owner@postgres:5432/rakazo" and
+      $s.migrate.environment.RAKAZO_COMPOSE_RUNTIME_ROLE == $runtime and
+      $s.postgres.environment.POSTGRES_APP_USER == $runtime and
+      $s.postgres.configs[0].target == "/docker-entrypoint-initdb.d/10-rakazo-fresh-roles.sql" and
+      (all(["api", "worker", "migrate"][]; $s[.].environment.DATABASE_URL ==
+        ("postgres://" + $runtime + ":fixture-app@postgres:5432/rakazo"))) and
       (all(["api", "worker"][]; $s[.].environment |
-        .DATABASE_URL == "postgres://rakazo_app:fixture-app@postgres:5432/rakazo" and
         .SANDBOX_MAX_COMPUTERS_PER_USER == $user and
         .RAKAZO_LOCAL_MODELS == "fixture-model" and
         .RAKAZO_LOCAL_MODELS_URL == "https://inference.example.invalid/v1")) and
@@ -36,7 +40,7 @@ for limits in '0 0' '5 3'; do
       $s.worker.depends_on.api.condition == "service_healthy"'
 done
 
-if refusal=$(render '' 0 0 2>&1); then
+if refusal=$(render '' 0 0 rakazo_app 2>&1); then
   printf 'Missing downstream app image was accepted\n' >&2
   exit 1
 fi

@@ -2,10 +2,31 @@ x-downstream-app: &downstream-app
   image: ${RAKAZO_IMAGE:?Set the downstream app image}:${RAKAZO_IMAGE_TAG:?Set the exact downstream app tag}
   pull_policy: never
 
+x-downstream-db: &downstream-db
+  DATABASE_URL: postgres://${POSTGRES_APP_USER:-rakazo_app}:${POSTGRES_APP_PASSWORD:?Set POSTGRES_APP_PASSWORD in .env}@postgres:5432/${POSTGRES_DB:-rakazo}
+
+configs:
+  downstream_fresh_roles:
+    file: ./downstream-fresh-roles.sql
+
 services:
-  migrate: *downstream-app
-  api: *downstream-app
-  worker: *downstream-app
+  postgres:
+    environment:
+      POSTGRES_APP_USER: ${POSTGRES_APP_USER:-rakazo_app}
+    configs:
+      - source: downstream_fresh_roles
+        target: /docker-entrypoint-initdb.d/10-rakazo-fresh-roles.sql
+  migrate:
+    <<: *downstream-app
+    environment:
+      <<: *downstream-db
+      RAKAZO_COMPOSE_RUNTIME_ROLE: ${POSTGRES_APP_USER:-rakazo_app}
+  api:
+    <<: *downstream-app
+    environment: *downstream-db
+  worker:
+    <<: *downstream-app
+    environment: *downstream-db
   web: *downstream-app
   supervisor:
     <<: *downstream-app
