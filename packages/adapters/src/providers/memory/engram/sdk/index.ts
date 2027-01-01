@@ -12,8 +12,10 @@ export type {
   ConflictResolutionResponse,
   FeedbackRequest,
   FeedbackResponse,
+  HTTPValidationError,
   ItemMetadataPatchRequest,
   OperationInfo,
+  PrivacyRecallCapability,
   PrivacyRecallEnvelope,
   PrivacyRecallRequest,
   PrivacyRecallResponse,
@@ -41,7 +43,6 @@ export {
   EngramServerError,
   EngramValidationError,
   errorForResponse,
-  parseRetryAfter,
 } from "./errors.js";
 export type {
   FeedbackRateLimitBody,

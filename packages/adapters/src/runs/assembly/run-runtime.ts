@@ -62,6 +62,7 @@ import {
   deploymentModelUsageLookup,
   resolveDeploymentModel,
 } from "../../models/deployment-model.js";
+import { mcpPrivateEndpointAllowed } from "../../network/local-service-endpoint.js";
 import { ExpoPushProvider } from "../../notifications/expo-push.js";
 import { createPageRevisions } from "../../pages/page-revision.js";
 import { paidServicesProviderId } from "../../payments/paid-services-factory.js";
@@ -201,7 +202,7 @@ export function runRuntimeEnvFromProcess(source: NodeJS.ProcessEnv): RunRuntimeE
       .map((value) => value.trim())
       .filter(Boolean),
     mcpStdio: mcpStdioOptionsFromEnv(source),
-    mcpAllowPrivateEndpoint: source.MCP_ALLOW_PRIVATE_ENDPOINT === "true",
+    mcpAllowPrivateEndpoint: mcpPrivateEndpointAllowed(source),
     mcpOAuthDefaultClients: parseMcpOAuthDefaultClients(source.MCP_OAUTH_DEFAULT_CLIENTS),
     pipedreamClientId: optionalEnv(source.PIPEDREAM_CLIENT_ID),
     pipedreamClientSecret: optionalEnv(source.PIPEDREAM_CLIENT_SECRET),

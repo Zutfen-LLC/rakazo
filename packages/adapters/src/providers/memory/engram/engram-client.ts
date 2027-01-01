@@ -82,6 +82,7 @@ export async function pinEngramOrigin(
     trust?: LocalServiceTrust;
     signal?: AbortSignal;
     awaitLookup?: boolean;
+    resolveHostname?: import("../../../network/network-address.js").ResolveHostname;
   },
 ) {
   requireOrigin(baseUrl);

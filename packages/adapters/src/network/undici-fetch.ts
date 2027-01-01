@@ -24,6 +24,16 @@ export const dispatcherFetch = (async (input: RequestInfo | URL, init?: RequestI
   return responseForGlobalRealm(response as object);
 }) as unknown as typeof globalThis.fetch;
 
+export function guardedDispatcherFetch(
+  url: URL,
+  init: RequestInit,
+  dispatcher: Dispatcher,
+  guard?: () => void,
+): Promise<Response> {
+  const request = { ...init, dispatcher: withDispatchGuard(dispatcher, guard) };
+  return dispatcherFetch(url, request);
+}
+
 const HOP_BY_HOP_HEADERS = new Set([
   "connection",
   "keep-alive",

@@ -36,7 +36,7 @@ import { createCheckedProxyDispatcher } from "../network/proxy-dispatcher.js";
 import {
   dispatcherFetch,
   fetchPairedWithDispatcher,
-  withDispatchGuard,
+  guardedDispatcherFetch,
 } from "../network/undici-fetch.js";
 import { mcpToolAppResourceUri, mcpToolVisibleToModel } from "./mcp-app.js";
 import type { McpCallAsker } from "./mcp-elicitation.js";
@@ -726,12 +726,7 @@ export function createSafeRemoteFetch(
         if (firstHop) beforeSend?.();
         try {
           const response = usePackageFetch
-            ? await dispatcherFetch(url, {
-                ...hopInit,
-                dispatcher: withDispatchGuard(dispatcher, dispatchGuard),
-              } as RequestInit & {
-                dispatcher: ReturnType<typeof withDispatchGuard>;
-              })
+            ? await guardedDispatcherFetch(url, hopInit, dispatcher, dispatchGuard)
             : await withPinnedDnsLookup(url.hostname, addresses, () =>
                 baseFetch!(url, requestInitWithHost(url, hopInit)),
               );
@@ -794,10 +789,7 @@ export function createPrivateNetworkFetch(
     try {
       const requestInit = { ...init, redirect: "manual" as const };
       response = usePackageFetch
-        ? await dispatcherFetch(url, {
-            ...requestInit,
-            dispatcher: withDispatchGuard(dispatcher, dispatchGuard),
-          } as RequestInit & { dispatcher: ReturnType<typeof withDispatchGuard> })
+        ? await guardedDispatcherFetch(url, requestInit, dispatcher, dispatchGuard)
         : await withPinnedDnsLookup(url.hostname, addresses, () =>
             baseFetch!(url, requestInitWithHost(url, requestInit)),
           );

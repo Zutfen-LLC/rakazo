@@ -93,6 +93,10 @@ function isAlwaysBlockedAddress(address: string): boolean {
   return isCloudMetadataAddress(address) || isLinkLocalAddress(address);
 }
 
+export function mcpPrivateEndpointAllowed(source: NodeJS.ProcessEnv): boolean {
+  return source.MCP_ALLOW_PRIVATE_ENDPOINT === "true";
+}
+
 /** Saved settings: only a server confirmed public is saved as public; older saves stay private. */
 export function localServiceTrust(settings: Record<string, string>): LocalServiceTrust {
   return settings.endpointTrust === "public" ? "public" : "private";

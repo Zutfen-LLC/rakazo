@@ -18,6 +18,7 @@
 // * No logging of any kind — in particular the API key never reaches logs,
 //   errors, or exception messages.
 
+import { parseRetryAfter } from "@rakazo/core";
 import type {
   ConflictResolution,
   ConflictResolutionResponse,
@@ -38,7 +39,7 @@ import type {
   VerifyRequest,
 } from "./contract.gen.js";
 import { OPERATIONS } from "./contract.gen.js";
-import { EngramProtocolError, errorForResponse, parseRetryAfter } from "./errors.js";
+import { EngramProtocolError, errorForResponse } from "./errors.js";
 import type { ItemPatchResponse, ReviewMutationResponse, WhoAmIResponse } from "./types.js";
 
 /** Injectable fetch implementation (tests substitute a recorder). */
@@ -56,8 +57,12 @@ function record(value: unknown): value is Record<string, unknown> {
 export interface EngramClientOptions {
   /** Per-request timeout in milliseconds (default 30 000, like the Python SDK). */
   timeoutMillis?: number;
-  /** Fetch implementation to use (default: the global fetch). */
-  fetchImpl?: FetchLike;
+  fetchImpl: FetchLike;
+}
+
+function retryAfterSeconds(header: string | null) {
+  const milliseconds = parseRetryAfter(header);
+  return milliseconds === undefined ? null : Math.ceil(milliseconds / 1000);
 }
 
 const DEFAULT_TIMEOUT_MILLIS = 30_000;
@@ -85,7 +90,7 @@ function pruneNullish<T extends Record<string, unknown>>(value: T): T {
  * Thin typed client for the Engram memory service.
  *
  * ```ts
- * const client = new EngramClient("http://127.0.0.1:8000", apiKey);
+ * const client = new EngramClient(origin, apiKey, { fetchImpl: transport });
  * const me = await client.whoami();
  * const written = await client.remember("Deploy gate requires two approvals");
  * const packet = await client.recall({ mode: "startup" });
@@ -95,12 +100,12 @@ export class EngramClient {
   private readonly baseUrl: string;
   private readonly headers: Record<string, string>;
   private readonly timeoutMillis: number;
-  private readonly fetchImpl: FetchLike;
+  private readonly requestTransport: FetchLike;
 
-  constructor(baseUrl: string, apiKey?: string | null, options: EngramClientOptions = {}) {
+  constructor(baseUrl: string, apiKey: string | null, options: EngramClientOptions) {
     this.baseUrl = baseUrl.replace(/\/+$/, "");
     this.timeoutMillis = options.timeoutMillis ?? DEFAULT_TIMEOUT_MILLIS;
-    this.fetchImpl = options.fetchImpl ?? ((input, init) => fetch(input, init));
+    this.requestTransport = options.fetchImpl;
     this.headers = { accept: "application/json" };
     if (apiKey != null && apiKey !== "") {
       warnIfPlaintextHttp(this.baseUrl);
@@ -175,7 +180,7 @@ export class EngramClient {
   async privacyRecall(
     query: string,
     options: PrivacyRecallOptions = {},
-  ): Promise<PrivacyRecallResponse> {
+  ): Promise<Omit<PrivacyRecallResponse, "items" | "pinned_omitted_count"> & { items: unknown[] }> {
     const origin = new URL(this.baseUrl);
     if (
       origin.username ||
@@ -271,8 +276,11 @@ export class EngramClient {
       typeof result.recall_log_id !== "string" ||
       !UUID_FORMAT.test(result.recall_log_id) ||
       typeof result.working_set !== "string" ||
+      typeof result.item_count !== "number" ||
       !Number.isSafeInteger(result.item_count) ||
+      typeof result.byte_count !== "number" ||
       !Number.isSafeInteger(result.byte_count) ||
+      typeof result.omitted_count !== "number" ||
       !Number.isSafeInteger(result.omitted_count) ||
       !Array.isArray(result.items) ||
       !(
@@ -284,13 +292,22 @@ export class EngramClient {
     ) {
       throw new EngramProtocolError("private recall request failed");
     }
-    return result as unknown as PrivacyRecallResponse;
+    return {
+      recall_log_id: result.recall_log_id,
+      working_set: result.working_set,
+      item_count: result.item_count,
+      byte_count: result.byte_count,
+      omitted_count: result.omitted_count,
+      items: result.items,
+      receipt_status: result.receipt_status,
+      receipt_id: result.receipt_id,
+    };
   }
 
   private async privateRecallExchange(path: string, request: RequestInit): Promise<unknown> {
     const endpoint = new URL(this.baseUrl + path).href;
     try {
-      const response = await this.fetchImpl(endpoint, {
+      const response = await this.requestTransport(endpoint, {
         ...request,
         headers: { ...this.headers, ...request.headers, "cache-control": "no-store" },
         redirect: "error",
@@ -427,7 +444,7 @@ export class EngramClient {
     // No supported endpoint redirects; `redirect: "error"` makes a stray
     // 3xx (misconfigured proxy) fail loudly instead of being followed —
     // and never re-sent with the bearer header attached.
-    const response = await this.fetchImpl(url.toString(), {
+    const response = await this.requestTransport(url.toString(), {
       method: info.method,
       headers,
       body,
@@ -442,7 +459,7 @@ export class EngramClient {
       throw errorForResponse(
         response.status,
         parseJsonOrText(text),
-        parseRetryAfter(response.headers.get("retry-after")),
+        retryAfterSeconds(response.headers.get("retry-after")),
       );
     }
     try {

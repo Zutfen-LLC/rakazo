@@ -2,7 +2,11 @@ import { ClientError } from "@rakazo/core";
 import { z } from "zod";
 import type { MemoryProviderDefinition } from "../../../memory/memory-provider-descriptor.js";
 import { MEMORY_SECRET_MIN_LENGTH } from "../../../memory/memory-provider-descriptor.js";
-import { localServiceTrust } from "../../../network/local-service-endpoint.js";
+import {
+  localServiceRequiresPrivateEndpoint,
+  localServiceTrust,
+  mcpPrivateEndpointAllowed,
+} from "../../../network/local-service-endpoint.js";
 import {
   EngramFailure,
   engramSession,
@@ -67,7 +71,8 @@ export const engramMemory = {
     ],
     connectionLabel: () => "Engram",
   },
-  requiresPrivateEndpoint: (settings) => localServiceTrust(settings) === "private",
+  requiresPrivateEndpoint: (settings) =>
+    localServiceRequiresPrivateEndpoint({ ...settings, mode: "local" }),
   classifySettings: async (settings) => {
     try {
       const baseUrl = normalizeOrigin(settings.baseUrl ?? "");
@@ -79,7 +84,7 @@ export const engramMemory = {
   },
   revalidate: async (settings) => {
     await pinEngramOrigin(normalizeOrigin(settings.baseUrl ?? ""), {
-      allowPrivateEndpoint: process.env.MCP_ALLOW_PRIVATE_ENDPOINT === "true",
+      allowPrivateEndpoint: mcpPrivateEndpointAllowed(process.env),
       trust: localServiceTrust(settings),
     });
   },

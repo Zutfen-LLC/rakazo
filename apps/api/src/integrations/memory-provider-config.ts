@@ -310,9 +310,7 @@ async function saveMemoryProviderConnection(
       },
 ) {
   if (memoryProviderIsBotOnly(input.provider)) {
-    throw new ORPCError("BAD_REQUEST", {
-      message: "This memory provider requires a bot connection.",
-    });
+    throw new ClientError("BAD_REQUEST", "This memory provider requires a bot connection.");
   }
   let prepared: Awaited<ReturnType<typeof prepareMemoryProviderConnection>>;
   try {

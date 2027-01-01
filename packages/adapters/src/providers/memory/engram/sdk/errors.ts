@@ -94,22 +94,3 @@ function extractDetail(body: unknown): unknown {
   }
   return body;
 }
-
-/**
- * Parse a `Retry-After` header: delta-seconds or an HTTP-date.
- * Returns null when absent or unparseable.
- */
-export function parseRetryAfter(header: string | null): number | null {
-  if (header === null || header === "") {
-    return null;
-  }
-  const seconds = Number.parseInt(header, 10);
-  if (Number.isFinite(seconds)) {
-    return Math.max(0, seconds);
-  }
-  const at = Date.parse(header);
-  if (Number.isFinite(at)) {
-    return Math.max(0, Math.ceil((at - Date.now()) / 1000));
-  }
-  return null;
-}

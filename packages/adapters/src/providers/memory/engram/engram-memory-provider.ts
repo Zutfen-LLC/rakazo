@@ -9,6 +9,8 @@ import type {
 import { byteLength, deadlineSignal, withAbort } from "@rakazo/core";
 import { z } from "zod";
 import type { LocalServiceTrust } from "../../../network/local-service-endpoint.js";
+import { mcpPrivateEndpointAllowed } from "../../../network/local-service-endpoint.js";
+import type { ResolveHostname } from "../../../network/network-address.js";
 import { estimateTextTokens } from "../../../runtime/context/context-selection.js";
 import {
   formatRecalledMemory,
@@ -22,7 +24,8 @@ import {
   sealedRecallDeadline,
 } from "./engram-client.js";
 
-export type EngramConfig = {
+type EngramConfig = {
+  resolveHostname?: ResolveHostname;
   baseUrl: string;
   apiKey: string;
   workspace?: string;
@@ -100,7 +103,8 @@ export class EngramMemoryProvider implements SemanticMemoryProvider {
       trust: config.trust,
       signal,
       awaitLookup: recallDeadline !== undefined,
-      allowPrivateEndpoint: process.env.MCP_ALLOW_PRIVATE_ENDPOINT === "true",
+      allowPrivateEndpoint: mcpPrivateEndpointAllowed(process.env),
+      resolveHostname: config.resolveHostname,
     });
     if (recallDeadline?.expired()) throw recallDeadline.failure();
     const session = engramSession({ ...config, pin, signal, recallDeadline });

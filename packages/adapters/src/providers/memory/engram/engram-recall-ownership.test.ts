@@ -8,12 +8,6 @@ import { afterEach, expect, it, vi } from "vitest";
 import * as undiciTransport from "../../../network/undici-fetch.js";
 import { EngramMemoryProvider } from "./engram-memory-provider.js";
 
-const lookup = vi.hoisted(() => vi.fn());
-vi.mock("node:dns/promises", async (original) => ({
-  ...(await original<typeof import("node:dns/promises")>()),
-  lookup,
-}));
-
 const identityPath = "/whoami";
 const discoveryPath = "/v1/recall/privacy-capability";
 const postPath = "/v1/recall/privacy/v1";
@@ -30,8 +24,9 @@ function fixture(
     signal: AbortSignal,
   ) => Response | Promise<Response>,
   baseUrl = "http://127.0.0.1:1",
+  resolveHostname?: import("../../../network/network-address.js").ResolveHostname,
 ) {
-  const { start, batch, identity } = providerFixture(baseUrl);
+  const { start, batch, identity } = providerFixture(baseUrl, resolveHostname);
   const paths: string[] = [];
   vi.stubGlobal("fetch", async (url: string | URL, init: RequestInit) => {
     const path = new URL(url).pathname;
@@ -69,7 +64,10 @@ function fixture(
   return { start, batch, paths };
 }
 
-function providerFixture(baseUrl: string) {
+function providerFixture(
+  baseUrl: string,
+  resolveHostname?: import("../../../network/network-address.js").ResolveHostname,
+) {
   const tenant = randomUUID();
   const principal = randomUUID();
   const identity = {
@@ -87,6 +85,7 @@ function providerFixture(baseUrl: string) {
       baseUrl,
       apiKey: "eng_fixture_secret",
       trust: "private",
+      resolveHostname,
       bindingTenant: tenant,
       bindingPrincipal: principal,
     }).recall(
@@ -112,7 +111,6 @@ afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
   vi.unstubAllEnvs();
-  lookup.mockReset();
 });
 
 it("cancelled callers cannot turn eight outstanding identity requests into sixteen", async () => {
@@ -158,12 +156,12 @@ it("cancelled callers cannot turn eight outstanding identity requests into sixte
 it("holds origin lookup capacity until the underlying DNS operation settles", async () => {
   const gate = deferred<void>();
   const entered = deferred<void>();
-  lookup.mockImplementation(async () => {
+  const lookup = vi.fn(async () => {
     if (lookup.mock.calls.length === 8) entered.resolve();
     await gate.promise;
     throw new Error("synthetic unresolved hostname");
   });
-  const { batch, start, paths } = fixture(undefined, "https://engram.fixture.invalid");
+  const { batch, start, paths } = fixture(undefined, "https://engram.fixture.invalid", lookup);
   const first = batch();
   await entered.promise;
   try {
