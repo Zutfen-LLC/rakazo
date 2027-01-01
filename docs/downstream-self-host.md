@@ -18,6 +18,8 @@ The count limits are independent; zero means unlimited, and either can be set to
 
 For Strata or another operator-managed OpenAI-compatible model, use the existing `RAKAZO_LOCAL_MODELS` and `RAKAZO_LOCAL_MODELS_URL` settings, with the exact model ID and a URL reachable from both API and worker. Set `RAKAZO_LOCAL_MODELS_API_KEY` only if the endpoint requires it. Model settings are independent of a bot's memory-provider binding.
 
+For Engram, set `SEMANTIC_MEMORY_TRUSTED_ORIGINS` to a comma-separated list of exact HTTPS service origins in the private environment file. An unlisted origin cannot be probed or used. The existing `MCP_ALLOW_PRIVATE_ENDPOINT` operator gate also applies to private service addresses; it is not a substitute for the origin allowlist. Use a distinct least-privilege agent key for each bot.
+
 Inspect the resolved Compose stack before starting it. In particular, confirm all app processes use the same reviewed image, the supervisor uses the expected computer image, the updater is absent, and the migration login is separate from the app login. Rendering with `docker compose config` can print credentials; do not publish that output.
 
 A deployment using existing data still requires a separately authorized staging rehearsal with matched recovery assets, the restricted login, retained provider identities and the upstream content-encryption procedure. A successful clean startup is not a substitute for that rehearsal.

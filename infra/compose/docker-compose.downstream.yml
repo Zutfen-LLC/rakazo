@@ -4,6 +4,7 @@ x-downstream-app: &downstream-app
 
 x-downstream-db: &downstream-db
   DATABASE_URL: postgres://${POSTGRES_APP_USER:-rakazo_app}:${POSTGRES_APP_PASSWORD:?Set POSTGRES_APP_PASSWORD in .env}@postgres:5432/${POSTGRES_DB:-rakazo}
+  SEMANTIC_MEMORY_TRUSTED_ORIGINS:
 
 configs:
   downstream_fresh_roles:
