@@ -270,11 +270,12 @@ export async function messageBot(
       (sourceContext.intent === undefined ||
         sourceContext.intent === "request" ||
         sourceContext.intent === "question");
+    let note = "No ticket reply was requested.";
     if (solicited && intent !== "fyi") {
       if (input.files?.length || input.hasSharedFiles) {
         return { ok: false as const, error: "Ticket replies must be text." };
       }
-      const returned = await returnCollectionTicketOutcome(deps, {
+      const disposition = await returnCollectionTicketOutcome(deps, {
         run,
         sender,
         ticket: collectionTicket,
@@ -284,18 +285,34 @@ export async function messageBot(
         terminal: intent === "result" || returnFrom === "ended",
         key: input.deliveryKey,
       });
-      if (!returned)
-        return { ok: false as const, error: "The ticket reply could not be recorded." };
+      switch (disposition) {
+        case "recorded":
+          note = "Recorded on the ticket.";
+          break;
+        case "already_recorded":
+          return {
+            ok: true as const,
+            botId: target.id,
+            name: target.name,
+            note: "A reply was already recorded on the ticket.",
+          };
+        case "unavailable":
+          return { ok: false as const, error: "The ticket reply destination is unavailable." };
+        case "settled_unverified":
+          return {
+            ok: false as const,
+            error: "Could not confirm that a ticket reply was recorded.",
+          };
+        case "retryable":
+          return { ok: false as const, error: "The ticket reply could not be recorded." };
+      }
     }
     return {
       ok: true as const,
       botId: target.id,
       name: target.name,
       delivered: message,
-      note:
-        solicited && intent !== "fyi"
-          ? "Recorded on the ticket."
-          : "No ticket reply was requested.",
+      note,
     };
   }
   const route = await botMessageRoute(deps.prisma, run, target);
@@ -844,7 +861,7 @@ export async function returnBotMessageOutcome(
     ticket.assigneeBotId === source?.fromBotId &&
     (source.intent === undefined || source.intent === "request" || source.intent === "question")
   ) {
-    return returnCollectionTicketOutcome(deps, {
+    const disposition = await returnCollectionTicketOutcome(deps, {
       run,
       sender,
       ticket,
@@ -853,6 +870,8 @@ export async function returnBotMessageOutcome(
       from: "ended",
       terminal: true,
     });
+    // Reconciliation needs settlement, not an acknowledgment that a comment was recorded.
+    return disposition !== "retryable";
   }
   const requesterId = await requesterBotId(deps.prisma, run, source);
   if (!requesterId) {

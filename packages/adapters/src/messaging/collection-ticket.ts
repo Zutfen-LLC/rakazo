@@ -21,6 +21,7 @@ import { resumeCollectionTicketPrompt } from "./collection-ticket.prompt.js";
 
 export const COLLECTION_TICKET_ASSIGNED_TOPIC = "collection.ticket.assigned";
 const PREFIX = "collection-ticket:";
+const TICKET_REPLY_RECEIPT = "collection_ticket_reply";
 
 type TicketRecord = { collectionId: string; recordId: string };
 type CollectionTicket = TicketRecord & { assigneeBotId: string; threadId: string };
@@ -206,6 +207,14 @@ export async function startCollectionTicketRun(
   if (runId) await wakeRun(deps.jobs, runId);
 }
 
+type TicketOutcome =
+  | "recorded"
+  | "already_recorded"
+  | "unavailable"
+  | "settled_unverified"
+  | "retryable";
+type TicketOutcomeResult = { disposition: TicketOutcome; runId?: string };
+
 /** Commit result claim, list comment and durable continuation together; no requester chat writes. */
 export async function returnCollectionTicketOutcome(
   deps: TicketDeps,
@@ -219,16 +228,22 @@ export async function returnCollectionTicketOutcome(
     terminal: boolean;
     key?: string;
   },
-): Promise<boolean> {
+): Promise<TicketOutcome> {
   const { run, ticket, sender, hop } = input;
   const statuses =
     input.from === "ended"
       ? ["completed", "failed", "cancelled"]
       : [input.from === "waiting" ? "waiting_input" : "running"];
   const nonce = collectionTicketNonce(ticket, input.key ?? `answer:${run.id}`);
+  const receipt = {
+    idempotencyKey: collectionTicketNonce(ticket, `terminal-reply:${run.id}`),
+    kind: TICKET_REPLY_RECEIPT,
+    runId: run.id,
+    spaceId: run.spaceId,
+  };
   const result = await withTransactionRetry(() =>
-    deps.prisma.$transaction(async (tx) => {
-      if (!(await spaceTakesWork(tx, run.spaceId))) return { ok: false };
+    deps.prisma.$transaction<TicketOutcomeResult>(async (tx) => {
+      if (!(await spaceTakesWork(tx, run.spaceId))) return { disposition: "retryable" };
       await lockRows(
         tx,
         { threads: [run.threadId, ticket.threadId], runs: run.id },
@@ -267,10 +282,18 @@ export async function returnCollectionTicketOutcome(
             where,
             select: { botOutcomeReturnedAt: true },
           });
-          return { ok: !!existing?.botOutcomeReturnedAt };
+          if (!existing?.botOutcomeReturnedAt) return { disposition: "retryable" };
+          const recorded = await tx.externalEffect.findUnique({
+            where: receipt,
+            select: { id: true },
+          });
+          if (recorded) return { disposition: "already_recorded" };
+          // Older claims also settled missing destinations, so a claim alone proves no write.
+          return { disposition: origin && values ? "settled_unverified" : "unavailable" };
         }
       } else {
-        if (!(await tx.run.findFirst({ where, select: { id: true } }))) return { ok: false };
+        if (!(await tx.run.findFirst({ where, select: { id: true } })))
+          return { disposition: "retryable" };
         if (
           origin &&
           (await tx.message.findUnique({
@@ -278,9 +301,9 @@ export async function returnCollectionTicketOutcome(
             select: { id: true },
           }))
         )
-          return { ok: true };
+          return { disposition: "already_recorded" };
       }
-      if (!origin || !values) return { ok: input.terminal };
+      if (!origin || !values) return { disposition: "unavailable" };
       const bot = await sharedAssignee(tx, {
         spaceId: run.spaceId,
         userId: run.userId,
@@ -289,7 +312,8 @@ export async function returnCollectionTicketOutcome(
       const reply = clampBotMessage(input.text);
       // Keep comments on the shared record even if a rename or reassignment now prevents a wake.
       // A display name must never select a replacement bot for an in-flight reply.
-      if (!input.terminal && (!bot || !stillAssigned(values, bot))) return { ok: false };
+      if (!input.terminal && (!bot || !stillAssigned(values, bot)))
+        return { disposition: "unavailable" };
       const comments = typeof values.comments === "string" ? values.comments : "";
       await tx.collectionRecord.update({
         where: { id: ticket.recordId },
@@ -302,7 +326,13 @@ export async function returnCollectionTicketOutcome(
           } as Prisma.InputJsonValue,
         },
       });
-      if (!bot || !stillAssigned(values, bot)) return { ok: true, recorded: true };
+      // Use the existing effect ledger for proof of the comment even when no wake is warranted.
+      if (input.terminal) {
+        await tx.externalEffect.create({
+          data: { ...receipt, status: "completed", request: {} },
+        });
+      }
+      if (!bot || !stillAssigned(values, bot)) return { disposition: "recorded" };
       const prompt = resumeCollectionTicketPrompt(ticket.recordId, reply);
       const source = await createThreadMessageInTransaction(tx, {
         threadId: origin.id,
@@ -324,14 +354,14 @@ export async function returnCollectionTicketOutcome(
         },
         select: { id: true },
       });
-      return { ok: true, recorded: true, runId: next.id };
+      return { disposition: "recorded", runId: next.id };
     }, THREAD_LOCK_TRANSACTION_OPTIONS),
   );
   if (result.runId) await wakeRun(deps.jobs, result.runId);
-  if (result.recorded)
+  if (result.disposition === "recorded")
     await bestEffort(
       "collection ticket reply notification",
       deps.events.publishSpaceChange?.(run.spaceId, "collections"),
     );
-  return result.ok;
+  return result.disposition;
 }

@@ -2361,6 +2361,10 @@ describe("automatic outcome return", () => {
         }),
         update: recordUpdate,
       },
+      externalEffect: {
+        create: vi.fn(),
+        findUnique: vi.fn().mockResolvedValue({ id: "reply-receipt" }),
+      },
     });
     const delegated = { ...run, sourceMessageId: "message-source" };
     await expect(

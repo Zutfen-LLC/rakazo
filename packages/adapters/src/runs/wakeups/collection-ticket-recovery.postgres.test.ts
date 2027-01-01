@@ -9,6 +9,7 @@ import {
   storedMessageBlocks,
 } from "@rakazo/db";
 import { describe, expect, it } from "vitest";
+import { messageBot, returnBotMessageOutcome } from "../../messaging/bot-messages.js";
 import { collectionTicketNonce } from "../../messaging/collection-ticket.js";
 import { createJobReconciler } from "./job-reconciler.js";
 import { GraphileJobPublisher } from "./wakeup.js";
@@ -17,7 +18,13 @@ const databaseUrl = process.env.DATABASE_URL;
 const describePostgres = process.env.VERIFY_DATABASE && databaseUrl ? describe : describe.skip;
 
 describePostgres("collection ticket recovery", () => {
-  it("records a recovered reply once and reconstructs a lost assignee wake", async () => {
+  it.each([
+    ["records a recovered reply once and reconstructs a lost assignee wake", "recovery"],
+    ["does not acknowledge a reply to an archived ticket as recorded", "archived"],
+    ["does not acknowledge a reply to a missing ticket origin as recorded", "missing"],
+    ["records a reply after reassignment without waking another bot", "reassigned"],
+    ["retries a failed continuation write without consuming the outcome", "retry"],
+  ])("%s", async (_name, scenario) => {
     const db = createDb(databaseUrl!);
     const system = asSystem(db.prisma);
     const queue = new GraphileJobPublisher(db.pool);
@@ -52,6 +59,12 @@ describePostgres("collection ticket recovery", () => {
       const record = await system.collectionRecord.create({
         data: { spaceId, collectionId: collection.id, values: { assignee: identity.botId } },
       });
+      const ticket = {
+        collectionId: collection.id,
+        recordId: record.id,
+        assigneeBotId: identity.botId,
+        threadId: origin.id,
+      };
       const request = await system.message.create({
         data: {
           threadId: target.id,
@@ -67,17 +80,10 @@ describePostgres("collection ticket recovery", () => {
               intent: "question",
             },
           ],
-          clientNonce: collectionTicketNonce(
-            {
-              collectionId: collection.id,
-              recordId: record.id,
-              assigneeBotId: identity.botId,
-              threadId: origin.id,
-            },
-            "recovery-fixture",
-          ),
+          clientNonce: collectionTicketNonce(ticket, "recovery-fixture"),
         },
       });
+      const sendsDuringRun = scenario === "archived" || scenario === "reassigned";
       const terminal = await system.run.create({
         data: {
           threadId: target.id,
@@ -85,7 +91,7 @@ describePostgres("collection ticket recovery", () => {
           spaceId,
           userId,
           trigger: "bot_message",
-          status: "completed",
+          status: sendsDuringRun ? "running" : "completed",
           prompt: "Count the sample",
           sourceMessageId: request.id,
         },
@@ -100,6 +106,18 @@ describePostgres("collection ticket recovery", () => {
         },
       });
       const events = createThreadEvents(db.prisma);
+      const deps = { prisma: system, events, jobs: queue };
+      const send = (message = "The count is 42.", duringRun = sendsDuringRun) =>
+        messageBot(
+          deps,
+          terminal,
+          bot,
+          { bot_id: identity.botId, message, intent: "result" },
+          duringRun ? undefined : { returnFrom: "ended" },
+        );
+      const storedOutcome = () => system.run.findUniqueOrThrow({ where: { id: terminal.id } });
+      const storedTicket = () =>
+        system.collectionRecord.findUniqueOrThrow({ where: { id: record.id } });
       const reconcile = (jobs: Pick<GraphileJobPublisher, "enqueue">) =>
         runAsSystem("reconcile jobs", () =>
           createJobReconciler({
@@ -115,6 +133,76 @@ describePostgres("collection ticket recovery", () => {
             events,
           }).reconcileOnce(),
         );
+      if (scenario === "archived" || scenario === "missing") {
+        if (scenario === "archived") {
+          await system.collectionRecord.update({
+            where: { id: record.id },
+            data: { archivedAt: new Date() },
+          });
+        } else {
+          await system.thread.delete({ where: { id: origin.id } });
+        }
+        await expect(send()).resolves.toMatchObject({ ok: false });
+        await expect(send()).resolves.toEqual({
+          ok: false,
+          error: "The ticket reply destination is unavailable.",
+        });
+        const settled = await storedOutcome();
+        expect(settled.botOutcomeReturnedAt).toBeInstanceOf(Date);
+        if (sendsDuringRun) {
+          await system.run.update({ where: { id: terminal.id }, data: { status: "completed" } });
+        }
+        await expect(
+          returnBotMessageOutcome(deps, terminal, bot, "The count is 42."),
+        ).resolves.toBe(true);
+        if (scenario === "archived") {
+          await system.collectionRecord.update({
+            where: { id: record.id },
+            data: { archivedAt: null },
+          });
+          await expect(send("The count is 42.", false)).resolves.toMatchObject({ ok: false });
+        }
+        await reconcile(queue);
+        expect((await storedOutcome()).botOutcomeReturnedAt).toEqual(settled.botOutcomeReturnedAt);
+        expect((await storedTicket()).values).toEqual({ assignee: identity.botId });
+        expect(await system.run.count({ where: { spaceId } })).toBe(1);
+        return;
+      }
+      if (scenario === "reassigned") {
+        await system.collectionRecord.update({
+          where: { id: record.id },
+          data: { values: { assignee: bot.id } },
+        });
+        await expect(send()).resolves.toMatchObject({ ok: true, note: "Recorded on the ticket." });
+        await expect(send("Different text")).resolves.toMatchObject({
+          ok: true,
+          note: "A reply was already recorded on the ticket.",
+        });
+        expect((await storedTicket()).values).toEqual({
+          assignee: bot.id,
+          comments: "Researcher: The count is 42.",
+        });
+        expect(await system.run.count({ where: { spaceId } })).toBe(1);
+        expect(await system.message.count({ where: { threadId: origin.id } })).toBe(0);
+        return;
+      }
+      if (scenario === "retry") {
+        // Force a real database write failure after the comment and claim have been written.
+        const collision = await system.message.create({
+          data: {
+            threadId: origin.id,
+            seq: 99,
+            role: "user",
+            blocks: [],
+            clientNonce: collectionTicketNonce(ticket, `answer:${terminal.id}`),
+          },
+        });
+        await expect(send()).rejects.toMatchObject({ code: "P2002" });
+        expect((await storedOutcome()).botOutcomeReturnedAt).toBeNull();
+        expect((await storedTicket()).values).toEqual({ assignee: identity.botId });
+        expect(await system.run.count({ where: { threadId: origin.id } })).toBe(0);
+        await system.message.delete({ where: { id: collision.id } });
+      }
       await reconcile({
         enqueue: async () => {
           throw new Error("simulated unavailable queue");
@@ -129,6 +217,10 @@ describePostgres("collection ticket recovery", () => {
       });
       const continuation = continuations[0]!;
       continuationKey = runContinueJob(continuation.id).replaceKey!;
+      await expect(send("Different replay text")).resolves.toMatchObject({
+        ok: true,
+        note: "A reply was already recorded on the ticket.",
+      });
       await reconcile(queue);
       await reconcile(queue);
       const jobs = await db.pool.query("SELECT key FROM graphile_worker.jobs WHERE key = $1", [
