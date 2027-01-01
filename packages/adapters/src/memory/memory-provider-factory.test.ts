@@ -113,6 +113,7 @@ describe("SpaceMemoryProviderResolver", () => {
           spaceId: null,
           organizationId: null,
           kind: "memory-provider-account",
+          memoryCleanupUntil: null,
         },
       }),
     );
