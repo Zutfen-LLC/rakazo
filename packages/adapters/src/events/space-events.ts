@@ -23,6 +23,10 @@ import {
   withTransactionRetry,
 } from "@rakazo/db";
 import { currentBotMessageHop } from "../messaging/bot-messages.js";
+import {
+  COLLECTION_TICKET_ASSIGNED_TOPIC,
+  startCollectionTicketRun,
+} from "../messaging/collection-ticket.js";
 import { inboundRoutineModelPin } from "../models/model-selection.js";
 import type { ExecutorDeps } from "../runs/executor/executor-deps.js";
 import { wakeRun } from "../runs/wakeups/wake-run.js";
@@ -72,6 +76,7 @@ export async function emitSpaceEvent(
     deliveryKey: string;
     secrets: readonly string[];
   },
+  ticket?: { collectionId: string; recordId: string; assignee: string },
 ): Promise<EmitSpaceEventResult> {
   const currentHop = await currentBotMessageHop(deps.prisma, sender.sourceMessageId);
   const nextHop = nextBotMessageHop(currentHop);
@@ -83,6 +88,9 @@ export async function emitSpaceEvent(
     return { ok: false, error: parsedTopic.error.issues[0]?.message ?? "Invalid event topic." };
   }
   const topic = parsedTopic.data;
+  if (topic === COLLECTION_TICKET_ASSIGNED_TOPIC && !ticket) {
+    return { ok: false, error: "This event is only emitted by collection record assignments." };
+  }
   const rawData = input.data === undefined ? {} : input.data;
   if (!rawData || typeof rawData !== "object" || Array.isArray(rawData)) {
     return { ok: false, error: "Event data must be a JSON object." };
@@ -151,6 +159,22 @@ export async function emitSpaceEvent(
   const idempotencyKey = `${input.deliveryKey}:${topic}`;
 
   for (const [targetBotId, botRoutines] of byBot) {
+    if (ticket) {
+      const shared = botRoutines.filter((routine) => routine.memberUserId == null);
+      if (shared.length) {
+        await startCollectionTicketRun(deps, {
+          ...ticket,
+          spaceId: sender.spaceId,
+          userId: sender.userId,
+          botId: targetBotId,
+          hop: nextHop,
+          key: idempotencyKey,
+          prompt: [...shared.map(inboundRoutineBlock), eventPayloadPrompt].join("\n"),
+          pin: inboundRoutineModelPin(shared),
+        });
+      }
+      continue;
+    }
     const owner = { botId: targetBotId, spaceId: sender.spaceId, userId: sender.userId };
     const chat = await linkedChatThread(deps.prisma, owner);
     if (!chat) continue;
@@ -309,6 +333,25 @@ export async function emitCollectionRecordChanges(
         deliveryKey: `${options.deliveryKey}:${i}:saved`,
         secrets,
       });
+      const assignee = change.record.values.assignee;
+      if (
+        typeof assignee === "string" &&
+        assignee &&
+        assignee !== change.previousValues?.assignee &&
+        change.fields.some((field) => field.id === "assignee" && field.type === "text")
+      ) {
+        await emitSpaceEvent(
+          deps,
+          sender,
+          {
+            topic: COLLECTION_TICKET_ASSIGNED_TOPIC,
+            data: base,
+            deliveryKey: `${options.deliveryKey}:${i}:ticket-assigned`,
+            secrets,
+          },
+          { collectionId: change.collectionId, recordId: change.record.id, assignee },
+        );
+      }
       if (change.action === "updated" && change.previousValues) {
         for (const field of change.fields) {
           if (field.type !== "select") continue;

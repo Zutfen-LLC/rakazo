@@ -190,6 +190,26 @@ describe("unavailableBuiltinToolReasons", () => {
 });
 
 describe("selectBuiltinToolsForRun", () => {
+  it("offers only same-Space messaging for a record-backed ticket run", () => {
+    const names = (collectionTicket: boolean, hasTeammates = true) => {
+      const options = {
+        graphicalToolsAllowed: false,
+        groupId: null,
+        trigger: "tickets",
+        semanticMemoryEnabled: false,
+        messagingChannelRun: false,
+        collectionTicket,
+        hasTeammates,
+      };
+      return selectBuiltinToolsForRun(options).map((tool) => tool.name);
+    };
+    expect(names(true)).toContain("message_bot");
+    expect(names(true)).not.toContain("message_user");
+    expect(names(true)).not.toContain("message_agent");
+    expect(names(false)).not.toContain("message_bot");
+    expect(names(true, false)).not.toContain("message_bot");
+  });
+
   const shellFor = (graphicalToolsAllowed: boolean, pageBrowserAllowed: boolean) =>
     selectBuiltinToolsForRun({
       graphicalToolsAllowed,

@@ -34,6 +34,7 @@ import { resolveComputerRunModel } from "../../computers/computer-model-settings
 import { checkpointRunComputerWorkspace } from "../../computers/computer-workspace.js";
 import { sandboxKindCapabilities } from "../../computers/sandbox/sandbox-kind-capabilities.js";
 import type { RunMediaSources } from "../../media/media-sources.js";
+import { collectionTicketForRun } from "../../messaging/collection-ticket.js";
 import { teamChatRunCapabilities } from "../../messaging/team-chat/team-chat-tools.js";
 import { approvedModelCreditOffering } from "../../model-credits/offerings.js";
 import { resolveDeploymentModel } from "../../models/deployment-model.js";
@@ -780,8 +781,13 @@ export async function selectRunTools(
     teamChatRunCapabilities(deps, run, conversationThread),
     mayCreateBots(deps.prisma, run, parts.records.policy),
   ]);
+  const collectionTicket = Boolean(
+    parts.records.peerMessage?.collectionTicket ??
+      (run.trigger === "tickets" && (await collectionTicketForRun(deps.prisma, run))),
+  );
   const builtins = [
     ...selectBuiltinToolsForRun({
+      collectionTicket,
       macApps,
       calendarEnabled,
       ...phoneAccess,
@@ -838,6 +844,7 @@ export async function selectRunTools(
     ...(run.userId === bot.userId &&
     !privateMemberUserId &&
     !nonOwnerMessagingRun &&
+    !collectionTicket &&
     offersAgentConnectionTools({
       hasMessagingIdentity,
       crossSpaceCommunication: bot.crossSpaceCommunication === true,

@@ -27,6 +27,7 @@ function deps(
   options: {
     bots?: unknown[];
     hopBlocks?: unknown[];
+    sourceClientNonce?: string;
     /** Blocks of the message the waking delivery replies to. */
     replyToBlocks?: unknown[];
     senderRunning?: boolean;
@@ -62,6 +63,8 @@ function deps(
             : { id: args.where.id, runId: options.replyParentRunId };
         return {
           blocks: options.hopBlocks ?? [],
+          clientNonce: options.sourceClientNonce,
+          authorUserId: null,
           ...(options.replyToBlocks
             ? { replyTo: { id: "message-request", blocks: options.replyToBlocks } }
             : {}),
@@ -2314,6 +2317,151 @@ describe("automatic outcome return", () => {
     ).resolves.toBe("sent");
     expect(harness.tx.run.findFirst).toHaveBeenCalledWith(
       expect.objectContaining({ where: expect.objectContaining({ status: "running" }) }),
+    );
+    expect(harness.enqueue).toHaveBeenCalledOnce();
+  });
+
+  it("returns a solicited ticket result to the record and resumes work instead of posting to chat", async () => {
+    const ticket = {
+      collectionId: "collection-1",
+      recordId: "record-1",
+      assigneeBotId: "bot-target",
+      threadId: "ticket-thread",
+    };
+    const harness = deps({
+      sourceClientNonce:
+        "collection-ticket:collection-1:record-1:bot-target:ticket-thread:request-1",
+      hopBlocks: [
+        {
+          kind: "bot_message_received",
+          fromBotId: "bot-target",
+          fromBotName: "Coordinator",
+          text: "research this",
+          hop: 3,
+          intent: "request",
+        },
+      ],
+    });
+    const recordUpdate = vi.fn();
+    Object.assign(harness.tx.thread, {
+      findFirst: vi.fn().mockResolvedValue({ id: ticket.threadId }),
+    });
+    harness.tx.bot.findFirst.mockResolvedValue({
+      id: "bot-target",
+      name: "Coordinator",
+      conversationMode: "shared",
+      replyMode: "chat",
+    });
+    Object.assign(harness.tx, {
+      collectionRecord: {
+        findFirst: vi
+          .fn()
+          .mockResolvedValue({
+            id: ticket.recordId,
+            values: { status: "doing", assignee: "Coordinator" },
+            collection: { fields: [{ id: "comments", name: "Comments", type: "text" }] },
+          }),
+        update: recordUpdate,
+      },
+    });
+    const delegated = { ...run, sourceMessageId: "message-source" };
+    await expect(
+      returnBotMessageOutcome(harness.deps, delegated, sender, "The answer is 42."),
+    ).resolves.toBe(true);
+    harness.tx.run.updateMany.mockResolvedValue({ count: 0 });
+    harness.tx.run.findFirst.mockResolvedValue({ botOutcomeReturnedAt: new Date() } as never);
+    await expect(
+      returnBotMessageOutcome(harness.deps, delegated, sender, "Different replay text"),
+    ).resolves.toBe(true);
+    expect(recordUpdate).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        data: { values: expect.objectContaining({ comments: "Researcher: The answer is 42." }) },
+      }),
+    );
+    expect(harness.tx.run.create).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          trigger: "tickets",
+          threadId: ticket.threadId,
+          sourceMessageId: "message-1",
+        }),
+      }),
+    );
+    expect(harness.tx.message.create).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          threadId: ticket.threadId,
+          blocks: expect.arrayContaining([{ kind: "delivery", hop: 3 }]),
+        }),
+      }),
+    );
+    expect(harness.enqueue).toHaveBeenCalledOnce();
+  });
+
+  it("settles a ticket FYI without a turn or an answer", async () => {
+    const harness = deps({
+      sourceClientNonce:
+        "collection-ticket:collection-1:record-1:bot-target:ticket-thread:notice-1",
+      hopBlocks: [
+        {
+          kind: "bot_message_received",
+          fromBotId: "bot-target",
+          fromBotName: "Coordinator",
+          text: "No response needed",
+          intent: "fyi",
+          hop: 1,
+        },
+      ],
+    });
+    await expect(
+      returnBotMessageOutcome(
+        harness.deps,
+        { ...run, sourceMessageId: "message-source" },
+        sender,
+        "Not needed",
+      ),
+    ).resolves.toBe(true);
+    expect(harness.deps.prisma.run.updateMany).toHaveBeenCalledOnce();
+    expect(harness.tx.message.create).not.toHaveBeenCalled();
+    expect(harness.enqueue).not.toHaveBeenCalled();
+  });
+
+  it("returns a tagged helper-to-helper answer through normal same-Space messaging", async () => {
+    const harness = deps({
+      sourceClientNonce:
+        "collection-ticket:collection-1:record-1:other-bot:ticket-thread:request-1",
+      hopBlocks: [
+        {
+          kind: "bot_message_received",
+          fromBotId: "bot-target",
+          fromBotName: "Other helper",
+          text: "Check the result",
+          intent: "request",
+          hop: 2,
+        },
+      ],
+    });
+    await expect(
+      returnBotMessageOutcome(
+        harness.deps,
+        { ...run, sourceMessageId: "message-source" },
+        sender,
+        "Checked",
+      ),
+    ).resolves.toBe(true);
+    expect(harness.tx.run.create).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ trigger: "bot_message", threadId: "thread-target" }),
+      }),
+    );
+    expect(harness.tx.message.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          threadId: "thread-target",
+          clientNonce: expect.stringContaining("record-1:other-bot:ticket-thread"),
+          blocks: [expect.objectContaining({ kind: "bot_message_received", hop: 3 })],
+        }),
+      }),
     );
     expect(harness.enqueue).toHaveBeenCalledOnce();
   });
