@@ -14,9 +14,7 @@ import {
   visibleSettingsFields,
 } from "@rakazo/core";
 import { useState } from "react";
-import { Text } from "react-native";
 import { errorText } from "../../lib/api/user-error";
-import { useMobileTokens } from "../../lib/native/native";
 import { formRead, rpcQuery, useSave } from "../../lib/query/query";
 import { useScreenQuery } from "../../lib/query/screen-query";
 import {
@@ -25,6 +23,7 @@ import {
   SettingsRow,
   SettingsSwitch,
 } from "../settings/settings-group";
+import { ErrorText } from "../ui/error-text";
 import { MenuPicker } from "../ui/menu-picker";
 
 export function BotMemoryProviderSettings({ botId }: { botId: string }) {
@@ -67,7 +66,6 @@ export function BotMemoryProviderSettings({ botId }: { botId: string }) {
 function BotMemoryForm(props: BotMemoryFormProps & { failure: Error | null }) {
   const { config, providers, pending, failure, onSave } = props;
   const { t } = useLingui();
-  const tokens = useMobileTokens();
   const draft = useBotMemoryDraft(props);
   const { mode, scope, editing, selected, saved, modeChange } = draft;
   const [settingsDraft, setSettingsDraft] = useState<Record<string, string>>({});
@@ -216,9 +214,9 @@ function BotMemoryForm(props: BotMemoryFormProps & { failure: Error | null }) {
       ) : null}
       {mode === "CUSTOM" && editing && advanced ? advancedFields.map(renderField) : null}
       {failure ? (
-        <Text accessibilityRole="alert" style={{ color: tokens.destructive, padding: 12 }}>
+        <ErrorText style={{ padding: 12 }}>
           {errorText(failure, t`Could not save bot memory settings`)}
-        </Text>
+        </ErrorText>
       ) : null}
       {editing || modeChange ? (
         <SettingsRow

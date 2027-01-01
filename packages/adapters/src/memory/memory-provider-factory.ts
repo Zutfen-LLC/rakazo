@@ -57,7 +57,7 @@ export interface ConfiguredMemoryProvider {
   defaultScope: DurableMemoryScope;
 }
 
-export interface MemoryProviderResolveOptions {
+interface MemoryProviderResolveOptions {
   retryOnFailure?: boolean;
   botId?: string;
 }
