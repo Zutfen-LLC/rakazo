@@ -17,7 +17,7 @@ import {
 } from "@rakazo/db";
 import { isUnverifiedSenderClientNonce } from "../messaging/intake/message-nonce.js";
 
-export interface BotMemoryGeneration {
+interface BotMemoryGeneration {
   spaceId: string;
   botId: string;
   revision: string;

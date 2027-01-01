@@ -111,16 +111,23 @@ function spaceMemberWhere(
   };
 }
 
+export function readSpaceMembership(
+  db: Pick<PrismaClient, "spaceMember">,
+  ref: SpaceRef,
+  options?: SpaceMemberCheckOptions,
+) {
+  return db.spaceMember.findUnique({
+    where: spaceMemberWhere(ref, options),
+    select: { id: true, role: true },
+  });
+}
+
 export async function isSpaceMember(
   db: Pick<PrismaClient, "spaceMember">,
   ref: SpaceRef,
   options?: SpaceMemberCheckOptions,
 ): Promise<boolean> {
-  const membership = await db.spaceMember.findUnique({
-    where: spaceMemberWhere(ref, options),
-    select: { id: true },
-  });
-  return membership !== null;
+  return (await readSpaceMembership(db, ref, options)) !== null;
 }
 
 export async function requireSpaceMember(

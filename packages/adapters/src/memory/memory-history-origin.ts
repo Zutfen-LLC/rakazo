@@ -10,6 +10,7 @@ import {
   isOwnerRole,
   lockRows,
   Prisma,
+  readSpaceMembership,
   runAsSystem,
   runAsSystemInTransaction,
   runAsTenant,
@@ -105,19 +106,14 @@ export async function removeRetiredMemoryHistory(
         let canLockCredential = !accountOwned;
         if (accountOwned && candidate.accountSecretOwnerId) {
           const ownerWhere = { spaceId, userId: candidate.accountSecretOwnerId };
-          const member = await tx.spaceMember.findFirst({
-            where: ownerWhere,
-            select: { id: true },
-          });
+          const options = { includeDeleting: true };
+          const member = await readSpaceMembership(tx, ownerWhere, options);
           if (
             member &&
             (await lockRows(tx, { space_members: member.id }, { spaceId, mode: "share" })).length
           ) {
-            const owner = await tx.spaceMember.findUnique({
-              where: { ...ownerWhere, id: member.id },
-              select: { role: true },
-            });
-            canLockCredential = !!owner && isOwnerRole(owner.role);
+            const owner = await readSpaceMembership(tx, ownerWhere, options);
+            canLockCredential = owner?.id === member.id && isOwnerRole(owner.role);
           }
         }
         if (canLockCredential) {

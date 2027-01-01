@@ -703,6 +703,8 @@ describeAuthorization("API authorization and resource isolation", () => {
       ["memory/suggestions", { botId: "missing-bot" }],
       ["memory/reviewSuggestion", { suggestionId: "missing-suggestion", decision: "reject" }],
       ["memory/providerConfig"],
+      ["memory/botProviderConfig", { botId: "missing-bot" }],
+      ["memory/saveBotProviderConfig", { botId: "missing-bot", revision: null, mode: "DISABLED" }],
       ["memory/providers"],
       ["memory/connectProvider"],
       ["memory/updateProvider"],
