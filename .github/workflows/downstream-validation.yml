@@ -27,4 +27,8 @@ jobs:
       - run: pnpm checks
       - run: pnpm lint --compare-base
       - run: pnpm check --affected
-      - run: pnpm exec vitest run --changed "${{ github.event.pull_request.base.sha }}"
+        env:
+          TURBO_SCM_BASE: ${{ github.event.pull_request.base.sha }}
+      - run: pnpm exec vitest run --passWithNoTests --changed "$TURBO_SCM_BASE"
+        env:
+          TURBO_SCM_BASE: ${{ github.event.pull_request.base.sha }}

@@ -90,10 +90,14 @@ test("downstream CI runs only pull request validation on GitHub-hosted runners",
     path.join(root, ".github/workflows/downstream-validation.yml"),
     "utf8",
   );
-  assert.match(workflow, /^on:\n  pull_request:\n    branches: \[baseline\/rakazo-v0\.51\.0, main\]\n\n/m);
-  assert.deepEqual([...workflow.matchAll(/runs-on: (.+)/g)].map(([, runner]) => runner), [
-    "ubuntu-latest",
-  ]);
+  assert.match(
+    workflow,
+    /^on:\n  pull_request:\n    branches: \[baseline\/rakazo-v0\.51\.0, main\]\n\n/m,
+  );
+  assert.deepEqual(
+    [...workflow.matchAll(/runs-on: (.+)/g)].map(([, runner]) => runner),
+    ["ubuntu-latest"],
+  );
   assert.match(workflow, /^permissions:\n  contents: read\n\n/m);
   assert.doesNotMatch(workflow, /\bsecrets\.|pull_request_target|workflow_run|: write\b/);
 });
