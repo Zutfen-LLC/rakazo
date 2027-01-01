@@ -127,7 +127,11 @@ export async function isSpaceMember(
   ref: SpaceRef,
   options?: SpaceMemberCheckOptions,
 ): Promise<boolean> {
-  return (await readSpaceMembership(db, ref, options)) !== null;
+  const membership = await db.spaceMember.findUnique({
+    where: spaceMemberWhere(ref, options),
+    select: { id: true },
+  });
+  return membership !== null;
 }
 
 export async function requireSpaceMember(
