@@ -708,6 +708,30 @@ dbTests("moving Spaces between installs", { timeout: 180_000 }, () => {
       expect(rows).toEqual([{ columns: ["id"] }]);
     });
 
+    it("refuses a retired credential even without a current connection or origin", async () => {
+      const id = randomUUID();
+      try {
+        await sourcePool.query(
+          `INSERT INTO secrets (id, "userId", "spaceId", kind, ciphertext, "memoryCleanupUntil")
+           VALUES ($1, $2, $3, 'memory-provider', 'synthetic-retired', now() + interval '1 hour')`,
+          [id, ids.a, seeded.team],
+        );
+        await expect(exportBundle()).rejects.toThrow("source-only memory credentials");
+      } finally {
+        await sourcePool.query("DELETE FROM secrets WHERE id = $1", [id]);
+      }
+    });
+
+    it.each([
+      ["memory_history_writes", {}, "which does not move"],
+      ["secrets", { kind: "bot-memory-provider" }, "source-only memory credentials"],
+    ] as const)("refuses source-bound %s in an incoming bundle", async (table, row, reason) => {
+      const header = bundle.toString("utf8").split("\n", 1)[0]!;
+      const body = JSON.stringify({ kind: "rows", table, rows: [row] });
+      const attempted = Buffer.from(`${header}\n${body}\n`);
+      await expect(runImport(destinationKeys, false, attempted)).rejects.toThrow(reason);
+    });
+
     it.each(["bot_memory_connections", "legacy_memory_history_cleanup", "memory_history_writes"])(
       "fails closed for selected Spaces containing %s, including rehearsal and source deletion",
       async (table: string) => {

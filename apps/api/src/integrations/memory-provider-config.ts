@@ -5,12 +5,14 @@ import type { AccountMemoryProviderValue } from "@rakazo/adapters";
 import {
   ACCOUNT_MEMORY_PROVIDER_KIND,
   accountMemoryProviderWhere,
+  activeAccountMemoryProviderWhere,
   assertMemoryProviderSettings,
   classifyMemoryProviderSettings,
   isUnreadableAccountMemoryProvider,
   keptMemoryProviderSettings,
   loadAccountMemoryProvider,
   MemoryProviderPrivateEndpointRequiredError,
+  memoryCredentialCleanupUntil,
   memoryProviderConnectionLabel,
   memoryProviderCredentialTarget,
   memoryProviderIsBotOnly,
@@ -370,10 +372,7 @@ async function saveMemoryProviderConnection(
         userId: actor.userId,
         signal: new AbortController().signal,
       });
-  let saved: {
-    config: Parameters<typeof serializeSpaceMemoryConfig>[0];
-    replaced: { id: string; ciphertext: string } | null;
-  };
+  let saved: Parameters<typeof serializeSpaceMemoryConfig>[0];
   try {
     saved = await transaction(
       deps.prisma,
@@ -424,15 +423,18 @@ async function saveMemoryProviderConnection(
             ...(existing && { updatedAt: nextSpaceUpdate(existing.updatedAt) }),
           },
         });
-        let replaced: { id: string; ciphertext: string } | null = null;
         if (existing && existing.secretId !== secret.id) {
-          replaced = await tx.secret.findUnique({
-            where: { id: existing.secretId },
-            select: { id: true, ciphertext: true },
+          await tx.secret.updateMany({
+            where: {
+              id: existing.secretId,
+              spaceId: actor.spaceId,
+              kind: "memory-provider",
+              memoryCleanupUntil: null,
+            },
+            data: { memoryCleanupUntil: memoryCredentialCleanupUntil(secret.createdAt) },
           });
-          await tx.secret.deleteMany({ where: { id: existing.secretId } });
         }
-        return { config, replaced };
+        return config;
       },
       { serializable: true },
     );
@@ -441,10 +443,7 @@ async function saveMemoryProviderConnection(
     if (stored) await deleteStoredSecret(deps, stored);
     throw error;
   }
-  if (saved.replaced) {
-    await deleteStoredSecret(deps, saved.replaced);
-  }
-  return serializeSpaceMemoryConfig(saved.config);
+  return serializeSpaceMemoryConfig(saved);
 }
 
 /** Best effort, but logged: a value left in a remote secret store needs an operator to remove it. */
@@ -510,7 +509,7 @@ export async function updateMemoryProviderDefaultScope(
 }
 
 /**
- * Seals the account's connection as a new record and removes the one it replaces. With
+ * Seals the account's connection as a new record and retires the old one for bounded cleanup. With
  * `replacesSecretId`, the save is refused when another save or a disconnect came first.
  */
 async function saveAccountConnection(
@@ -529,7 +528,6 @@ async function saveAccountConnection(
   });
   let saved: {
     savedAt: Date;
-    replaced: Array<{ id: string; ciphertext: string }>;
     accountRefusedAt: Date | null;
   };
   try {
@@ -537,9 +535,9 @@ async function saveAccountConnection(
       deps.prisma,
       async (tx) => {
         const replaced = await tx.secret.findMany({
-          where: accountMemoryProviderWhere(actor.userId),
-          orderBy: { createdAt: "desc" },
-          select: { id: true, ciphertext: true, accountRefusedAt: true },
+          where: activeAccountMemoryProviderWhere(actor.userId),
+          orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+          select: { id: true, accountRefusedAt: true },
         });
         if (replacesSecretId !== undefined && (replaced[0]?.id ?? null) !== replacesSecretId) {
           throw connectionChanged();
@@ -556,8 +554,16 @@ async function saveAccountConnection(
             ...(accountRefusedAt && { accountRefusedAt }),
           },
         });
-        await tx.secret.deleteMany({ where: { id: { in: replaced.map((row) => row.id) } } });
-        return { savedAt: secret.createdAt, replaced, accountRefusedAt };
+        if (replaced.length) {
+          await tx.secret.updateMany({
+            where: {
+              ...activeAccountMemoryProviderWhere(actor.userId),
+              id: { in: replaced.map((row) => row.id) },
+            },
+            data: { memoryCleanupUntil: memoryCredentialCleanupUntil(secret.createdAt) },
+          });
+        }
+        return { savedAt: secret.createdAt, accountRefusedAt };
       },
       { serializable: true },
     );
@@ -565,7 +571,6 @@ async function saveAccountConnection(
     await deleteStoredSecret(deps, stored);
     throw error;
   }
-  for (const secret of saved.replaced) await deleteStoredSecret(deps, secret);
   return serializeSpaceMemoryConfig({
     ...value,
     secretId: stored.id,
@@ -615,10 +620,11 @@ export async function disconnectMemoryProvider(
       async (tx) => {
         const rows = await tx.secret.findMany({
           where: accountMemoryProviderWhere(actor.userId),
-          orderBy: { createdAt: "desc" },
-          select: { id: true, ciphertext: true },
+          orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+          select: { id: true, ciphertext: true, memoryCleanupUntil: true },
         });
-        if (account && rows[0]?.id !== account.secretId) throw connectionChanged();
+        const active = rows.find((row) => row.memoryCleanupUntil === null);
+        if (account && active?.id !== account.secretId) throw connectionChanged();
         await tx.secret.deleteMany({ where: { id: { in: rows.map((row) => row.id) } } });
         return rows;
       },
@@ -634,7 +640,7 @@ export async function disconnectMemoryProvider(
       checkConnection(expectedConnection, existing);
       if (!existing) return;
       await tx.spaceMemoryConfig.delete({ where: { id: existing.id } });
-      await tx.secret.deleteMany({ where: { id: existing.secretId } });
+      await tx.secret.deleteMany({ where: { spaceId: actor.spaceId, kind: "memory-provider" } });
     },
     { serializable: true },
   );

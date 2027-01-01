@@ -991,7 +991,7 @@ describe("retainRunConversation", () => {
   });
 
   it("hands back the stored generation when the purge after a clear fails, so it runs again", async () => {
-    const { deps, provider } = harness({ generations: [3, 4] });
+    const { deps } = harness({ generations: [3, 4] });
     deps.memoryProviders.removeRetiredHistory.mockResolvedValueOnce("retry");
     await expect(retainRunConversation(deps, "run-1")).resolves.toEqual({
       pending: {
@@ -1224,7 +1224,7 @@ describe("settleRetainedConversation", () => {
   });
 
   it("fails the job so it retries when the purge after a clear fails", async () => {
-    const { deps, provider } = harness({ generations: [4] });
+    const { deps } = harness({ generations: [4] });
     deps.memoryProviders.removeRetiredHistory.mockResolvedValueOnce("retry");
     await expect(settleRetainedConversation(deps, "run-1", pending)).rejects.toThrow(
       "Retired semantic history cleanup needs retry",
@@ -1260,7 +1260,7 @@ describe("abandonRetainedConversation", () => {
   });
 
   it("never fails: nothing checks again after giving up", async () => {
-    const { deps, provider } = harness({ generations: [4] });
+    const { deps } = harness({ generations: [4] });
     deps.memoryProviders.removeRetiredHistory.mockRejectedValueOnce(new Error("socket hang up"));
     await expect(
       abandonRetainedConversation(deps, "run-1", {

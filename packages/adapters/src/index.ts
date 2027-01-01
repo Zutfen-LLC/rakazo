@@ -168,7 +168,10 @@ export {
   MemorySuggestionReviewedError,
   reviewMemorySuggestion,
 } from "./memory/memory-suggestions.js";
-export { expireRetiredBotMemoryCredentials } from "./memory/retired-memory-credentials.js";
+export {
+  expireRetiredBotMemoryCredentials,
+  memoryCredentialCleanupUntil,
+} from "./memory/retired-memory-credentials.js";
 export * from "./messaging/bot-messages.js";
 export * from "./messaging/chat-sdk-surface.js";
 export { deploymentMessagingDescriptor } from "./messaging/deployment-messaging-codecs.js";

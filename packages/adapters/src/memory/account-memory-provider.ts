@@ -35,7 +35,11 @@ export async function openAccountMemoryProvider(
   secrets: Pick<SecretStore, "load">,
   row: { id: string; ciphertext: string },
 ): Promise<AccountMemoryProviderValue> {
-  return AccountMemoryProviderSchema.parse(JSON.parse(await secrets.load(row.ciphertext, row.id)));
+  return parseAccountMemoryProvider(await secrets.load(row.ciphertext, row.id));
+}
+
+function parseAccountMemoryProvider(plaintext: string) {
+  return AccountMemoryProviderSchema.parse(JSON.parse(plaintext));
 }
 
 /** The record opened but no longer reads as a connection, so connecting again replaces it. */
@@ -66,8 +70,9 @@ export async function loadAccountMemoryProvider(
     select: { id: true, ciphertext: true, createdAt: true, accountRefusedAt: true },
   });
   if (!row) return null;
+  const plaintext = await secrets.load(row.ciphertext, row.id);
   try {
-    const value = await openAccountMemoryProvider(secrets, row);
+    const value = parseAccountMemoryProvider(plaintext);
     return {
       ...value,
       secret: { id: row.id, ciphertext: row.ciphertext },

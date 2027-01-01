@@ -3,6 +3,7 @@ import type { SemanticMemoryProvider } from "@rakazo/adapter-kit";
 import { dispatchBackgroundJob } from "@rakazo/adapter-kit";
 import {
   asSystem,
+  clearThread,
   createDb,
   provisionMessagingIdentity,
   runAsSystem,
@@ -54,6 +55,7 @@ function fixtureProvider() {
 dbTests("durable historical memory on PostgreSQL and Graphile", () => {
   it("restarts dispatch without retargeting the credential, provider, or generation", async () => {
     const admin = createDb(ownerUrl!);
+    const runtime = createDb(databaseUrl!);
     const system = asSystem(admin.prisma);
     const prefix = randomUUID();
     const originId = `${prefix}:origin`;
@@ -74,6 +76,9 @@ dbTests("durable historical memory on PostgreSQL and Graphile", () => {
     };
     const replacement = { ...original, id: `${prefix}:new`, ciphertext: "fixture-new" };
     const noProofId = `${prefix}:automatic-prune`;
+    const wrongVersionId = `${prefix}:wrong-version`;
+    const ambiguousId = `${prefix}:unconfirmed`;
+    const extraIds = [noProofId, wrongVersionId, ambiguousId];
     const provider = fixtureProvider();
     const resolve = vi.fn();
     const open = vi
@@ -153,25 +158,51 @@ dbTests("durable historical memory on PostgreSQL and Graphile", () => {
         where: { id: threadId },
         data: { historyCompactionGeneration: 1 },
       });
-      await expect(
+      const context = {
+        spaceId,
+        userId,
+        botId,
+        threadId,
+        operationId: "fixture",
+        traceId: "fixture",
+        signal: new AbortController().signal,
+      };
+      const remove = (id: string) =>
         runAsTenant({ spaceId, userId }, () =>
-          removeRetiredMemoryHistory(
-            admin.prisma,
-            {
-              spaceId,
-              userId,
-              botId,
-              operationId: "fixture",
-              traceId: "fixture",
-              signal: new AbortController().signal,
-            },
-            { kind: "origin", originId: noProofId },
-            open,
-          ),
-        ),
-      ).resolves.toBe("blocked");
+          removeRetiredMemoryHistory(admin.prisma, context, { kind: "origin", originId: id }, open),
+        );
+      await expect(remove(noProofId)).resolves.toBe("blocked");
       expect(open).not.toHaveBeenCalled();
-      await system.memoryHistoryWrite.create({ data: { ...origin, generation: 1 } });
+      await admin.pool.query("SELECT graphile_worker.remove_job($1)", [`${task}:${noProofId}`]);
+      await recoverRetiredHistoryJobs(runtime.prisma);
+      const unapproved = await admin.pool.query(
+        "SELECT key FROM graphile_worker.jobs WHERE key = $1",
+        [`${task}:${noProofId}`],
+      );
+      expect(unapproved.rows).toEqual([]);
+      await runAsTenant({ spaceId, userId }, () =>
+        clearThread(admin.prisma, { spaceId, botId, threadId }),
+      );
+      await expect(remove(noProofId)).resolves.toBe("removed");
+      expect(provider.purgeHistory).toHaveBeenCalledExactlyOnceWith(
+        { botId, threadId, generations: [0] },
+        expect.anything(),
+      );
+      open.mockClear();
+      provider.purgeHistory.mockClear();
+      provider.retainedConversationSettled.mockClear();
+      await system.memoryHistoryWrite.create({ data: { ...origin, generation: 2 } });
+      await system.memoryHistoryWrite.createMany({
+        data: [
+          {
+            ...origin,
+            id: wrongVersionId,
+            generation: 2,
+            secretVersion: secretVersion("different-bytes"),
+          },
+          { ...origin, id: ambiguousId, generation: 2, pendingReceipt: null },
+        ],
+      });
       await system.$transaction(async (tx) => {
         await tx.secret.create({ data: replacement });
         await tx.secret.update({
@@ -198,12 +229,19 @@ dbTests("durable historical memory on PostgreSQL and Graphile", () => {
         });
         await tx.bot.delete({ where: { id: botId } });
       });
-      // Isolate the restarted job; the other origin remains a separate durable intent.
-      await admin.pool.query(`SELECT graphile_worker.remove_job($1)`, [`${task}:${noProofId}`]);
-      await system.memoryHistoryWrite.update({
-        where: { id: noProofId },
-        data: { cleanupState: "ambiguous" },
-      });
+      await expect(remove(wrongVersionId)).resolves.toBe("blocked");
+      await expect(remove(ambiguousId)).resolves.toBe("blocked");
+      expect(open).not.toHaveBeenCalled();
+      expect(
+        (await system.memoryHistoryWrite.findUniqueOrThrow({ where: { id: wrongVersionId } }))
+          .cleanupState,
+      ).toBe("credential_unavailable");
+      expect(
+        (await system.memoryHistoryWrite.findUniqueOrThrow({ where: { id: ambiguousId } }))
+          .cleanupState,
+      ).toBe("ambiguous");
+      for (const id of extraIds)
+        await admin.pool.query("SELECT graphile_worker.remove_job($1)", [`${task}:${id}`]);
       expect(
         (await system.secret.findUniqueOrThrow({ where: { id: replacement.id } }))
           .memoryCleanupUntil,
@@ -215,7 +253,7 @@ dbTests("durable historical memory on PostgreSQL and Graphile", () => {
       expect((await jobs()).rows).toMatchObject([{ attempts: 0, payload: { originId } }]);
       // Simulate a missing backup, then let real reconciliation rebuild the key before dispatch.
       await admin.pool.query(`SELECT graphile_worker.remove_job($1)`, [key]);
-      await recoverRetiredHistoryJobs(admin.prisma);
+      await recoverRetiredHistoryJobs(runtime.prisma);
       provider.retainedConversationSettled.mockResolvedValueOnce({
         ok: true,
         value: { settled: false },
@@ -229,7 +267,7 @@ dbTests("durable historical memory on PostgreSQL and Graphile", () => {
       );
       const afterFailure = (await jobs()).rows;
       expect(afterFailure).toMatchObject([{ attempts: 1, payload: { originId } }]);
-      await recoverRetiredHistoryJobs(admin.prisma);
+      await recoverRetiredHistoryJobs(runtime.prisma);
       expect((await jobs()).rows).toEqual(afterFailure);
       await makeDue();
       await dispatch();
@@ -243,7 +281,7 @@ dbTests("durable historical memory on PostgreSQL and Graphile", () => {
       }
       expect(resolve).not.toHaveBeenCalled();
       expect(provider.purgeHistory).toHaveBeenCalledExactlyOnceWith(
-        { botId, threadId, generations: [1] },
+        { botId, threadId, generations: [2] },
         expect.objectContaining({ spaceId, userId, botId, threadId }),
       );
       expect(
@@ -254,15 +292,19 @@ dbTests("durable historical memory on PostgreSQL and Graphile", () => {
         where: { id: original.id },
         data: { memoryCleanupUntil: new Date(0) },
       });
-      await expireRetiredBotMemoryCredentials(admin.prisma);
+      await expireRetiredBotMemoryCredentials(runtime.prisma);
       expect(await system.secret.findUnique({ where: { id: original.id } })).toBeNull();
       expect(await system.secret.findUnique({ where: { id: replacement.id } })).not.toBeNull();
     } finally {
-      for (const id of [originId, noProofId])
+      for (const id of [originId, ...extraIds])
         await admin.pool.query("SELECT graphile_worker.remove_job($1)", [`${task}:${id}`]);
-      await system.memoryHistoryWrite.deleteMany({ where: { id: { in: [originId, noProofId] } } });
+      await system.memoryHistoryWrite.deleteMany({
+        where: { id: { in: [originId, ...extraIds] } },
+      });
       await system.organization.deleteMany({ where: { spaces: { some: { id: spaceId } } } });
       await system.user.deleteMany({ where: { id: userId } });
+      await runtime.prisma.$disconnect();
+      await runtime.pool.end();
       await admin.prisma.$disconnect();
       await admin.pool.end();
     }
