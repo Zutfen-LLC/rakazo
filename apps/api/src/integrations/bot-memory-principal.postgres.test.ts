@@ -95,6 +95,7 @@ describePostgres("principal-bound bot memory configuration", () => {
       isDeploymentOwner: false,
     };
     const orgId = randomUUID();
+    const membershipId = randomUUID();
     const bots = [randomUUID(), randomUUID()] as const;
     const otherSpace = randomUUID();
     const foreignBot = randomUUID();
@@ -150,7 +151,7 @@ describePostgres("principal-bound bot memory configuration", () => {
       });
       await setup.spaceMember.create({
         data: {
-          id: randomUUID(),
+          id: membershipId,
           spaceId: actor.spaceId,
           organizationId: orgId,
           userId: actor.userId,
@@ -199,6 +200,11 @@ describePostgres("principal-bound bot memory configuration", () => {
       await expect(
         memory({ ...actor, spaceId: otherSpace }).botProviderConfig({ botId: foreignBot }),
       ).resolves.toMatchObject({ mode: "INHERIT", revision: null });
+      await setup.spaceMember.update({ where: { id: membershipId }, data: { role: "member" } });
+      await expect(configure(bots[0], keyA, null)).rejects.toThrow();
+      expect(calls).toEqual([]);
+      await expect(configRow(bots[0])).rejects.toMatchObject({ code: "P2025" });
+      await setup.spaceMember.update({ where: { id: membershipId }, data: { role: "owner" } });
       await expect(
         rpc.connectProvider({
           scope: "space",
@@ -228,9 +234,9 @@ describePostgres("principal-bound bot memory configuration", () => {
         }),
       ).rejects.toThrow("Memory settings must not contain credentials");
       expect(calls).toEqual(["GET /whoami"]);
-      expect(await rpc.providers()).toContainEqual(
-        expect.objectContaining({ id: "engram", botOnly: true }),
-      );
+      const botOnly = expect.objectContaining({ id: "engram", botOnly: true });
+      expect(await rpc.providers({ scope: "bot" })).toContainEqual(botOnly);
+      expect(await rpc.providers()).not.toContainEqual(botOnly);
 
       const competing = await Promise.allSettled(bots.map((botId) => configure(botId, keyA, null)));
       expect(competing.filter(({ status }) => status === "fulfilled")).toHaveLength(1);
@@ -306,11 +312,60 @@ describePostgres("principal-bound bot memory configuration", () => {
         id: before.secretId,
         memoryCleanupUntil: expect.any(Date),
       });
-      const disabled = await rpc.saveBotProviderConfig({
-        botId: firstBot,
-        revision: rotated.revision,
-        mode: "DISABLED",
+      // The exact outgoing credential must be locked before the connection is rewritten.
+      const disable = () =>
+        rpc.saveBotProviderConfig({
+          botId: firstBot,
+          revision: rotated.revision,
+          mode: "DISABLED",
+        });
+      const secretBeforeWait = await setup.secret.findUniqueOrThrow({
+        where: { id: after.secretId! },
       });
+      const holder = await owner.pool.connect();
+      let pending: Promise<PromiseSettledResult<Awaited<ReturnType<typeof disable>>>[]> | undefined;
+      try {
+        await holder.query("BEGIN");
+        await holder.query("SELECT id FROM secrets WHERE id = $1 FOR NO KEY UPDATE", [
+          after.secretId,
+        ]);
+        const {
+          rows: [backend],
+        } = await holder.query<{ pid: number }>("SELECT pg_backend_pid() AS pid");
+        pending = Promise.allSettled([disable()]);
+        const waitingQuery = await vi.waitFor(async () => {
+          const { rows } = await owner.pool.query<{ query: string }>(
+            `SELECT query FROM pg_stat_activity
+             WHERE $1 = ANY(pg_blocking_pids(pid)) AND datname = current_database()
+               AND usename = $2 AND wait_event_type = 'Lock' AND query ~* '(from|update) "?secrets"?'`,
+            [backend!.pid, new URL(databaseUrl!).username],
+          );
+          expect(rows).toHaveLength(1);
+          return rows[0]!.query;
+        });
+        expect(waitingQuery).toContain('FROM "secrets"');
+        await holder.query("UPDATE secrets SET ciphertext = $1 WHERE id = $2", [
+          "fixture-only-replacement",
+          after.secretId,
+        ]);
+        await holder.query("COMMIT");
+      } finally {
+        await holder.query("ROLLBACK");
+        holder.release();
+        await pending;
+      }
+      expect(await pending).toMatchObject([
+        {
+          status: "rejected",
+          reason: { message: "The memory credential changed. Open its settings again." },
+        },
+      ]);
+      expect(await configRow(firstBot)).toEqual(after);
+      await setup.secret.update({
+        where: { id: secretBeforeWait.id },
+        data: { ciphertext: secretBeforeWait.ciphertext },
+      });
+      const disabled = await disable();
       expect(disabled).toMatchObject({ mode: "DISABLED", configured: false });
       expect(await configRow(firstBot)).toMatchObject({
         principalBinding: before.principalBinding,

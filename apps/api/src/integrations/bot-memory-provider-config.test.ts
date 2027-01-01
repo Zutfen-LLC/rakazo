@@ -31,7 +31,11 @@ const actor = { userId: "owner", spaceId: "space-a" } as Actor;
 function fixture(role: string, bot: { id: string } | null) {
   const prisma = {
     $queryRaw: vi.fn(async () => [{ ready: false }]),
-    spaceMember: { findUnique: vi.fn(async () => ({ role })) },
+    spaceMember: {
+      findUnique: vi.fn(async () => ({ role })),
+      findMany: vi.fn(async () => [{ id: "member-a" }]),
+      count: vi.fn(async () => 1),
+    },
     spaceMemoryConfig: { findUnique: vi.fn(async () => null) },
     accountMemoryProvider: { findUnique: vi.fn(async () => null) },
     bot: { findFirst: vi.fn(async () => bot) },
@@ -125,7 +129,12 @@ describe("readBotMemoryProviderConfig", () => {
     prisma.botMemoryConnection.findUnique.mockResolvedValueOnce(existing as never);
     const tx = {
       ...prisma,
-      $queryRaw: vi.fn(async () => [{ id: "bot-a" }]),
+      $queryRaw: vi
+        .fn()
+        .mockResolvedValueOnce([{ id: "member-a" }])
+        .mockResolvedValueOnce([{ id: "secret-a" }])
+        .mockResolvedValueOnce([{ id: "bot-a" }])
+        .mockResolvedValueOnce([{ id: "bot-a" }]),
       botMemoryConnection: {
         findUnique: vi.fn(async () => ({
           mode: "DISABLED",

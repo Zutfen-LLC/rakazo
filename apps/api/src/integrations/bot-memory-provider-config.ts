@@ -15,9 +15,10 @@ import {
   botMemoryActivationStatus,
   IsolationError,
   isUniqueViolation,
+  lockRows,
   Prisma,
   requireSpaceOwner,
-  withTransactionRetry,
+  transaction,
 } from "@rakazo/db";
 import { getLogger } from "@rakazo/logging";
 
@@ -95,15 +96,21 @@ async function requireActivation(
   }
 }
 
-function checkRevision(actual: string | null | undefined, expected: string | null) {
-  if ((actual ?? null) !== expected) {
-    throw new ClientError("CONFLICT", "The memory connection changed. Open its settings again.");
-  }
-}
-
 type ConnectionSnapshot = Prisma.BotMemoryConnectionGetPayload<{
   include: { secret: true };
 }> | null;
+
+function connectionChanged() {
+  return new ClientError("CONFLICT", "The memory connection changed. Open its settings again.");
+}
+
+function checkRevision(actual: string | null | undefined, expected: string | null) {
+  if ((actual ?? null) !== expected) throw connectionChanged();
+}
+
+function credentialChanged() {
+  return new ClientError("CONFLICT", "The memory credential changed. Open its settings again.");
+}
 
 function checkSnapshot(
   current: ConnectionSnapshot,
@@ -119,27 +126,65 @@ function checkSnapshot(
     current?.secret?.memoryCleanupUntil?.getTime() !==
       initial?.secret?.memoryCleanupUntil?.getTime()
   ) {
-    throw new ClientError("CONFLICT", "The memory credential changed. Open its settings again.");
+    throw credentialChanged();
   }
 }
 
-async function lockAuthority(
+async function lockConfig(
   tx: Prisma.TransactionClient,
+  deps: BotMemoryProviderConfigDeps,
   actor: Actor,
-  botId: string,
-  write: boolean,
+  input: BotMemorySelection,
+  initial: ConnectionSnapshot,
+  mode: "share" | "noKeyUpdate",
 ) {
-  const [membership] = await tx.$queryRaw<Array<{ id: string }>>`
-    SELECT id FROM space_members WHERE "spaceId" = ${actor.spaceId}
-      AND "userId" = ${actor.userId} FOR SHARE
-  `;
-  if (!membership) throw new IsolationError();
+  const { spaceId, userId } = actor;
+  const { botId, revision } = input;
+  // Resolve the lock key without making an authorization decision from an unlocked row.
+  const [membership] = await tx.spaceMember.findMany({
+    where: { spaceId, userId },
+    select: { id: true },
+  });
+  const [memberId] = await lockRows(
+    tx,
+    { space_members: membership?.id },
+    { mode: "share", spaceId },
+  );
+  if (!memberId) throw new IsolationError();
+  if (!(await tx.spaceMember.count({ where: { id: memberId, spaceId, userId } }))) {
+    throw new IsolationError();
+  }
   await requireSpaceOwner(tx, actor);
-  const [locked] = await tx.$queryRaw<Array<{ id: string }>>`
-    SELECT id FROM bots WHERE id = ${botId} AND "spaceId" = ${actor.spaceId}
-      AND "archivedAt" IS NULL ${write ? Prisma.sql`FOR NO KEY UPDATE` : Prisma.sql`FOR SHARE`}
-  `;
-  if (!locked) throw new IsolationError();
+
+  const options = { mode, spaceId };
+  const [secretId] = await lockRows(tx, { secrets: initial?.secretId }, options);
+  const [lockedBotId] = await lockRows(tx, { bots: botId }, options);
+  if (
+    !lockedBotId ||
+    !(await tx.bot.findFirst({
+      where: { id: lockedBotId, spaceId, archivedAt: null },
+      select: { id: true },
+    }))
+  )
+    throw new IsolationError();
+  // The bot lock also serializes saves when there is not yet a connection row.
+  const [connectionId] = await lockRows(tx, { bot_memory_connections: botId }, options);
+  await requireActivation(deps, tx);
+  const current = await tx.botMemoryConnection.findUnique({
+    where: { botId_spaceId: { botId, spaceId } },
+    include: { secret: true },
+  });
+  checkSnapshot(current, initial, revision);
+  if (connectionId !== current?.botId) throw connectionChanged();
+  const secret = current?.secret;
+  if (
+    secret?.kind === BOT_SECRET_KIND &&
+    secret.spaceId === spaceId &&
+    (secret.id !== secretId || (mode === "share" && secret.memoryCleanupUntil !== null))
+  ) {
+    throw credentialChanged();
+  }
+  return current;
 }
 
 function assertNoCredentialEcho(
@@ -241,30 +286,10 @@ export async function saveBotMemoryProviderConfig(
   const operationId = "bot-memory-provider-config";
   const prepared =
     input.mode === "CUSTOM"
-      ? await deps.prisma.$transaction(
+      ? await transaction(
+          deps.prisma,
           async (tx) => {
-            await lockAuthority(tx, actor, input.botId, false);
-            await requireActivation(deps, tx);
-            const current = await tx.botMemoryConnection.findUnique({
-              where,
-              include: { secret: true },
-            });
-            checkSnapshot(current, existing, input.revision);
-            if (
-              current?.secret?.kind === BOT_SECRET_KIND &&
-              current.secret.spaceId === actor.spaceId
-            ) {
-              const [secret] = await tx.$queryRaw<Array<{ ciphertext: string }>>`
-        SELECT ciphertext FROM secrets WHERE id = ${current.secretId} AND "spaceId" = ${actor.spaceId}
-          AND kind = ${BOT_SECRET_KIND} AND "memoryCleanupUntil" IS NULL FOR SHARE
-      `;
-              if (!secret || secret.ciphertext !== current.secret.ciphertext) {
-                throw new ClientError(
-                  "CONFLICT",
-                  "The memory credential changed. Open its settings again.",
-                );
-              }
-            }
+            const current = await lockConfig(tx, deps, actor, input, existing, "share");
             return prepareBotConnection(deps, actor, input, current);
           },
           { timeout: 45_000 },
@@ -298,69 +323,62 @@ export async function saveBotMemoryProviderConfig(
   }
   let committed: Parameters<typeof toPublicConfig>[0];
   try {
-    committed = await withTransactionRetry(() =>
-      deps.prisma.$transaction(
-        async (tx) => {
-          await lockAuthority(tx, actor, input.botId, true);
-          await requireActivation(deps, tx);
-          const current = await tx.botMemoryConnection.findUnique({
-            where,
-            include: { secret: true },
+    committed = await transaction(
+      deps.prisma,
+      async (tx) => {
+        const current = await lockConfig(tx, deps, actor, input, existing, "noKeyUpdate");
+        if (
+          prepared?.principalBinding &&
+          current?.principalBinding &&
+          current.principalBinding !== prepared.principalBinding
+        ) {
+          throw new ClientError(
+            "CONFLICT",
+            "The credential does not belong to this bot's bound principal.",
+          );
+        }
+        if (stored) {
+          await tx.secret.create({
+            data: {
+              id: stored.id,
+              kind: BOT_SECRET_KIND,
+              ciphertext: stored.ciphertext,
+              userId: actor.userId,
+              spaceId: actor.spaceId,
+            },
           });
-          checkSnapshot(current, existing, input.revision);
-          if (
-            prepared?.principalBinding &&
-            current?.principalBinding &&
-            current.principalBinding !== prepared.principalBinding
-          ) {
-            throw new ClientError(
-              "CONFLICT",
-              "The credential does not belong to this bot's bound principal.",
-            );
-          }
-          if (stored) {
-            await tx.secret.create({
-              data: {
-                id: stored.id,
-                kind: BOT_SECRET_KIND,
-                ciphertext: stored.ciphertext,
-                userId: actor.userId,
-                spaceId: actor.spaceId,
-              },
-            });
-          }
-          const values = {
-            mode: input.mode,
-            revision: randomUUID(),
-            provider: prepared?.provider ?? null,
-            settings: prepared?.settings ?? Prisma.DbNull,
-            // Keep the reservation across disconnect, inheritance and provider changes.
-            ...(prepared?.principalBinding ? { principalBinding: prepared.principalBinding } : {}),
-            secretId: selectedSecretId,
-            defaultMemoryScope: input.mode === "CUSTOM" ? input.defaultMemoryScope : "isolated",
-          };
-          const row = await tx.botMemoryConnection.upsert({
-            where,
-            create: { ...where.botId_spaceId, ...values },
-            update: values,
-            select: publicConfigSelect,
-          });
-          const old = current?.secret;
-          if (
-            old?.kind === BOT_SECRET_KIND &&
-            old.spaceId === actor.spaceId &&
-            old.id !== selectedSecretId
-          ) {
-            // Keep the original credential ID for captured history cleanup, not for live requests.
-            await tx.$executeRaw`
+        }
+        const values = {
+          mode: input.mode,
+          revision: randomUUID(),
+          provider: prepared?.provider ?? null,
+          settings: prepared?.settings ?? Prisma.DbNull,
+          // Keep the reservation across disconnect, inheritance and provider changes.
+          ...(prepared?.principalBinding ? { principalBinding: prepared.principalBinding } : {}),
+          secretId: selectedSecretId,
+          defaultMemoryScope: input.mode === "CUSTOM" ? input.defaultMemoryScope : "isolated",
+        };
+        const row = await tx.botMemoryConnection.upsert({
+          where,
+          create: { ...where.botId_spaceId, ...values },
+          update: values,
+          select: publicConfigSelect,
+        });
+        const old = current?.secret;
+        if (
+          old?.kind === BOT_SECRET_KIND &&
+          old.spaceId === actor.spaceId &&
+          old.id !== selectedSecretId
+        ) {
+          // Keep the original credential ID for captured history cleanup, not for live requests.
+          await tx.$executeRaw`
               UPDATE secrets SET "memoryCleanupUntil" = LEAST("memoryCleanupUntil", CURRENT_TIMESTAMP + interval '24 hours')
               WHERE id = ${old.id} AND "spaceId" = ${actor.spaceId} AND kind = ${BOT_SECRET_KIND}
             `;
-          }
-          return row;
-        },
-        { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },
-      ),
+        }
+        return row;
+      },
+      { serializable: true },
     );
   } catch (error) {
     if (stored) await removeRemote(stored);
