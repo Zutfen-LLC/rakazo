@@ -157,6 +157,7 @@ export * from "./meetings/meeting-provider.js";
 export * from "./meetings/meeting-service.js";
 export { MEETING_TRANSCRIPT_STORAGE_PREFIX } from "./meetings/meeting-transcript.js";
 export * from "./memory/account-memory-provider.js";
+export * from "./memory/bot-memory-connection-input.js";
 export { purgeClearedConversationMemory } from "./memory/conversation-memory-cleanup.js";
 export { readAgentMemory } from "./memory/memory-context.js";
 export { agentMemoryMaxBytes, buildAgentMemoryPrompt } from "./memory/memory-context.prompt.js";

@@ -29,6 +29,10 @@ import {
   visibleBotWhere,
 } from "@rakazo/db";
 import {
+  readBotMemoryProviderConfig,
+  saveBotMemoryProviderConfig,
+} from "../integrations/bot-memory-provider-config.js";
+import {
   disconnectMemoryProvider,
   persistMemoryProviderConfig,
   readMemoryProviderConfig,
@@ -285,7 +289,17 @@ export function memoryRoutes(ctx: RouterContext) {
       providerConfig: authed.memory.providerConfig.handler(({ context, input }) =>
         readMemoryProviderConfig(deps, context.actor, input?.scope),
       ),
-      providers: authed.memory.providers.handler(() => memoryProviderDescriptors()),
+      botProviderConfig: authed.memory.botProviderConfig.handler(({ context, input }) =>
+        readBotMemoryProviderConfig(deps.prisma, context.actor, input.botId),
+      ),
+      saveBotProviderConfig: authed.memory.saveBotProviderConfig.handler(
+        async ({ context, input }) => {
+          const result = await saveBotMemoryProviderConfig(deps, context.actor, input);
+          await deps.events?.publishSpaceChange?.(context.actor.spaceId, "memory");
+          return result;
+        },
+      ),
+      providers: authed.memory.providers.handler(() => memoryProviderDescriptors("bot")),
       connectProvider: authed.memory.connectProvider.handler(async ({ context, input }) => {
         const result = await persistMemoryProviderConfig(deps, context.actor, input);
         await memoryChanged(context.actor, input?.scope);
