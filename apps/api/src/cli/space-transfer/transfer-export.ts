@@ -8,6 +8,7 @@ import { TransferFiles } from "./transfer-files.js";
 import { FollowUpCollector } from "./transfer-follow-ups.js";
 import type { SealTranslator } from "./transfer-keys.js";
 import { LocalRehearsal } from "./transfer-local.js";
+import { assertNoSourceOnlyMemoryRows } from "./transfer-memory-custody.js";
 import { leavingRows, organizationsLeaving, receiptDigest } from "./transfer-receipt.js";
 import type { Row, TransferScope } from "./transfer-selection.js";
 import {
@@ -70,6 +71,7 @@ export async function exportSpaces(input: {
     await holdOpen(client);
     const catalog = await readCatalog(client);
     const scope = await resolveScope(client, input.spaceIds);
+    await assertNoSourceOnlyMemoryRows(client, scope);
     if (!input.rehearsal) await assertNoWorkInFlight(client, scope);
     await assertSeparateStorage(input.storage, input.seals.destination.storageMarker);
     const { leaving, kept } = await organizationsLeaving(client, catalog, scope);
