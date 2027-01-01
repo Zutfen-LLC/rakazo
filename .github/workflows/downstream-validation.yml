@@ -1,0 +1,29 @@
+name: Downstream validation
+
+on:
+  pull_request:
+    branches: [baseline/rakazo-v0.51.0, main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: downstream-validation-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: ./.github/actions/setup-workspace
+        with:
+          prisma: "true"
+      - run: pnpm checks
+      - run: pnpm lint --compare-base
+      - run: pnpm check --affected
+      - run: pnpm exec vitest run --changed "${{ github.event.pull_request.base.sha }}"
