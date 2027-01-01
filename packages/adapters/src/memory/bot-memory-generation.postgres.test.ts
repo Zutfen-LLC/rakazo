@@ -15,7 +15,10 @@ import { loadTurnContext } from "../runs/assembly/run-assembly-history.js";
 import { connectRun } from "../runs/assembly/run-assembly-records.js";
 
 import { memoryTools, privateMemorySaveApproval } from "../runs/tools/run-tools-memory.js";
-import { memoryProviderPrincipalBinding, SpaceMemoryProviderResolver } from "./memory-provider-factory.js";
+import {
+  memoryProviderPrincipalBinding,
+  SpaceMemoryProviderResolver,
+} from "./memory-provider-factory.js";
 
 const url = process.env.DATABASE_URL;
 const ownerUrl = process.env.DATABASE_MIGRATION_URL;
@@ -195,11 +198,19 @@ suite("bot memory authority on an attested runtime", () => {
         true,
       );
       const openAgainstWrongLogin = vi.fn(async () => JSON.stringify({ apiKey }));
-      const wrongLogin = new SpaceMemoryProviderResolver(owner.prisma, { load: openAgainstWrongLogin }, true);
+      const wrongLogin = new SpaceMemoryProviderResolver(
+        owner.prisma,
+        { load: openAgainstWrongLogin },
+        true,
+      );
       await expect(wrongLogin.resolve(spaceId, { botId })).resolves.toBeNull();
       expect(openAgainstWrongLogin).not.toHaveBeenCalled();
       const resolve = () => runAsTenant(actor, () => resolver.resolve(spaceId, { botId }));
-      await expect(runAsTenant({ ...actor, spaceId: randomUUID() }, () => resolver.resolve(spaceId, { botId }))).resolves.toBeNull();
+      await expect(
+        runAsTenant({ ...actor, spaceId: randomUUID() }, () =>
+          resolver.resolve(spaceId, { botId }),
+        ),
+      ).resolves.toBeNull();
       expect(await resolver.hasNonRetainingProfile(spaceId, botId)).toBe(true);
       const configured = await resolve();
       expect(configured?.provider.describe().id).toBe("engram");
@@ -229,8 +240,12 @@ suite("bot memory authority on an attested runtime", () => {
         await expect(recall(change)).resolves.toMatchObject({ ok: false });
       }
       await expect(recall({}, "shared")).resolves.toMatchObject({ ok: false });
-      await expect(runAsTenant({ ...actor, userId: randomUUID() }, () => recall())).resolves.toMatchObject({ ok: false });
-      await expect(provider.recall({ ...request, query: apiKey }, context)).resolves.toMatchObject({ ok: false });
+      await expect(
+        runAsTenant({ ...actor, userId: randomUUID() }, () => recall()),
+      ).resolves.toMatchObject({ ok: false });
+      await expect(provider.recall({ ...request, query: apiKey }, context)).resolves.toMatchObject({
+        ok: false,
+      });
       await o.message.update({ where: { id: message }, data: { authorUserId: null } });
       await expect(recall()).resolves.toMatchObject({ ok: false });
       await o.message.update({ where: { id: message }, data: { authorUserId: userId } });
@@ -346,14 +361,23 @@ suite("bot memory authority on an attested runtime", () => {
         nextApprovedTool: "save_memory",
         claimedEffect: true,
       };
-      await expect(memoryTools.save_memory!(ctx, { ...call, args: { content: "Changed text" } } as never))
-        .resolves.toHaveProperty("error");
-      await o.externalEffect.update({ where: { id: effect.id }, data: {
-        request: { ...approval, memoryTargetScope: "shared" },
-      } });
-      await expect(memoryTools.save_memory!(ctx, { ...call } as never)).resolves.toMatchObject({ ok: false });
+      await expect(
+        memoryTools.save_memory!(ctx, { ...call, args: { content: "Changed text" } } as never),
+      ).resolves.toHaveProperty("error");
+      await o.externalEffect.update({
+        where: { id: effect.id },
+        data: {
+          request: { ...approval, memoryTargetScope: "shared" },
+        },
+      });
+      await expect(memoryTools.save_memory!(ctx, { ...call } as never)).resolves.toMatchObject({
+        ok: false,
+      });
       expect(calls.filter((path) => path === "/v1/remember")).toHaveLength(0);
-      await o.externalEffect.update({ where: { id: effect.id }, data: { request: { ...approval } } });
+      await o.externalEffect.update({
+        where: { id: effect.id },
+        data: { request: { ...approval } },
+      });
       await expect(memoryTools.save_memory!(ctx, call as never)).resolves.toMatchObject({
         ok: true,
         durableWrite: { status: "created" },
