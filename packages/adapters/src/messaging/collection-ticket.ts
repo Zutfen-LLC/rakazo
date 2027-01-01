@@ -74,15 +74,8 @@ async function readLockedTicket(
   spaceId: string,
   ticket: TicketRecord,
 ) {
-  await tx.$queryRaw`
-    SELECT "id" FROM "collections" WHERE "id" = ${ticket.collectionId} AND "spaceId" = ${spaceId} FOR SHARE
-  `;
-  await tx.$queryRaw`
-    SELECT "id" FROM "collection_records"
-    WHERE "id" = ${ticket.recordId} AND "spaceId" = ${spaceId}
-      AND "collectionId" = ${ticket.collectionId}
-    FOR UPDATE
-  `;
+  await lockRows(tx, { collections: ticket.collectionId }, { spaceId, mode: "share" });
+  await lockRows(tx, { collection_records: ticket.recordId }, { spaceId });
   const record = await tx.collectionRecord.findFirst({
     where: {
       id: ticket.recordId,
@@ -236,7 +229,15 @@ export async function returnCollectionTicketOutcome(
   const result = await withTransactionRetry(() =>
     deps.prisma.$transaction(async (tx) => {
       if (!(await spaceTakesWork(tx, run.spaceId))) return { ok: false };
-      await lockRows(tx, { threads: [run.threadId, ticket.threadId] }, { spaceId: run.spaceId });
+      await lockRows(
+        tx,
+        { threads: [run.threadId, ticket.threadId], runs: run.id },
+        { spaceId: run.spaceId },
+      );
+      if (input.from !== "ended") {
+        const lease = runLeaseFor(deps, run.id);
+        if (lease) await assertRunCanWriteHistory(tx, run.id, { lease });
+      }
       const origin = await tx.thread.findFirst({
         where: {
           id: ticket.threadId,
@@ -248,11 +249,6 @@ export async function returnCollectionTicketOutcome(
         select: { id: true },
       });
       const values = origin ? await readLockedTicket(tx, run.spaceId, ticket) : undefined;
-      if (input.from !== "ended") {
-        await lockRows(tx, { runs: run.id }, { spaceId: run.spaceId });
-        const lease = runLeaseFor(deps, run.id);
-        if (lease) await assertRunCanWriteHistory(tx, run.id, { lease });
-      }
       const where = {
         id: run.id,
         spaceId: run.spaceId,

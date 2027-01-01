@@ -16,6 +16,8 @@ const LOCK_ORDER = [
   ["runs", "id"],
   ["bots", "id"],
   ["routines", "id"],
+  ["collections", "id"],
+  ["collection_records", "id"],
   ["pages", "id"],
   ["taught_skills", "id"],
   ["computers", "id"],
