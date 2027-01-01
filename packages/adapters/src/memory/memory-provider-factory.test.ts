@@ -68,7 +68,9 @@ describe("SpaceMemoryProviderResolver", () => {
     const { resolver, prisma } = resolverFor("fixture secret");
     const spaceConnection = await prisma.spaceMemoryConfig.findUnique();
     prisma.spaceMemoryConfig.findUnique.mockClear();
-    Object.assign(prisma, { $queryRaw: async () => [{ botConnection: { mode: "INHERIT" }, spaceConnection }] });
+    Object.assign(prisma, {
+      $queryRaw: async () => [{ botConnection: { mode: "INHERIT" }, spaceConnection }],
+    });
     const config = await resolver.resolve("space-1", { botId: "bot-1", retryOnFailure: true });
     expect(config?.provider.describe().id).toBe("supermemory");
     expect(config?.defaultScope).toBe("shared");
