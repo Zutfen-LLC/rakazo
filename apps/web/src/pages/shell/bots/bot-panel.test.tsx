@@ -14,6 +14,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("../../../lib/query/rpc", () => {
   const rpc = {
+    memory: {
+      botProviderConfig: vi.fn(async () => {
+        throw new ORPCError("NOT_FOUND");
+      }),
+      providers: vi.fn(async () => []),
+    },
     // No earlier versions of the computer's files to restore.
     computer: {
       status: vi.fn(async () => ({ state: "stopped" })),

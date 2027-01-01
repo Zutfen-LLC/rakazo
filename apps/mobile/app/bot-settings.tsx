@@ -29,6 +29,7 @@ import { Alert, Pressable, ScrollView, Share, StyleSheet, Text, View } from "rea
 import { BotAvatar } from "../components/bots/bot-avatar";
 import { BotAvatarModal } from "../components/bots/bot-avatar-modal";
 import { BotContextCards } from "../components/bots/bot-context-cards";
+import { BotMemoryProviderSettings } from "../components/bots/bot-memory-provider-settings";
 import { BotPermissionsGroup } from "../components/bots/bot-permissions-group";
 import { BotSharing } from "../components/bots/bot-sharing";
 import { BotSkillsGroup } from "../components/bots/bot-skills-group";
@@ -717,6 +718,7 @@ function BotSettings() {
                 />
               ) : null}
             </SettingsGroup>
+            {botId && bot ? <BotMemoryProviderSettings botId={botId} /> : null}
             <SettingsGroup>
               <SettingsSwitch
                 label={t`Own computer`}

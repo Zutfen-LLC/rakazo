@@ -7,6 +7,7 @@
     "**/*.css"
   ],
   "exports": {
+    "./bot-memory-settings": "./src/settings/bot-memory-settings.ts",
     "./voice-settings": "./src/settings/voice-settings.ts",
     "./model-fields": "./src/settings/model-fields.ts",
     "./organization-model": "./src/settings/organization-model.ts",

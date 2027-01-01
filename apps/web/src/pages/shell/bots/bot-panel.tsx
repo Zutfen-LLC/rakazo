@@ -46,6 +46,7 @@ import { ROUTINE_PREVIEW_COUNT, RoutineList } from "../../routines/RoutineList";
 import { PanelHeader } from "../panel-header";
 import { AvatarStudioPopover } from "./avatar-studio-popover";
 import { BotAccessSection } from "./bot-access-section";
+import { BotMemoryProviderSettings } from "./bot-memory-provider-settings";
 import {
   ConversationModeRow,
   DescriptionGroup,
@@ -937,6 +938,9 @@ export function BotSettings({
               disabled={saving || !canEdit}
             />
             {settingsOpen ? <MeetingSpeechSettings botId={bot.id} canEdit={canEdit} /> : null}
+            {settingsOpen ? (
+              <BotMemoryProviderSettings key={`memory-${bot.id}`} botId={bot.id} />
+            ) : null}
             {canManageAccess && settingsOpen ? (
               <BotAccessSection
                 botId={bot.id}
