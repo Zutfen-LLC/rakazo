@@ -15,8 +15,10 @@ import {
   loadCurrentRunImageMessages,
   loadRunHistoryMessages,
   readMessageBlocks,
+  recordAuditEvent,
   storedMessageBlocks,
 } from "@rakazo/db";
+import { z } from "zod";
 import { isNonRetainingMemoryProvider } from "../../memory/bot-memory-generation.js";
 import { liveMemory, ownerMemoryTurn } from "../../memory/live-memory.js";
 import { loadAgentMemory } from "../../memory/memory-context.js";
@@ -50,6 +52,15 @@ import { DELEGATED_EMPTY_NOTICE, runAllowsSilentEmpty } from "./run-replies.prom
 
 const ROUTINE_REPLAY_MESSAGE_MAX_CHARS = 2_000;
 const ROUTINE_RECENT_HISTORY_MAX_CHARS = 16_000;
+const recallAuditSchema = z.object({
+  recallAudit: z.object({
+    recallLogId: z.uuid(),
+    receipt: z.discriminatedUnion("status", [
+      z.object({ status: z.literal("recorded"), id: z.uuid() }),
+      z.object({ status: z.literal("disabled") }),
+    ]),
+  }),
+});
 
 function clipRoutineReplay(text: string): string {
   const marker = "\n[clipped]";
@@ -397,11 +408,6 @@ export async function loadTurnContext(
   const emptyResponseText = peerMessage ? DELEGATED_EMPTY_NOTICE : undefined;
   const capabilities = semanticMemory?.describe().capabilities;
   const privateRecall = isNonRetainingMemoryProvider(semanticMemory);
-  const recallQuery = runRecallQuery({
-    trigger: run.trigger,
-    taskPrompt: task.prompt,
-    peerMessageText: peerMessage?.text,
-  });
   const recallsEachRun = capabilities?.recallEachRun === true;
   const compacted = thread.historyCompactedUpToSeq != null;
   // Start the current request's check alongside normal recall without delaying the model.
@@ -439,8 +445,13 @@ export async function loadTurnContext(
     memoryScope &&
     capabilities?.recallOnRequestOnly !== true &&
     (compacted || recallsEachRun)
-      ? parts.timing.measure("recall", () =>
-          semanticMemory.recall(
+      ? parts.timing.measure("recall", () => {
+          const recallQuery = runRecallQuery({
+            trigger: run.trigger,
+            taskPrompt: task.prompt,
+            peerMessageText: peerMessage?.text,
+          });
+          return semanticMemory.recall(
             {
               query: privateRecall ? redactSecrets(recallQuery, hold.secrets) : recallQuery,
               includeExternal: false,
@@ -450,8 +461,8 @@ export async function loadTurnContext(
               limit: MAX_RECALLED_MEMORIES,
             },
             context,
-          ),
-        )
+          );
+        })
       : Promise.resolve(null);
   const [
     discovered,
@@ -518,6 +529,22 @@ export async function loadTurnContext(
   let recalledMemories: SemanticMemoryResult[] = [];
   let recallSucceeded = false;
   if (recalled) {
+    const parsedAudit = privateRecall && recalled.ok ? recallAuditSchema.safeParse(recalled) : null;
+    if (parsedAudit?.success) {
+      const { recallLogId, receipt } = parsedAudit.data.recallAudit;
+      await recordAuditEvent({
+        action: "memory.recall",
+        actor: { type: "bot", id: bot.id, label: bot.name },
+        spaceId: run.spaceId,
+        runId,
+        threadId: thread.id,
+        metadata: {
+          recallLogId,
+          ledgerStatus: receipt.status,
+          receiptId: receipt.status === "recorded" ? receipt.id : undefined,
+        },
+      });
+    }
     if (recalled.ok) {
       const stored = recalled.value.filter((memory) => !memory.external);
       recallSucceeded = stored.length > 0;

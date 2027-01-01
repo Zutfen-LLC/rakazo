@@ -1,4 +1,4 @@
-import type { AgentRunRequest } from "@rakazo/adapter-kit";
+import type { AgentRunRequest, SemanticMemoryResult } from "@rakazo/adapter-kit";
 import { meetingSummaryInstruction, recordedSpeech } from "@rakazo/contracts";
 import {
   expandSkillReferencesInPrompt,
@@ -68,6 +68,23 @@ import {
   voiceCallInstruction,
 } from "./run-instructions.prompt.js";
 import { loadSharedSpaceNote } from "./shared-space-note.js";
+
+export function recalledMemoryHistory(
+  recalled: SemanticMemoryResult[],
+  secrets: string[],
+): AgentRunRequest["history"] {
+  if (!recalled.length) return [];
+  return [
+    {
+      role: "user",
+      // Hide each value before clipping, then redact any remaining identifiers.
+      content: redactSecrets(
+        formatRecalledMemory(recalled.map((value) => shownRecalledMemory(value, secrets))),
+        secrets,
+      ),
+    },
+  ];
+}
 
 export async function createRunContext(
   services: RunExecutorServices,
@@ -655,20 +672,7 @@ export async function buildTurnPrompt(
   }
   // Recall changes with each run's request, so it goes after the kept history: placed before
   // it, the history would no longer be a prefix the provider's prompt cache can reuse.
-  const recalledContext: AgentRunRequest["history"] = recalledMemories.length
-    ? [
-        {
-          role: "user",
-          // Each memory is hidden whole before it is cut; the rest covers ids and entities.
-          content: redactSecrets(
-            formatRecalledMemory(
-              recalledMemories.map((recalled) => shownRecalledMemory(recalled, runSecrets)),
-            ),
-            runSecrets,
-          ),
-        },
-      ]
-    : [];
+  const recalledContext = recalledMemoryHistory(recalledMemories, runSecrets);
   const runtimeHistory = [...historicalContext, ...historyWithImages, ...recalledContext];
   const botDirectory =
     [renderBotDirectory(parts.tools.teammates, parts.tools.strategicBuiltins), groupDirectory]

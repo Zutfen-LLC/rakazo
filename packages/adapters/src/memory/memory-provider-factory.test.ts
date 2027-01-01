@@ -52,26 +52,27 @@ afterEach(() => {
 describe("SpaceMemoryProviderResolver", () => {
   it.each(["DISABLED", "CUSTOM"])("does not inherit Space memory when %s", async (mode) => {
     const { resolver, prisma, secrets } = resolverFor("fake-key");
-    const findFirst = vi.fn(async () => {
+    const select = vi.fn(async () => {
       expect(currentDbContext()?.kind).toBe("system");
-      return { memoryConnection: { mode } };
+      return [{ botConnection: { mode }, spaceConnection: null }];
     });
-    Object.assign(prisma, { bot: { findFirst } });
+    Object.assign(prisma, { $queryRaw: select });
 
     await expect(resolver.resolve("space-1", { botId: "bot-1" })).resolves.toBeNull();
-    expect(findFirst).toHaveBeenCalledTimes(1);
+    expect(select).toHaveBeenCalledTimes(1);
     expect(prisma.spaceMemoryConfig.findUnique).not.toHaveBeenCalled();
     expect(secrets.load).not.toHaveBeenCalled();
   });
 
   it("uses the stable Space resolver for inherited bot memory", async () => {
     const { resolver, prisma } = resolverFor("fixture secret");
-    Object.assign(prisma, {
-      bot: { findFirst: async () => ({ memoryConnection: { mode: "INHERIT" } }) },
-    });
+    const spaceConnection = await prisma.spaceMemoryConfig.findUnique();
+    prisma.spaceMemoryConfig.findUnique.mockClear();
+    Object.assign(prisma, { $queryRaw: async () => [{ botConnection: { mode: "INHERIT" }, spaceConnection }] });
     const config = await resolver.resolve("space-1", { botId: "bot-1", retryOnFailure: true });
     expect(config?.provider.describe().id).toBe("supermemory");
     expect(config?.defaultScope).toBe("shared");
+    expect(prisma.spaceMemoryConfig.findUnique).not.toHaveBeenCalled();
   });
 
   it("ignores a bot-only provider on a Space record before opening its credential", async () => {

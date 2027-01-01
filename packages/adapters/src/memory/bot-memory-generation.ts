@@ -82,7 +82,7 @@ export function saveApprovedBotMemory(
 }
 
 export function isNonRetainingMemoryProvider(provider: SemanticMemoryProvider | null | undefined) {
-  const capabilities = provider?.describe().capabilities;
+  const capabilities = provider?.describe?.().capabilities;
   return (
     capabilities &&
     "nonRetainingQueries" in capabilities &&
