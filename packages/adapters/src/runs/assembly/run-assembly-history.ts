@@ -6,6 +6,7 @@ import {
   filterSkillsForBot,
   isApprovalAskBlock,
   isCallClientNonce,
+  redactSecrets,
   sliceWellFormed,
   userTurnMessageForRun,
 } from "@rakazo/core";
@@ -16,6 +17,7 @@ import {
   readMessageBlocks,
   storedMessageBlocks,
 } from "@rakazo/db";
+import { isNonRetainingMemoryProvider } from "../../memory/bot-memory-generation.js";
 import { liveMemory, ownerMemoryTurn } from "../../memory/live-memory.js";
 import { loadAgentMemory } from "../../memory/memory-context.js";
 import { latestEndedDate } from "../../memory/memory-expiry.js";
@@ -394,6 +396,12 @@ export async function loadTurnContext(
   // return an answer gets a neutral notice instead of the peer's body.
   const emptyResponseText = peerMessage ? DELEGATED_EMPTY_NOTICE : undefined;
   const capabilities = semanticMemory?.describe().capabilities;
+  const privateRecall = isNonRetainingMemoryProvider(semanticMemory);
+  const recallQuery = runRecallQuery({
+    trigger: run.trigger,
+    taskPrompt: task.prompt,
+    peerMessageText: peerMessage?.text,
+  });
   const recallsEachRun = capabilities?.recallEachRun === true;
   const compacted = thread.historyCompactedUpToSeq != null;
   // Start the current request's check alongside normal recall without delaying the model.
@@ -426,6 +434,7 @@ export async function loadTurnContext(
   hold.closeLiveMemory = observer?.close;
   const recallPromise =
     threadContext.includeSemanticRecall &&
+    (!privateRecall || !savedContextHidden) &&
     semanticMemory &&
     memoryScope &&
     capabilities?.recallOnRequestOnly !== true &&
@@ -433,11 +442,7 @@ export async function loadTurnContext(
       ? parts.timing.measure("recall", () =>
           semanticMemory.recall(
             {
-              query: runRecallQuery({
-                trigger: run.trigger,
-                taskPrompt: task.prompt,
-                peerMessageText: peerMessage?.text,
-              }),
+              query: privateRecall ? redactSecrets(recallQuery, hold.secrets) : recallQuery,
               includeExternal: false,
               scope: memoryScope,
               botId: bot.id,

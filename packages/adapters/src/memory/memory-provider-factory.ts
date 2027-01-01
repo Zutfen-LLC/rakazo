@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import type {
+  AdapterContext,
   DurableMemoryScope,
   SecretStore,
   SemanticMemoryProvider,
@@ -8,14 +9,21 @@ import type {
 import type { MemoryProviderDescriptor } from "@rakazo/contracts";
 import { settingsFieldProblem, visibleSettingsFields } from "@rakazo/core";
 import type { PrismaClient, ThreadEvents } from "@rakazo/db";
-import { accountPreferencesChangesScope, isOwnerRole, runAsSystem } from "@rakazo/db";
+import {
+  accountPreferencesChangesScope,
+  botMemoryActivationStatus,
+  isOwnerRole,
+  runAsSystem,
+} from "@rakazo/db";
 import { bestEffort, getLogger } from "@rakazo/logging";
 import {
   ACCOUNT_MEMORY_PROVIDER_KIND,
   isUnreadableAccountMemoryProvider,
   loadAccountMemoryProvider,
 } from "./account-memory-provider.js";
+import { guardBotMemoryProvider } from "./bot-memory-generation.js";
 import type { MemoryProviderDefinition } from "./memory-provider-descriptor.js";
+import { memoryConnectionIdentity } from "./memory-provider-descriptor.js";
 import {
   botMemoryProviders,
   knownBotOnlyMemoryProvider,
@@ -44,11 +52,24 @@ export interface ConfiguredMemoryProvider {
   defaultScope: DurableMemoryScope;
 }
 
+export interface MemoryProviderResolveOptions {
+  retryOnFailure?: boolean;
+  botId?: string;
+}
+
 export interface MemoryProviderResolver {
   resolve(
     spaceId: string,
-    options?: { retryOnFailure: boolean },
+    options?: MemoryProviderResolveOptions,
   ): Promise<ConfiguredMemoryProvider | null>;
+  hasNonRetainingProfile?(spaceId: string, botId: string): Promise<boolean>;
+  removeRetiredHistory?(
+    context: AdapterContext,
+    target:
+      | { kind: "origin"; originId: string }
+      | { kind: "bot" | "group-member"; botId: string; threadId: string }
+      | { kind: "group"; memberBotIds: string[]; threadId: string },
+  ): Promise<"removed" | "blocked" | "unknown" | "retry" | "no_origin">;
 }
 
 function memoryProviderAdapter(provider: string): MemoryProviderDefinition {
@@ -378,16 +399,148 @@ function trackMemoryAccountRefusal(
 
 export class SpaceMemoryProviderResolver implements MemoryProviderResolver {
   constructor(
-    private readonly prisma: EffectiveMemoryClient,
+    private readonly prisma: EffectiveMemoryClient &
+      Pick<PrismaClient, "bot" | "botMemoryConnection" | "$queryRaw" | "$transaction">,
     private readonly secrets: Pick<SecretStore, "load">,
     private readonly allowPrivateEndpoint: boolean,
     private readonly events?: MemoryChangeEvents,
   ) {}
 
+  async hasNonRetainingProfile(spaceId: string, botId: string): Promise<boolean> {
+    const configured = await runAsSystem("inspect bot memory retention profile", () =>
+      this.prisma.botMemoryConnection.findUnique({
+        where: { botId_spaceId: { botId, spaceId } },
+        select: { mode: true, provider: true },
+      }),
+    );
+    // Broken/unavailable custom settings must not enable retention to the inherited store.
+    return (
+      configured?.mode === "CUSTOM" &&
+      !!configured.provider &&
+      knownBotOnlyMemoryProvider(configured.provider)?.nonRetainingQueries === true
+    );
+  }
+
+  private async selectBot(spaceId: string, botId: string) {
+    return runAsSystem("resolve the bot’s memory profile in its Space", async () => {
+      const bot = await this.prisma.bot.findFirst({
+        where: { id: botId, spaceId },
+        select: { memoryScope: true, memoryConnection: true },
+      });
+      if (!bot) return { kind: "disabled" } as const;
+      const selection = bot.memoryConnection;
+      if (!selection || selection.mode === "INHERIT") return { kind: "inherit" } as const;
+      if (
+        selection.mode !== "CUSTOM" ||
+        !selection.provider ||
+        !selection.secretId ||
+        !selection.principalBinding
+      )
+        return { kind: "disabled" } as const;
+      const adapter = knownBotOnlyMemoryProvider(selection.provider);
+      if (
+        !adapter?.nonRetainingQueries ||
+        (await botMemoryActivationStatus(this.prisma)) !== "ready"
+      )
+        return { kind: "disabled" } as const;
+      const secret = await this.prisma.secret.findFirst({
+        where: {
+          id: selection.secretId,
+          spaceId,
+          kind: "bot-memory-provider",
+          memoryCleanupUntil: null,
+        },
+        select: { id: true, ciphertext: true },
+      });
+      return secret
+        ? ({
+            kind: "custom",
+            bot,
+            selection,
+            secret,
+            adapter,
+            provider: selection.provider,
+            principalBinding: selection.principalBinding,
+          } as const)
+        : ({ kind: "disabled" } as const);
+    });
+  }
+
+  private async resolveCustom(
+    spaceId: string,
+    botId: string,
+    options: MemoryProviderResolveOptions,
+  ) {
+    try {
+      const chosen = await this.selectBot(spaceId, botId);
+      if (chosen.kind !== "custom") return chosen;
+      const { bot, selection, secret, adapter, provider, principalBinding } = chosen;
+      const settings = toStringRecord(selection.settings);
+      if (
+        principalBinding !== adapter.principalBinding?.(settings) ||
+        (adapter.requiresPrivateEndpoint(settings) && !this.allowPrivateEndpoint)
+      )
+        return { kind: "disabled" } as const;
+      await adapter.revalidate?.(settings);
+      // Custom credentials do not have the Space providers' legacy plaintext format.
+      const credentials = toStringRecord(
+        JSON.parse(await this.secrets.load(secret.ciphertext, secret.id)),
+      );
+      const defaultScope = selection.defaultMemoryScope === "shared" ? "shared" : "isolated";
+      const identity = memoryConnectionIdentity(
+        JSON.stringify([
+          spaceId,
+          botId,
+          selection.revision,
+          provider,
+          secret.id,
+          createHash("sha256").update(secret.ciphertext).digest("hex"),
+          principalBinding,
+          Object.entries(settings).sort(([a], [b]) => a.localeCompare(b)),
+          defaultScope,
+          bot.memoryScope,
+        ]),
+        adapter.credentialTarget(settings),
+      )!;
+      return {
+        kind: "custom",
+        config: {
+          provider: guardBotMemoryProvider(
+            this.prisma,
+            {
+              spaceId,
+              botId,
+              revision: selection.revision,
+              provider,
+              settings,
+              principalBinding,
+              defaultScope,
+              memoryScope: bot.memoryScope,
+              secretId: secret.id,
+              ciphertext: secret.ciphertext,
+              identity,
+            },
+            adapter.create(settings, credentials),
+            credentials,
+          ),
+          defaultScope,
+        },
+      } as const;
+    } catch {
+      if (options.retryOnFailure) throw new Error("Bot memory connection resolution failed");
+      getLogger().warn("Bot memory disabled: stored connection unavailable");
+      return { kind: "disabled" } as const;
+    }
+  }
+
   async resolve(
     spaceId: string,
-    options?: { retryOnFailure: boolean },
+    options?: MemoryProviderResolveOptions,
   ): Promise<ConfiguredMemoryProvider | null> {
+    if (options?.botId !== undefined) {
+      const chosen = await this.resolveCustom(spaceId, options.botId, options);
+      if (chosen.kind !== "inherit") return chosen.kind === "custom" ? chosen.config : null;
+    }
     const config = await findEffectiveMemoryProvider(this.prisma, this.secrets, spaceId);
     if (!config) return null;
     const { settings } = config;

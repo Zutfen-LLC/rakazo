@@ -22,6 +22,12 @@ import {
 import { bestEffort } from "@rakazo/logging";
 import { z } from "zod";
 import { redactConnectorPayload } from "../../integrations/connector-safety.js";
+import type { BotMemorySaveApproval } from "../../memory/bot-memory-generation.js";
+import {
+  botMemorySaveApprovalMatches,
+  isNonRetainingMemoryProvider,
+  saveApprovedBotMemory,
+} from "../../memory/bot-memory-generation.js";
 import { readAgentMemory } from "../../memory/memory-context.js";
 import { latestEndedDate, stampMemoryEntry, userMemoryDate } from "../../memory/memory-expiry.js";
 import { reportRecallFailure } from "../../memory/memory-failures.js";
@@ -52,6 +58,27 @@ import {
   PRIVATE_BOT_MEMORY_REFUSAL,
   PRIVATE_CHAT_SHARED_MEMORY_REFUSAL,
 } from "./run-tools-memory.prompt.js";
+
+export function privateMemorySaveApproval(
+  ctx: RunContext,
+  args: Record<string, unknown>,
+): BotMemorySaveApproval | undefined {
+  const { semantic, scope } = ctx.memory;
+  const content = typeof args.content === "string" ? args.content.trim() : "";
+  if (
+    !semantic?.connectionIdentity ||
+    !isNonRetainingMemoryProvider(semantic) ||
+    !scope ||
+    !content ||
+    looksLikeCredential(content) ||
+    redactSecrets(content, ctx.secrets) !== content
+  )
+    return undefined;
+  return { content, memoryTargetGeneration: semantic.connectionIdentity, memoryTargetScope: scope };
+}
+
+// After a restart the durable tool gate treats an executing effect as uncertain, not retryable.
+const dispatchedPrivateSaves = new WeakSet<ToolCall>();
 
 /** Cross-chat history requires a surviving direct human request in this app thread. */
 export function historyMyChatsAllowed(
@@ -490,7 +517,9 @@ export const memoryTools: ToolHandlers = {
     if (!ctx.memory.semantic) return { ok: true, value: local };
     const response = await ctx.memory.semantic.recall(
       {
-        query,
+        query: isNonRetainingMemoryProvider(ctx.memory.semantic)
+          ? redactSecrets(query, ctx.secrets)
+          : query,
         scope: ctx.memory.scope!,
         botId: bot.id,
         ...(thread.historyCompactedUpToSeq == null
@@ -536,11 +565,46 @@ export const memoryTools: ToolHandlers = {
     const content = String(args.content ?? "");
     if (looksLikeCredential(content) || redactSecrets(content, ctx.secrets) !== content)
       return call.finish({ error: "Memory cannot store hidden values." });
+    const semantic = ctx.memory.semantic;
+    const scope = ctx.memory.scope;
+    if (!semantic || !scope) return call.finish({ error: "The memory connection is unavailable." });
+    const stored = call.applied?.effect.request;
+    const bound =
+      stored !== null && typeof stored === "object" && "memoryTargetGeneration" in stored;
+    if (bound || isNonRetainingMemoryProvider(semantic)) {
+      const approval = privateMemorySaveApproval(ctx, args);
+      if (dispatchedPrivateSaves.has(call))
+        return { error: "This approved save is already executing." };
+      if (
+        !approval ||
+        !call.applied ||
+        call.nextApprovedTool !== "save_memory" ||
+        !call.claimedEffect ||
+        !botMemorySaveApprovalMatches(stored, approval)
+      )
+        return call.finish({
+          error: "This memory save needs approval for the current connection and scope.",
+        });
+      dispatchedPrivateSaves.add(call);
+      return call.finish(
+        await saveApprovedBotMemory(
+          semantic,
+          {
+            content: approval.content,
+            scope,
+            botId: bot.id,
+            source: { kind: "durable" },
+          },
+          context,
+          call.applied.effect.id,
+        ),
+      );
+    }
     return call.finish(
-      await ctx.memory.semantic!.save(
+      await semantic.save(
         {
           content,
-          scope: ctx.memory.scope!,
+          scope,
           botId: bot.id,
           source: { kind: "durable" },
         },

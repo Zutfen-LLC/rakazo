@@ -1,4 +1,5 @@
 import { lookup } from "node:dns/promises";
+import { currentDbContext } from "@rakazo/db";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { revalidateLocalServiceSettings } from "../network/local-service-endpoint.js";
 import { createMemoryProvider, SpaceMemoryProviderResolver } from "./memory-provider-factory.js";
@@ -49,6 +50,30 @@ afterEach(() => {
 });
 
 describe("SpaceMemoryProviderResolver", () => {
+  it.each(["DISABLED", "CUSTOM"])("does not inherit Space memory when %s", async (mode) => {
+    const { resolver, prisma, secrets } = resolverFor("fake-key");
+    const findFirst = vi.fn(async () => {
+      expect(currentDbContext()?.kind).toBe("system");
+      return { memoryConnection: { mode } };
+    });
+    Object.assign(prisma, { bot: { findFirst } });
+
+    await expect(resolver.resolve("space-1", { botId: "bot-1" })).resolves.toBeNull();
+    expect(findFirst).toHaveBeenCalledTimes(1);
+    expect(prisma.spaceMemoryConfig.findUnique).not.toHaveBeenCalled();
+    expect(secrets.load).not.toHaveBeenCalled();
+  });
+
+  it("uses the stable Space resolver for inherited bot memory", async () => {
+    const { resolver, prisma } = resolverFor("fixture secret");
+    Object.assign(prisma, {
+      bot: { findFirst: async () => ({ memoryConnection: { mode: "INHERIT" } }) },
+    });
+    const config = await resolver.resolve("space-1", { botId: "bot-1", retryOnFailure: true });
+    expect(config?.provider.describe().id).toBe("supermemory");
+    expect(config?.defaultScope).toBe("shared");
+  });
+
   it("ignores a bot-only provider on a Space record before opening its credential", async () => {
     const { resolver, secrets } = resolverFor("fixture secret", { provider: "engram" });
     await expect(resolver.resolve("space-1", { retryOnFailure: true })).resolves.toBeNull();
