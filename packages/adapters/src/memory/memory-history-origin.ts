@@ -8,6 +8,7 @@ import { deadlineSignal } from "@rakazo/core";
 import type { PrismaClient } from "@rakazo/db";
 import {
   isOwnerRole,
+  lockRows,
   Prisma,
   runAsSystem,
   runAsSystemInTransaction,
@@ -82,14 +83,73 @@ export async function removeRetiredMemoryHistory(
   for (const { id } of items) {
     const status = await prisma.$transaction(
       async (tx) => {
-        const [locked] = await tx.$queryRaw<Array<{ cleanupState: string }>>`
-        SELECT "cleanupState" FROM memory_history_writes
-        WHERE id = ${id} AND "spaceId" = ${context.spaceId} FOR UPDATE
-      `;
-        if (locked?.cleanupState === "removed") return "removed";
-        if (locked?.cleanupState !== "pending") return "blocked";
-        // Receipt and write state are mutable. Use the version protected by the lock, not the scan.
-        const item = await tx.memoryHistoryWrite.findUniqueOrThrow({ where: { id } });
+        const spaceId = context.spaceId;
+        const where = { id, spaceId };
+        const candidate = await tx.memoryHistoryWrite.findUnique({ where });
+        if (candidate?.cleanupState === "removed") return "removed";
+        if (candidate?.cleanupState !== "pending") return "blocked";
+        // Lock the credential (and its owner, if applicable) before provenance, as writers do.
+        const accountOwned = candidate.secretKind === ACCOUNT_MEMORY_PROVIDER_KIND;
+        const secretWhere = {
+          id: candidate.secretId,
+          kind: candidate.secretKind,
+          ...(accountOwned
+            ? { userId: candidate.accountSecretOwnerId, spaceId: null, organizationId: null }
+            : { spaceId }),
+        };
+        const accountAccess = <T>(fn: () => Promise<T>) =>
+          accountOwned
+            ? runAsSystemInTransaction(tx, "open an exact account memory cleanup origin", fn)
+            : fn();
+        let credentialLocked = false;
+        let canLockCredential = !accountOwned;
+        if (accountOwned && candidate.accountSecretOwnerId) {
+          const ownerWhere = { spaceId, userId: candidate.accountSecretOwnerId };
+          const member = await tx.spaceMember.findFirst({
+            where: ownerWhere,
+            select: { id: true },
+          });
+          if (
+            member &&
+            (await lockRows(tx, { space_members: member.id }, { spaceId, mode: "share" })).length
+          ) {
+            const owner = await tx.spaceMember.findUnique({
+              where: { ...ownerWhere, id: member.id },
+              select: { role: true },
+            });
+            canLockCredential = !!owner && isOwnerRole(owner.role);
+          }
+        }
+        if (canLockCredential) {
+          credentialLocked = await accountAccess(async () => {
+            if (!(await tx.secret.findUnique({ where: secretWhere, select: { id: true } })))
+              return false;
+            return (
+              (
+                await lockRows(
+                  tx,
+                  { secrets: candidate.secretId },
+                  {
+                    ...(accountOwned ? {} : { spaceId }),
+                    mode: "share",
+                  },
+                )
+              ).length > 0
+            );
+          });
+        }
+        if (!(await lockRows(tx, { memory_history_writes: id }, { spaceId })).length)
+          return "blocked";
+        // Re-read after acquiring the locks. Receipt and write state may have changed while waiting.
+        const item = await tx.memoryHistoryWrite.findUniqueOrThrow({ where });
+        if (item.cleanupState === "removed") return "removed";
+        if (item.cleanupState !== "pending") return "blocked";
+        if (
+          item.secretId !== candidate.secretId ||
+          item.secretKind !== candidate.secretKind ||
+          item.accountSecretOwnerId !== candidate.accountSecretOwnerId
+        )
+          return "retry";
         const [authority] = await runAsSystemInTransaction(
           tx,
           "verify exact historical erasure authority",
@@ -110,36 +170,21 @@ export async function removeRetiredMemoryHistory(
           await set("ambiguous");
           return "blocked";
         }
-        type OriginSecret = { id: string; ciphertext: string; remainingMs: number };
-        const accountOwned = item.secretKind === ACCOUNT_MEMORY_PROVIDER_KIND;
-        let secret: OriginSecret | undefined;
-        if (accountOwned) {
-          const [owner] = await tx.$queryRaw<Array<{ role: string }>>`
-            SELECT role FROM space_members WHERE "spaceId" = ${item.spaceId}
-            AND "userId" = ${item.accountSecretOwnerId} FOR SHARE
+        const secret = credentialLocked
+          ? await accountAccess(async () => {
+              const scope = accountOwned
+                ? Prisma.sql`"userId" = ${candidate.accountSecretOwnerId} AND "spaceId" IS NULL AND "organizationId" IS NULL`
+                : Prisma.sql`"spaceId" = ${spaceId}`;
+              const [row] = await tx.$queryRaw<
+                Array<{ id: string; ciphertext: string; remainingMs: number }>
+              >`
+            SELECT id, ciphertext,
+              GREATEST(0, LEAST(30000, COALESCE(FLOOR(EXTRACT(EPOCH FROM ("memoryCleanupUntil" - clock_timestamp())) * 1000), 30000)))::integer AS "remainingMs"
+            FROM secrets WHERE id = ${item.secretId} AND kind = ${item.secretKind} AND ${scope}
           `;
-          if (owner && isOwnerRole(owner.role)) {
-            [secret] = await runAsSystemInTransaction(
-              tx,
-              "open an exact account memory cleanup origin",
-              () =>
-                tx.$queryRaw<OriginSecret[]>`
-                SELECT id, ciphertext,
-                  GREATEST(0, LEAST(30000, COALESCE(FLOOR(EXTRACT(EPOCH FROM ("memoryCleanupUntil" - clock_timestamp())) * 1000), 30000)))::integer AS "remainingMs"
-                FROM secrets WHERE id = ${item.secretId} AND "userId" = ${item.accountSecretOwnerId}
-                AND "spaceId" IS NULL AND "organizationId" IS NULL AND kind = ${ACCOUNT_MEMORY_PROVIDER_KIND}
-                FOR SHARE
-              `,
-            );
-          }
-        } else {
-          [secret] = await tx.$queryRaw<OriginSecret[]>`
-        SELECT id, ciphertext,
-          GREATEST(0, LEAST(30000, COALESCE(FLOOR(EXTRACT(EPOCH FROM ("memoryCleanupUntil" - clock_timestamp())) * 1000), 30000)))::integer AS "remainingMs"
-        FROM secrets WHERE id = ${item.secretId} AND "spaceId" = ${item.spaceId}
-          AND kind = ${item.secretKind} FOR SHARE
-      `;
-        }
+              return row;
+            })
+          : undefined;
         if (
           !secret ||
           secret.remainingMs <= 0 ||
@@ -250,34 +295,53 @@ export async function runRetiredHistoryJob(
 }
 
 /** Rebuild a missing backup only. A present job keeps its original attempts, delay and lock. */
-export async function recoverRetiredHistoryJobs(
-  prisma: Pick<PrismaClient, "$queryRaw">,
-): Promise<void> {
-  await runAsSystem(
-    "recover missing external memory cleanup jobs",
-    () => prisma.$queryRaw`
-    WITH exhausted AS MATERIALIZED (
-      SELECT origin.id FROM memory_history_writes origin
-      JOIN graphile_worker.jobs j ON j.key = 'memory.remove-retired-history:' || origin.id
-      WHERE origin."cleanupState" = 'pending' AND j.attempts >= j.max_attempts AND j.locked_at IS NULL
-        AND (${deletionAuthorized})
-      ORDER BY origin.id LIMIT 100 FOR UPDATE OF origin SKIP LOCKED
-    ), retired AS (
-      UPDATE memory_history_writes origin SET "cleanupState" = 'retry_exhausted'
-      FROM exhausted WHERE origin.id = exhausted.id AND origin."cleanupState" = 'pending'
-    ), due AS MATERIALIZED (
-      SELECT origin.id FROM memory_history_writes origin
-      WHERE origin."cleanupState" = 'pending'
-        AND (${deletionAuthorized})
-        AND NOT EXISTS (
-          SELECT 1 FROM graphile_worker.jobs j WHERE j.key = 'memory.remove-retired-history:' || origin.id
-        )
-      ORDER BY origin.id LIMIT 100 FOR UPDATE OF origin SKIP LOCKED
-    )
-    SELECT count(graphile_worker.add_job(
-      'memory.remove-retired-history', json_build_object('originId', id),
-      job_key => 'memory.remove-retired-history:' || id, job_key_mode => 'unsafe_dedupe', max_attempts => 12
-    )) FROM due
-  `,
-  );
+export async function recoverRetiredHistoryJobs(prisma: OriginDb): Promise<void> {
+  await runAsSystem("recover missing external memory cleanup jobs", async () => {
+    const job = Prisma.sql`FROM graphile_worker.jobs j WHERE j.key = 'memory.remove-retired-history:' || origin.id`;
+    for (const exhausted of [true, false]) {
+      const eligible = Prisma.sql`
+        origin."cleanupState" = 'pending' AND (${deletionAuthorized}) AND ${
+          exhausted
+            ? Prisma.sql`EXISTS (SELECT 1 ${job} AND j.attempts >= j.max_attempts AND j.locked_at IS NULL)`
+            : Prisma.sql`NOT EXISTS (SELECT 1 ${job})`
+        }`;
+      let remaining = 100;
+      let after: string | undefined;
+      while (remaining > 0) {
+        const page = await prisma.$transaction(async (tx) => {
+          const seek =
+            after === undefined ? Prisma.empty : Prisma.sql`AND origin.id COLLATE "C" > ${after}`;
+          const candidates = await tx.$queryRaw<{ id: string }[]>`
+            SELECT origin.id FROM memory_history_writes origin WHERE ${eligible} ${seek}
+            ORDER BY origin.id COLLATE "C" LIMIT ${remaining}
+          `;
+          const ids = candidates.map(({ id }) => id);
+          const locked = await lockRows(tx, { memory_history_writes: ids }, { wait: "skipLocked" });
+          if (locked.length) {
+            // Selection is a hint; recheck eligibility while holding the keyed claim.
+            const claimed = Prisma.sql`origin.id = ANY(${locked}::text[]) AND ${eligible}`;
+            if (exhausted) {
+              await tx.$executeRaw`
+                UPDATE memory_history_writes origin SET "cleanupState" = 'retry_exhausted' WHERE ${claimed}
+              `;
+            } else {
+              // unsafe_dedupe leaves a job inserted concurrently by another producer untouched.
+              await tx.$queryRaw`
+                SELECT count(graphile_worker.add_job(
+                  'memory.remove-retired-history', json_build_object('originId', origin.id),
+                  job_key => 'memory.remove-retired-history:' || origin.id,
+                  job_key_mode => 'unsafe_dedupe', max_attempts => 12
+                )) FROM memory_history_writes origin WHERE ${claimed}
+              `;
+            }
+          }
+          return { last: ids.at(-1), scanned: ids.length, locked: locked.length };
+        });
+        if (page.scanned < remaining) break;
+        // Continue past a locked prefix without holding any previous page's locks.
+        after = page.last;
+        remaining -= page.locked;
+      }
+    }
+  });
 }

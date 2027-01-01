@@ -1,6 +1,5 @@
 import type { SecretStore } from "@rakazo/adapter-kit";
-import type { Prisma, PrismaClient } from "@rakazo/db";
-import { isOwnerRole, runAsSystem, runAsSystemInTransaction } from "@rakazo/db";
+import type { PrismaClient } from "@rakazo/db";
 import { z } from "zod";
 
 /**
@@ -17,7 +16,7 @@ const AccountMemoryProviderSchema = z.object({
 });
 export type AccountMemoryProviderValue = z.infer<typeof AccountMemoryProviderSchema>;
 
-export interface AccountMemoryProvider extends AccountMemoryProviderValue {
+interface AccountMemoryProvider extends AccountMemoryProviderValue {
   secret: { id: string; ciphertext: string };
   savedAt: Date;
   accountRefusedAt: Date | null;
@@ -43,7 +42,7 @@ function parseAccountMemoryProvider(plaintext: string) {
 }
 
 /** The record opened but no longer reads as a connection, so connecting again replaces it. */
-export class UnreadableAccountMemoryProviderError extends Error {
+class UnreadableAccountMemoryProviderError extends Error {
   constructor(
     readonly secretId: string,
     cause: unknown,
@@ -84,53 +83,4 @@ export async function loadAccountMemoryProvider(
       throw new UnreadableAccountMemoryProviderError(row.id, error);
     throw error;
   }
-}
-
-export async function findSpaceOwnerAccountMemoryProvider(
-  prisma: Pick<PrismaClient, "spaceMember" | "secret">,
-  secrets: Pick<SecretStore, "load">,
-  spaceId: string,
-) {
-  const owners = await prisma.spaceMember.findMany({
-    where: { spaceId, role: { contains: "owner" } },
-    orderBy: [{ createdAt: "asc" }, { userId: "asc" }],
-    select: { userId: true, role: true },
-  });
-  const ownerId = owners.find((member) => isOwnerRole(member.role))?.userId;
-  if (!ownerId) return null;
-  const account = await runAsSystem(
-    "read the selected Space owner's account memory connection",
-    () => loadAccountMemoryProvider(prisma, secrets, ownerId),
-  ).catch((error: unknown) => {
-    if (!isUnreadableAccountMemoryProvider(error)) throw error;
-    return null;
-  });
-  return account ? { ...account, ownerId } : null;
-}
-
-/** The tenant transaction retains the row locks after the narrow account-secret lookup. */
-export async function admitAccountMemoryProvider(
-  tx: Prisma.TransactionClient,
-  spaceId: string,
-  ownerId: string,
-  secretId: string,
-  ciphertext: string,
-): Promise<boolean> {
-  const members = await tx.$queryRaw<Array<{ userId: string; role: string }>>`
-    SELECT "userId", role FROM space_members WHERE "spaceId" = ${spaceId}
-    ORDER BY "createdAt", "userId" FOR SHARE
-  `;
-  if (members.find((member) => isOwnerRole(member.role))?.userId !== ownerId) return false;
-  return runAsSystemInTransaction(
-    tx,
-    "fence the exact Space owner's active account memory secret",
-    async () => {
-      const [secret] = await tx.$queryRaw<Array<{ id: string; ciphertext: string }>>`
-      SELECT id, ciphertext FROM secrets WHERE "userId" = ${ownerId}
-      AND "spaceId" IS NULL AND "organizationId" IS NULL AND kind = ${ACCOUNT_MEMORY_PROVIDER_KIND}
-      AND "memoryCleanupUntil" IS NULL ORDER BY "createdAt" DESC, id DESC LIMIT 1 FOR SHARE
-    `;
-      return secret?.id === secretId && secret.ciphertext === ciphertext;
-    },
-  );
 }
