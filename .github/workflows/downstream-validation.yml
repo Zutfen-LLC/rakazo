@@ -32,3 +32,25 @@ jobs:
       - run: pnpm exec vitest run --passWithNoTests --changed "$TURBO_SCM_BASE"
         env:
           TURBO_SCM_BASE: ${{ github.event.pull_request.base.sha }}
+      - id: postgres
+        name: Select changed PostgreSQL suites
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          git diff --name-only --diff-filter=ACMR "$BASE_SHA" HEAD -- '*.postgres.test.ts' > "$RUNNER_TEMP/downstream-postgres-specs"
+          if ! git diff --quiet "$BASE_SHA" HEAD -- packages/db/prisma packages/db/src/database/row-security.ts; then
+            echo packages/db/src/database/row-security.postgres.test.ts >> "$RUNNER_TEMP/downstream-postgres-specs"
+          fi
+          if [[ -s "$RUNNER_TEMP/downstream-postgres-specs" ]]; then
+            echo 'run=true' >> "$GITHUB_OUTPUT"
+          fi
+      - uses: ./.github/actions/start-postgres
+        if: steps.postgres.outputs.run == 'true'
+      - name: Run focused PostgreSQL tests
+        if: steps.postgres.outputs.run == 'true'
+        run: |
+          mapfile -t files < <(sort -u "$RUNNER_TEMP/downstream-postgres-specs")
+          specs=()
+          for file in "${files[@]}"; do specs+=("--spec=$file"); done
+          bash .github/actions/start-postgres/wait.sh
+          pnpm test:integration "${specs[@]}"

@@ -92,13 +92,13 @@ test("downstream CI runs only pull request validation on GitHub-hosted runners",
   );
   assert.match(
     workflow,
-    /^on:\n  pull_request:\n    branches: \[baseline\/rakazo-v0\.51\.0, main\]\n\n/m,
+    /^on:\n {2}pull_request:\n {4}branches: \[baseline\/rakazo-v0\.51\.0, main\]\n\n/m,
   );
   assert.deepEqual(
     [...workflow.matchAll(/runs-on: (.+)/g)].map(([, runner]) => runner),
     ["ubuntu-latest"],
   );
-  assert.match(workflow, /^permissions:\n  contents: read\n\n/m);
+  assert.match(workflow, /^permissions:\n {2}contents: read\n\n/m);
   assert.doesNotMatch(workflow, /\bsecrets\.|pull_request_target|workflow_run|: write\b/);
 });
 
