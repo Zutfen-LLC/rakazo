@@ -245,5 +245,7 @@ export const CreateBotInput = z.object({
     .refine((key) => key !== FIRST_BOT_SPAWN_KEY && !key.startsWith(AVATAR_DESIGNER_PREFIX))
     .optional(),
   conversationMode: ConversationModeSchema.optional(),
+  /** Give the bot its own external memory. Unset follows the Space's default. */
+  provisionMemory: z.boolean().optional(),
 });
 export type CreateBotInput = z.infer<typeof CreateBotInput>;

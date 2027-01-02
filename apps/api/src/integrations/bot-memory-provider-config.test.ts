@@ -1,12 +1,9 @@
 import { createRouterClient } from "@orpc/server";
+import { readBotMemoryProviderConfig, saveBotMemoryProviderConfig } from "@rakazo/adapters";
 import type { Actor } from "@rakazo/contracts";
 import { describe, expect, it, vi } from "vitest";
 import type { RouterDeps } from "../router.js";
 import { createRouter } from "../router.js";
-import {
-  readBotMemoryProviderConfig,
-  saveBotMemoryProviderConfig,
-} from "./bot-memory-provider-config.js";
 import { persistMemoryProviderConfig } from "./memory-provider-config.js";
 
 it("serves legacy INHERIT through the typed per-bot RPC", async () => {

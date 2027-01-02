@@ -46,6 +46,8 @@ export interface BackgroundJobPayloads {
   "memory.purge-history": z.infer<typeof memoryPurge>;
   /** Resolve deletion authority from the immutable historical origin, never the job payload. */
   "memory.remove-retired-history": { originId: string };
+  /** Backup for giving one bot its own external memory identity. */
+  "memory.provision-bot": { spaceId: string; botId: string };
   /**
    * `messageIds`: what the person sent while the run worked, which the run also answered.
    * `pending`: cleanup captured before submission. `unconfirmed` keeps checking through the
@@ -350,6 +352,7 @@ const payloadSchemas = {
   }),
   "memory.purge-history": memoryPurge,
   "memory.remove-retired-history": z.object({ originId: z.string().min(1) }).strict(),
+  "memory.provision-bot": z.object({ spaceId: z.string().min(1), botId: z.string().min(1) }),
   "memory.submit-turn": memorySubmission,
   "memory.retain-turn": z.object({
     runId: z.string().min(1),
@@ -816,6 +819,24 @@ export function memberComputerCleanupJob(
     ...(availableAt ? { availableAt } : {}),
     replaceKey: memberComputerCleanupJobKey(payload.computerId),
     maxAttempts: MACHINE_CLEANUP_MAX_ATTEMPTS,
+  };
+}
+
+export function memoryProvisionBotJobKey(botId: string): string {
+  return `memory.provision-bot:${botId}`;
+}
+
+/** Without `availableAt` it runs now, which is how a failed direct attempt hands over. */
+export function memoryProvisionBotJob(
+  payload: BackgroundJobPayloads["memory.provision-bot"],
+  availableAt?: Date,
+): BackgroundJob {
+  return {
+    name: "memory.provision-bot",
+    payload,
+    ...(availableAt ? { availableAt } : {}),
+    replaceKey: memoryProvisionBotJobKey(payload.botId),
+    maxAttempts: 6,
   };
 }
 

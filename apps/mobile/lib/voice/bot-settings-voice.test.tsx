@@ -77,6 +77,7 @@ vi.mock("../api/api", () => ({
     headers: { "x-rakazo-space-id": "space-a" },
   }),
   rpc: async (procedure: string, input?: unknown) => {
+    if (procedure === "memory/botProvisioning") return null;
     if (
       [
         "memory/botProviderConfig",

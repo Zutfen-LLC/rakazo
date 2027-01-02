@@ -64,6 +64,10 @@ import { retryConnectionCleanup } from "../../integrations/connection-cleanup.js
 import type { ConnectorRegistry } from "../../integrations/connector-registry.js";
 import { pollMediaVideo } from "../../media/media-video-poll.js";
 import {
+  memoryProvisioningTenant,
+  retryBotMemoryProvisioning,
+} from "../../memory/bot-memory-provisioning.js";
+import {
   abandonRetainedConversation,
   settleRetainedConversation,
 } from "../../memory/conversation-memory.js";
@@ -600,6 +604,11 @@ export function createBackgroundJobHandlers(deps: {
         originId,
         attempt,
       ),
+    "memory.provision-bot": spaceWork(
+      ({ spaceId }: BackgroundJobPayloads["memory.provision-bot"]) =>
+        memoryProvisioningTenant(deps.prisma, spaceId),
+      (payload) => retryBotMemoryProvisioning({ ...deps, secrets: deps.secretStore }, payload),
+    ),
     "memory.purge-history": asOwner(
       async (payload: BackgroundJobPayloads["memory.purge-history"]) => payload,
       async (payload) => retryConversationMemoryPurge(deps, payload),

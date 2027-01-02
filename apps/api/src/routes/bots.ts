@@ -2,6 +2,7 @@ import { ORPCError } from "@orpc/server";
 import {
   accountVaultSpaces,
   archiveBot,
+  botMemorySetupOnCreate,
   carriedBotModelPin,
   defaultVaultItemTitle,
   forgetBotSecret,
@@ -21,6 +22,7 @@ import {
   resumeQuotaWait,
   revealBotSecret,
   SpaceVaultNotInUseError,
+  startBotMemoryProvisioning,
   stopCancelledGroupRuns,
   storeBotSecret,
   storeBotWebhookKey,
@@ -52,7 +54,6 @@ import {
   vaultImportOrigin,
 } from "@rakazo/contracts";
 import { ClientError, displayName } from "@rakazo/core";
-import type { Prisma } from "@rakazo/db";
 import {
   assertCanChangeBot,
   assertCanRestoreLockedBot,
@@ -313,8 +314,12 @@ export function botsRoutes(ctx: RouterContext) {
       ...botDetailsRoutes(ctx),
       create: authed.bots.create.handler(async ({ context, input }) => {
         // Older apps always send Original, which would pin every new bot to it.
-        const { avatarSet: _ignored, ...request } = input;
-        const bot = await repos.createBot(context.actor, request);
+        const { avatarSet: _ignored, provisionMemory, ...request } = input;
+        const seed = await botMemorySetupOnCreate(deps, context.actor, provisionMemory);
+        const bot = await repos.createBot(context.actor, { ...request, ...(seed && { seed }) });
+        if (seed) {
+          startBotMemoryProvisioning(deps, { spaceId: context.actor.spaceId, botId: bot.id });
+        }
         deps.analytics?.capture(context.actor.userId, { name: "bot_created", origin: "custom" });
         await enqueueBotIntroRun(deps, context.actor, bot).catch((error) => {
           getLogger().error("bot intro run enqueue", error);
@@ -370,7 +375,9 @@ export function botsRoutes(ctx: RouterContext) {
           where: { id: source.id },
           select: { notifyOnFinish: true },
         });
+        const seed = await botMemorySetupOnCreate(deps, context.actor, undefined);
         const duplicate = await repos.createBot(context.actor, {
+          ...(seed && { seed }),
           name: duplicateBotName(source.name),
           description: source.description,
           instructions: source.instructions,
@@ -387,6 +394,12 @@ export function botsRoutes(ctx: RouterContext) {
           replyMode: source.replyMode,
           conversationMode: conversationModeOf(source),
         });
+        if (seed) {
+          startBotMemoryProvisioning(deps, {
+            spaceId: context.actor.spaceId,
+            botId: duplicate.id,
+          });
+        }
         await copyBotMcpAssignments(deps.prisma, context.actor, source.id, duplicate.id);
         deps.analytics?.capture(context.actor.userId, { name: "bot_created", origin: "duplicate" });
         return duplicate;

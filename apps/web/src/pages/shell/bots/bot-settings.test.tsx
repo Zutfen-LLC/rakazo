@@ -1,5 +1,6 @@
 // @vitest-environment ctrl-dom
 
+import { i18n } from "@lingui/core";
 import type { Bot, MemoryProviderDescriptor, RpcInput, RpcOutput } from "@rakazo/contracts";
 import type { Deferred } from "@rakazo/core/test-async";
 import { deferred, flush } from "@rakazo/core/test-async";
@@ -15,9 +16,18 @@ import { subscribeComposerOffer } from "../../../lib/composer/composer-draft";
 const updateSpeech = vi.fn(async (_input: unknown) => ({}));
 const memory = vi.hoisted(() => ({
   botProviderConfig: vi.fn(),
+  botProvisioning: vi.fn(async (): Promise<unknown> => null),
+  provisionBot: vi.fn(async (): Promise<unknown> => null),
   providerConfig: vi.fn(),
   providers: vi.fn(),
   saveBotProviderConfig: vi.fn(),
+}));
+vi.mock("../../../components/ConfirmDialog", () => ({
+  ConfirmDialog: ({ confirmLabel, onConfirm }: { confirmLabel: string; onConfirm: () => void }) => (
+    <button type="button" onClick={onConfirm}>
+      {confirmLabel}
+    </button>
+  ),
 }));
 vi.mock("../../../lib/query/rpc", () => {
   const rpc = {
@@ -411,6 +421,32 @@ it("saves bot memory modes and reads back an Engram binding without its key", as
     mode: "INHERIT",
   });
   expect(region()?.textContent).toContain("No provider configured");
+});
+
+it("replaces a manual memory connection only after confirmation", async () => {
+  memory.botProviderConfig.mockResolvedValue({
+    mode: "CUSTOM",
+    revision: "manual",
+    provider: "engram",
+    settings: {},
+    defaultMemoryScope: "isolated",
+    configured: true,
+  });
+  memory.providers.mockResolvedValue([{ id: "engram", displayName: "Engram", fields: [] }]);
+  i18n.activate("en");
+  const setup = { available: true, status: "none", reason: null, replacesExisting: true };
+  memory.botProvisioning.mockResolvedValue(setup);
+  await renderSettings(async () => undefined);
+  const press = async (name: string) => {
+    const found = [...document.querySelectorAll("button")].find((one) => one.textContent === name);
+    await act(async () => found!.click());
+    await act(flush);
+  };
+  await press("Set up");
+  expect(memory.provisionBot).not.toHaveBeenCalled();
+  await press("Replace");
+  expect(memory.provisionBot.mock.calls[0]).toEqual([{ botId: bot.id, replaceExisting: true }]);
+  memory.botProvisioning.mockResolvedValue(null);
 });
 
 it.each(["FORBIDDEN", "NOT_FOUND"])("hides bot memory setup on a %s read", async (code) => {

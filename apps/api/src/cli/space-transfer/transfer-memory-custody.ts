@@ -4,8 +4,10 @@ import { TransferError } from "./transfer-selection.js";
 
 const CUSTODY_TABLES = [
   "bot_memory_connections",
+  "bot_memory_provisioning",
   "legacy_memory_history_cleanup",
   "memory_history_writes",
+  "space_memory_provisioning",
 ] as const;
 
 export async function assertNoSourceOnlyMemoryRows(

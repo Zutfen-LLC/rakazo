@@ -21,6 +21,7 @@ import { Notice } from "../../components/Notice";
 import { SETTINGS_CONTENT_WIDTH } from "../../components/settings/SettingsRows";
 import { useSave, useSpaceQueries } from "../../lib/query/query";
 import { errorCode, errorText } from "../../lib/query/user-error";
+import { BotMemoryProvisioningSettings } from "./memory/BotMemoryProvisioningSettings";
 import { SharedNotesSettings, SpaceSharedNotesPage } from "./SharedNotesSettings";
 
 type MemoryScope = "isolated" | "shared";
@@ -77,11 +78,12 @@ export function MemorySettingsOverlay({
   const [openSpace, setOpenSpace] = useState<{ id: string; name: string } | null>(null);
   const [providerBusy, setProviderBusy] = useState(false);
   const [notesBusy, setNotesBusy] = useState(false);
+  const [provisioningBusy, setProvisioningBusy] = useState(false);
 
   useEffect(() => {
-    onBusyChange?.(providerBusy || notesBusy);
+    onBusyChange?.(providerBusy || notesBusy || provisioningBusy);
     return () => onBusyChange?.(false);
-  }, [providerBusy, notesBusy, onBusyChange]);
+  }, [providerBusy, notesBusy, provisioningBusy, onBusyChange]);
 
   return (
     <div data-testid="memory-settings" className="flex min-h-0 flex-1 flex-col overflow-hidden">
@@ -99,6 +101,9 @@ export function MemorySettingsOverlay({
           {/* Keep the provider panel mounted while viewing shared memory so drafts and in-flight saves persist. */}
           <div className={openSpace ? "hidden" : undefined}>
             <MemoryProviderSettings scope="account" onBusyChange={setProviderBusy} />
+          </div>
+          <div className={openSpace ? "hidden" : "space-y-8"}>
+            <BotMemoryProvisioningSettings onBusyChange={setProvisioningBusy} />
           </div>
         </div>
       </div>

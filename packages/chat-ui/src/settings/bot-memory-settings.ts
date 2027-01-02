@@ -1,4 +1,9 @@
-import type { MemoryProviderDescriptor, RpcInput, RpcOutput } from "@rakazo/contracts";
+import type {
+  BotMemoryProvisioning,
+  MemoryProviderDescriptor,
+  RpcInput,
+  RpcOutput,
+} from "@rakazo/contracts";
 import { errorCode } from "@rakazo/core";
 import { useState } from "react";
 
@@ -16,6 +21,17 @@ export type BotMemoryFormProps = {
 export function botMemoryUnavailable(error: unknown) {
   const code = errorCode(error);
   return code === "NOT_FOUND" || code === "FORBIDDEN" || code === "UNAUTHORIZED";
+}
+
+/** What a bot's Engram setup row can do, or null when there is nothing to show. */
+export function botMemorySetupAction(
+  setup: BotMemoryProvisioning | undefined,
+): "setup" | "retry" | "reconnect" | "none" | null {
+  if (!setup || (!setup.available && setup.status === "none")) return null;
+  if (!setup.available || setup.status === "pending") return "none";
+  if (setup.status === "none") return "setup";
+  // Engram can turn an identity off without telling this app, so a connected bot can renew it.
+  return setup.status === "connected" ? "reconnect" : "retry";
 }
 
 /** Discard drafts on a bot/Space/session change, or on a newer server revision. */

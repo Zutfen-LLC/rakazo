@@ -1071,6 +1071,7 @@ model Space {
   actionApprovalRules         ActionApprovalRule[]
   actionAutoReviewPreferences ActionAutoReviewPreference[]
   memoryConfig                SpaceMemoryConfig?
+  memoryProvisioning          SpaceMemoryProvisioning?
   policy                      SpacePolicy?
   secrets                     Secret[]
   chatGroups                  ChatGroup[]
@@ -1481,6 +1482,7 @@ model Bot {
   emailLabels       EmailLabel[]
   phoneCalls        PhoneCall[]
   memoryConnection  BotMemoryConnection?
+  memoryProvisioning BotMemoryProvisioning?
 
   @@unique([id, spaceId])
   @@unique([spaceId, spawnKey])
@@ -3238,6 +3240,45 @@ model BotMemoryConnection {
   @@map("bot_memory_connections")
 }
 
+/// A Space's connection to the service that creates a separate memory identity for each bot. The
+/// secret can only create and manage those identities; it never reads memory and no bot receives it.
+model SpaceMemoryProvisioning {
+  spaceId           String   @id
+  space             Space    @relation(fields: [spaceId], references: [id], onDelete: Cascade)
+  /// First part of every new bot's external id, shared by the Spaces of this installation.
+  installationId    String
+  portalOrigin      String
+  serviceOrigin     String
+  tenantId          String
+  connectedByUserId String
+  autoProvision     Boolean  @default(false)
+  secretId          String   @unique
+  secret            Secret   @relation(fields: [secretId], references: [id], onDelete: Cascade)
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+
+  @@map("space_memory_provisioning")
+}
+
+/// One bot's memory setup. The external id never changes, whatever the bot, Space or a team is called.
+model BotMemoryProvisioning {
+  botId              String
+  spaceId            String
+  bot                Bot      @relation(fields: [botId, spaceId], references: [id, spaceId], onDelete: Cascade)
+  externalId         String   @unique
+  status             String   @default("pending")
+  reason             String?
+  /// The connection this setup last wrote. Any other revision means someone configured it by hand.
+  connectionRevision String
+  /// A Space owner agreed to replace a connection made by hand.
+  replaceExisting    Boolean  @default(false)
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @updatedAt
+
+  @@id([botId, spaceId])
+  @@map("bot_memory_provisioning")
+}
+
 /// Historical external write intent, not related to mutable source rows or secrets.
 model MemoryHistoryWrite {
   id                   String   @id
@@ -3296,6 +3337,7 @@ model Secret {
   mcpServers        McpServer[]
   spaceMemoryConfig SpaceMemoryConfig?
   botMemoryConnection BotMemoryConnection?
+  spaceMemoryProvisioning SpaceMemoryProvisioning?
   agentSecret       AgentSecret?
   pageShare         Page?
 
