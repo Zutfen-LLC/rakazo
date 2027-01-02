@@ -34,6 +34,18 @@ export function botMemorySetupAction(
   return setup.status === "connected" || setup.reconnectChallenge ? "reconnect" : "retry";
 }
 
+export function botMemorySetupInput(
+  botId: string,
+  replaceExisting: boolean,
+  setup: BotMemoryProvisioning | undefined,
+): RpcInput<"memory/provisionBot"> {
+  return {
+    botId,
+    replaceExisting,
+    ...(setup?.reconnectChallenge && { reconnectChallenge: setup.reconnectChallenge }),
+  };
+}
+
 /** Discard drafts on a bot/Space/session change, or on a newer server revision. */
 export function botMemoryFormKey(queryKey: readonly unknown[], config: Config) {
   return JSON.stringify([queryKey, config.revision]);

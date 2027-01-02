@@ -3,6 +3,7 @@ import type { BotMemoryFormProps, BotMemorySaveInput } from "@rakazo/chat-ui/bot
 import {
   botMemoryFormKey,
   botMemorySetupAction,
+  botMemorySetupInput,
   botMemoryUnavailable,
   useBotMemoryDraft,
 } from "@rakazo/chat-ui/bot-memory-settings";
@@ -219,11 +220,7 @@ function BotMemorySetupRow({ botId }: { botId: string }) {
   const setup = useQuery(read).data;
   const start = useSave({
     save: (replaceExisting: boolean, rpc) =>
-      rpc.memory.provisionBot({
-        botId,
-        replaceExisting,
-        ...(setup?.reconnectChallenge && { reconnectChallenge: setup.reconnectChallenge }),
-      }),
+      rpc.memory.provisionBot(botMemorySetupInput(botId, replaceExisting, setup)),
     stale: [
       read.queryKey,
       queries.memory.botProviderConfig.queryOptions({ input: { botId } }).queryKey,

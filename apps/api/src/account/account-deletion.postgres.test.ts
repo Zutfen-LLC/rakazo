@@ -356,7 +356,12 @@ describePostgres("account deletion on bot computers (PostgreSQL)", () => {
       await sharedPage(ids.sharedSpace, ids.leaver, "member"),
     ];
     const staying = await sharedPage(ids.sharedSpace, ids.stayer, "stayer");
-    const secrets = { delete: vi.fn(async (_ref: string) => {}) };
+    const secrets = {
+      delete: vi.fn(async (_ref: string) => {}),
+      load: async () => {
+        throw new Error("This fixture has no provisioning grant");
+      },
+    };
 
     // The account's rows are still there: only the deletion of its content took the tokens.
     await deleteAccount(ids.leaver, secrets);
