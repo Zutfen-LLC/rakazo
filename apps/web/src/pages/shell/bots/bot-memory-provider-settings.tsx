@@ -2,12 +2,16 @@ import { Trans, useLingui } from "@lingui/react/macro";
 import type { BotMemoryFormProps, BotMemorySaveInput } from "@rakazo/chat-ui/bot-memory-settings";
 import {
   botMemoryFormKey,
+  botMemorySetupAction,
+  botMemorySetupInput,
   botMemoryUnavailable,
   useBotMemoryDraft,
 } from "@rakazo/chat-ui/bot-memory-settings";
+import { botMemorySetupMessage } from "@rakazo/i18n/bot-memory-setup";
 import { Button, Field, FieldLabel, FormActions, OptionSelect, toast } from "@rakazo/ui-web";
 import { useQuery } from "@tanstack/react-query";
-import { useId } from "react";
+import { useId, useState } from "react";
+import { ConfirmDialog } from "../../../components/ConfirmDialog";
 import type { ProviderSettingsDraft } from "../../../components/models/ProviderSettingsForm";
 import { ProviderSettingsForm } from "../../../components/models/ProviderSettingsForm";
 import { Notice } from "../../../components/Notice";
@@ -81,6 +85,7 @@ function BotMemoryForm(props: BotMemoryFormProps) {
       title={<Trans>Bot memory provider</Trans>}
       data-testid="bot-memory-provider-settings"
     >
+      <BotMemorySetupRow botId={props.botId} />
       <SettingsRow
         label={<Trans>Memory mode</Trans>}
         labelFor={`${id}-mode`}
@@ -203,5 +208,61 @@ function BotMemoryForm(props: BotMemoryFormProps) {
         </div>
       ) : null}
     </SettingsGroup>
+  );
+}
+
+/** Gives the bot its own Engram memory through the Space's connection. */
+function BotMemorySetupRow({ botId }: { botId: string }) {
+  const { t, i18n } = useLingui();
+  const queries = useSpaceQueries();
+  const [confirming, setConfirming] = useState(false);
+  const read = queries.memory.botProvisioning.queryOptions({ input: { botId } });
+  const setup = useQuery(read).data;
+  const start = useSave({
+    save: (replaceExisting: boolean, rpc) =>
+      rpc.memory.provisionBot(botMemorySetupInput(botId, replaceExisting, setup)),
+    stale: [
+      read.queryKey,
+      queries.memory.botProviderConfig.queryOptions({ input: { botId } }).queryKey,
+    ],
+    onSaved: () => setConfirming(false),
+    failed: t`Could not set up Engram memory`,
+  });
+  const action = botMemorySetupAction(setup);
+  if (!setup || !action) return null;
+  return (
+    <>
+      <SettingsRow
+        label={<Trans>Own Engram memory</Trans>}
+        description={i18n._(botMemorySetupMessage(setup))}
+        control={
+          action === "none" ? undefined : (
+            <Button
+              variant="secondary"
+              disabled={start.pending}
+              onClick={() => (setup.replacesExisting ? setConfirming(true) : start.run(false))}
+            >
+              {action === "setup" ? (
+                <Trans>Set up</Trans>
+              ) : action === "retry" ? (
+                <Trans>Retry</Trans>
+              ) : (
+                <Trans>Reconnect</Trans>
+              )}
+            </Button>
+          )
+        }
+      />
+      {confirming ? (
+        <ConfirmDialog
+          title={t`Replace this bot's memory connection?`}
+          description={t`The bot starts with an empty Engram memory. Memories in its current connection stay there and are not copied.`}
+          confirmLabel={t`Replace`}
+          busy={start.pending}
+          onCancel={() => setConfirming(false)}
+          onConfirm={() => start.run(true)}
+        />
+      ) : null}
+    </>
   );
 }

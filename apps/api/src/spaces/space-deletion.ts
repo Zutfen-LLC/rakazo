@@ -68,7 +68,7 @@ export type SpaceDeletionDeps = {
   >;
   appTriggers?: Pick<AppTriggerService, "disconnectTriggersForScope">;
   /** Removes deleted page links' tokens from a remote secret store. */
-  secrets?: Pick<SecretStore, "delete">;
+  secrets?: Pick<SecretStore, "delete" | "load">;
 };
 
 /** Keep provider handles available until the disconnect has been confirmed. */

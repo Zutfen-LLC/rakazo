@@ -732,7 +732,14 @@ dbTests("moving Spaces between installs", { timeout: 180_000 }, () => {
       await expect(runImport(destinationKeys, false, attempted)).rejects.toThrow(reason);
     });
 
-    it.each(["bot_memory_connections", "legacy_memory_history_cleanup", "memory_history_writes"])(
+    it.each([
+      "bot_memory_connections",
+      "bot_memory_provisioning",
+      "bot_memory_retirements",
+      "space_memory_provisioning",
+      "legacy_memory_history_cleanup",
+      "memory_history_writes",
+    ])(
       "fails closed for selected Spaces containing %s, including rehearsal and source deletion",
       async (table: string) => {
         const spaceId = seeded.team;
@@ -747,6 +754,26 @@ dbTests("moving Spaces between installs", { timeout: 180_000 }, () => {
             `INSERT INTO bot_memory_connections ("botId", "spaceId", mode, revision, "updatedAt")
              VALUES ($1, $2, 'INHERIT', 'synthetic', now())`,
             [botId, spaceId],
+          );
+        } else if (table === "bot_memory_provisioning") {
+          await sourcePool.query(
+            `INSERT INTO bot_memory_provisioning
+             ("botId", "spaceId", "externalId", "connectionRevision", "updatedAt")
+             SELECT id, $1, 'synthetic', 'synthetic', now() FROM bots WHERE "spaceId" = $1 LIMIT 1`,
+            [spaceId],
+          );
+        } else if (table === "bot_memory_retirements") {
+          await sourcePool.query(
+            `INSERT INTO bot_memory_retirements ("botId", "spaceId", "externalId")
+             VALUES ($1, $2, 'synthetic-retirement')`,
+            [botId, spaceId],
+          );
+        } else if (table === "space_memory_provisioning") {
+          await sourcePool.query(
+            `INSERT INTO space_memory_provisioning
+             ("spaceId", "installationId", "portalOrigin", "serviceOrigin", "tenantId", "connectedByUserId", "secretId", "updatedAt")
+             SELECT $1, 'synthetic', 'synthetic', 'synthetic', 'synthetic', 'synthetic', id, now() FROM secrets LIMIT 1`,
+            [spaceId],
           );
         } else if (table === "legacy_memory_history_cleanup") {
           await sourcePool.query(

@@ -545,6 +545,7 @@ describe("destroyBot", () => {
           findMany: vi.fn().mockResolvedValue([]),
         },
         $executeRaw: vi.fn().mockResolvedValue(0),
+        botMemoryProvisioning: { findUnique: async () => null },
         botDeletion: { create: vi.fn().mockResolvedValue({}) },
         bot: { delete: vi.fn().mockResolvedValue({}) },
       });
@@ -573,7 +574,7 @@ describe("destroyBot", () => {
         sandbox: {} as SandboxProvider,
         home: {} as AgentHomeStore,
         jobs: { cancel: vi.fn() } as unknown as JobPublisher,
-        secretStore: { delete: removeSecret },
+        secretStore: { delete: removeSecret, load: vi.fn() },
       },
       { id: "bot-1", spaceId: "workspace-1", userId: "user-1", name: "Gone", archivedAt: null },
       context,

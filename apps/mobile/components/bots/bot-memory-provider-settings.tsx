@@ -2,6 +2,8 @@ import { useLingui } from "@lingui/react/macro";
 import type { BotMemoryFormProps, BotMemorySaveInput } from "@rakazo/chat-ui/bot-memory-settings";
 import {
   botMemoryFormKey,
+  botMemorySetupAction,
+  botMemorySetupInput,
   botMemoryUnavailable,
   useBotMemoryDraft,
 } from "@rakazo/chat-ui/bot-memory-settings";
@@ -13,7 +15,9 @@ import {
   settingsSubmission,
   visibleSettingsFields,
 } from "@rakazo/core";
+import { botMemorySetupMessage } from "@rakazo/i18n/bot-memory-setup";
 import { useState } from "react";
+import { Alert } from "react-native";
 import { errorText } from "../../lib/api/user-error";
 import { formRead, rpcQuery, useSave } from "../../lib/query/query";
 import { useScreenQuery } from "../../lib/query/screen-query";
@@ -134,6 +138,7 @@ function BotMemoryForm(props: BotMemoryFormProps & { failure: Error | null }) {
 
   return (
     <SettingsGroup label={t`Bot memory provider`} accessibilityLabel={t`Bot memory provider`}>
+      <BotMemorySetupRow botId={props.botId} />
       <MenuPicker
         label={t`Memory mode`}
         value={mode}
@@ -240,5 +245,52 @@ function BotMemoryForm(props: BotMemoryFormProps & { failure: Error | null }) {
         />
       ) : null}
     </SettingsGroup>
+  );
+}
+
+/** Gives the bot its own Engram memory through the Space's connection, which is made on the web. */
+function BotMemorySetupRow({ botId }: { botId: string }) {
+  const { t, i18n } = useLingui();
+  const read = rpcQuery("memory/botProvisioning", { botId });
+  const query = useScreenQuery(read);
+  const setup = query.data;
+  const start = useSave({
+    save: (replaceExisting: boolean, send) =>
+      send("memory/provisionBot", botMemorySetupInput(botId, replaceExisting, setup)),
+    stale: [read.queryKey, rpcQuery("memory/botProviderConfig", { botId }).queryKey],
+  });
+  const action = botMemorySetupAction(setup);
+  if (!setup || !action) return null;
+  const confirmReplace = () =>
+    Alert.alert(
+      t`Replace this bot's memory connection?`,
+      t`The bot starts with an empty Engram memory. Memories in its current connection stay there and are not copied.`,
+      [
+        { text: t`Cancel`, style: "cancel" },
+        { text: t`Replace`, style: "destructive", onPress: () => start.run(true) },
+      ],
+    );
+  return (
+    <>
+      <SettingsRow title={t`Own Engram memory`} detail={i18n._(botMemorySetupMessage(setup))} />
+      {action === "none" ? null : (
+        <SettingsRow
+          title={
+            action === "setup"
+              ? t`Set up Engram memory`
+              : action === "retry"
+                ? t`Retry Engram setup`
+                : t`Reconnect Engram memory`
+          }
+          disabled={start.pending}
+          onPress={() => (setup.replacesExisting ? confirmReplace() : start.run(false))}
+        />
+      )}
+      {start.error ? (
+        <ErrorText style={{ padding: 12 }}>
+          {errorText(start.error, t`Could not set up Engram memory`)}
+        </ErrorText>
+      ) : null}
+    </>
   );
 }

@@ -1,4 +1,5 @@
 import { randomBytes } from "node:crypto";
+import { databaseActivationReady } from "@rakazo/adapters";
 import {
   botMemoryActivationStatus,
   checkBotMemoryRuntimeBeforeMigration,
@@ -7,7 +8,6 @@ import {
   provisionRuntimeRole,
 } from "@rakazo/db";
 import { describe, expect, it } from "vitest";
-import { databaseActivationReady } from "./bot-memory-provider-config.js";
 
 const disposableUrl = process.env.R01_ACTIVATION_DISPOSABLE_DATABASE_URL;
 const describeDisposable = disposableUrl ? describe : describe.skip;

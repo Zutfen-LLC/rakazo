@@ -136,6 +136,36 @@ Once connected, **Default scope** decides what bots share in the provider:
 Each bot's settings also gain a **Memory scope** under **Advanced**, so one bot can differ from the
 default.
 
+### Engram for every bot
+
+Engram gives each bot its own private memory. Connect a Space once instead of pasting a key into
+each bot:
+
+1. In Engram, an Owner opens **Agents**, connects an application and copies its token.
+2. In Rakazo, a Space owner opens **Settings → Memory**, chooses **Connect** under
+   **Engram for bots**, and enters the Engram address and the token.
+
+**Set up new bots automatically** covers every new bot in the Space. When it is off, turn on
+**Own Engram memory** while creating a bot, or choose **Set up** in the bot's memory settings.
+
+Setup continues after the bot is saved. Until it succeeds the bot has no external memory. It never
+falls back to the Space's shared memory. The bot's settings say what is wrong and offer **Retry**:
+
+- **No seats are free**: deactivate an agent in Engram, or add a seat there. Rakazo never buys one.
+- **Engram refused this Space**: connect the Space again with a new token.
+- **Engram did not respond**: Rakazo retries by itself for a while, then waits for you.
+
+If someone deactivates a bot's agent in Engram, **Reconnect** in the bot's settings brings it back
+with the same memory, if a seat is free.
+
+Renaming a bot or moving it between teams keeps its Engram identity. A connection made by hand is
+only replaced when you confirm it, and its memories stay where they are. Disconnecting the Space
+leaves bots that are already set up alone. Deleting a bot does not free its Engram seat:
+deactivate its agent in Engram.
+
+The token is stored with the server's other secrets. Bots and apps never receive it. It can create
+and manage this application's agents, but it cannot read memories.
+
 ### Knowledge provenance (version 1)
 
 Learning and instruction authority are separate. A bot may learn from people, other bots and

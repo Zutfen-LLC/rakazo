@@ -7,11 +7,7 @@ import type {
 } from "@rakazo/adapter-kit";
 import { isSandboxProviderOutage, routineJobKey, runJobKey } from "@rakazo/adapter-kit";
 import type { Actor, Bot, ComputerMode } from "@rakazo/contracts";
-import {
-  BOT_DESCRIPTION_MAX_LENGTH,
-  BOT_INSTRUCTIONS_MAX_LENGTH,
-  GROUP_MEMBER_MIN,
-} from "@rakazo/contracts";
+import { BOT_DESCRIPTION_MAX_LENGTH, BOT_INSTRUCTIONS_MAX_LENGTH } from "@rakazo/contracts";
 import {
   ACTIVE_RUN_STATUSES,
   ClientError,
@@ -59,6 +55,10 @@ import { isSandboxGoneError } from "../computers/sandbox/sandbox-errors.js";
 import { sandboxKindCapabilities } from "../computers/sandbox/sandbox-kind-capabilities.js";
 import { BrowserStoppedReleaseError } from "../computers/screens/computer-screens.js";
 import { screenIsAsleep, toComputerRef } from "../computers/screens/computer-support.js";
+import {
+  recordBotMemoryRetirement,
+  startBotMemoryRetirement,
+} from "../memory/bot-memory-retirement.js";
 import { purgeDeletedBotMemory } from "../memory/conversation-memory-cleanup.js";
 import { wakeRun } from "../runs/wakeups/wake-run.js";
 import { removePiBotSessions } from "../runtime/pi/pi-session.js";
@@ -66,6 +66,9 @@ import { forgetPageShareSecrets } from "../secrets/vault/page-share-secrets.js";
 import { removeAgentHome, removeAgentHomeFolders } from "../storage/home.js";
 import type { BotLifecycleDeps, LifecycleBot } from "./bot-lifecycle.js";
 import { releaseCalendarAutoJoin } from "./bot-lifecycle.js";
+import { groupsDissolvedByRemovingBot } from "./bot-removal-groups.js";
+
+export { groupsRemovedByDeletingBot } from "./bot-removal-groups.js";
 
 export function confirmSpawnedBotName(confirmName: string, botName: string) {
   if (confirmName !== botName) {
@@ -529,6 +532,12 @@ export async function destroyBot(
           WHERE "botId" = ${bot.id}
         `;
       }
+      const retireMemory =
+        deps.secretStore &&
+        (await recordBotMemoryRetirement(tx, deps.jobs, {
+          botId: bot.id,
+          spaceId: bot.spaceId,
+        }));
       await tx.botDeletion.create({
         data: {
           id: bot.id,
@@ -565,10 +574,14 @@ export async function destroyBot(
         groupMemory: groupCleanup.memory,
         cancelledGroupRuns: groupCleanup.cancelledRuns,
         pageShareSecrets: [...pageShareSecrets, ...groupCleanup.pageShareSecrets],
+        retireMemory,
       };
     }, THREAD_LOCK_TRANSACTION_OPTIONS),
   );
   if (!deletion) return { removedGroupIds: [] as string[], alreadyRemoved: true };
+  if (deletion.retireMemory && deps.secretStore) {
+    startBotMemoryRetirement({ ...deps, secretStore: deps.secretStore }, bot.id);
+  }
   void deletion.syncCalendars?.();
   if (deletion.meetingRetirements?.length) {
     await deps.meetings?.retireDeletedBotSessions(deletion.meetingRetirements);
@@ -613,43 +626,6 @@ export async function destroyBot(
   }
   if (deps.secretStore) await forgetPageShareSecrets(deps.secretStore, deletion.pageShareSecrets);
   return { removedGroupIds: deletion.removedGroupIds };
-}
-
-type DissolvableGroup = {
-  members: ReadonlyArray<{ botId: string; bot: { archivedAt: Date | null } }>;
-};
-
-/**
- * Groups left with fewer than two active bots once `botId` is gone.
- * Removal and its preview both decide here, so the warning names what the delete removes.
- */
-function groupsDissolvedByRemovingBot<T extends DissolvableGroup>(
-  groups: readonly T[],
-  botId: string,
-): T[] {
-  return groups.filter((group) => {
-    const activeMembersAfterDeletion = group.members.filter(
-      (member) => member.botId !== botId && member.bot.archivedAt === null,
-    ).length;
-    return activeMembersAfterDeletion < GROUP_MEMBER_MIN;
-  });
-}
-
-/** The groups `destroyBot` dissolves for this bot, as `{ id, name }`. Read-only. */
-export async function groupsRemovedByDeletingBot(prisma: PrismaClient, botId: string) {
-  const groups = await prisma.chatGroup.findMany({
-    where: { members: { some: { botId } } },
-    orderBy: [{ name: "asc" }, { id: "asc" }],
-    select: {
-      id: true,
-      name: true,
-      members: { select: { botId: true, bot: { select: { archivedAt: true } } } },
-    },
-  });
-  return groupsDissolvedByRemovingBot(groups, botId).map((group) => ({
-    id: group.id,
-    name: group.name,
-  }));
 }
 
 async function detachBotFromGroups(tx: Prisma.TransactionClient, botId: string) {

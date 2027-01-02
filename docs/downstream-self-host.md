@@ -20,6 +20,8 @@ For Strata or another operator-managed OpenAI-compatible model, use the existing
 
 For Engram, set `SEMANTIC_MEMORY_TRUSTED_ORIGINS` to a comma-separated list of exact HTTPS service origins in the private environment file. An unlisted origin cannot be probed or used. The existing `MCP_ALLOW_PRIVATE_ENDPOINT` operator gate also applies to private service addresses; it is not a substitute for the origin allowlist. Use a distinct least-privilege agent key for each bot.
 
+To set bots up automatically, list both the Engram Portal origin and the Engram service origin in `SEMANTIC_MEMORY_TRUSTED_ORIGINS` for the API and the worker. Each Space then connects with its own token; see [Engram for every bot](memory.md#engram-for-every-bot). Engram must have its agent roster enabled, and bot memory activation must already be complete.
+
 Inspect the resolved Compose stack before starting it. In particular, confirm all app processes use the same reviewed image, the supervisor uses the expected computer image, the updater is absent, and the migration login is separate from the app login. Rendering with `docker compose config` can print credentials; do not publish that output.
 
 A deployment using existing data still requires a separately authorized staging rehearsal with matched recovery assets, the restricted login, retained provider identities and the upstream content-encryption procedure. A successful clean startup is not a substitute for that rehearsal.

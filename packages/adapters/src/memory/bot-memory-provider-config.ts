@@ -1,13 +1,5 @@
 import { randomUUID } from "node:crypto";
 import type { SecretStore } from "@rakazo/adapter-kit";
-import {
-  botMemoryConnectionInput,
-  botMemoryPublicSettings,
-  loadMemoryProviderCredentials,
-  MemoryProviderPrivateEndpointRequiredError,
-  memoryProviderPrincipalBinding,
-  toStringRecord,
-} from "@rakazo/adapters";
 import type { Actor, RpcInput } from "@rakazo/contracts";
 import { ClientError, redactedRanges } from "@rakazo/core";
 import type { PrismaClient } from "@rakazo/db";
@@ -21,10 +13,30 @@ import {
   transaction,
 } from "@rakazo/db";
 import { getLogger } from "@rakazo/logging";
+import { MemoryProviderPrivateEndpointRequiredError } from "../providers/memory/serenity/serenity-memory-provider.js";
+import {
+  botMemoryConnectionInput,
+  botMemoryPublicSettings,
+} from "./bot-memory-connection-input.js";
+import {
+  loadMemoryProviderCredentials,
+  memoryProviderPrincipalBinding,
+  toStringRecord,
+} from "./memory-provider-factory.js";
 
 type ConfigDb = Pick<PrismaClient, "bot" | "botMemoryConnection" | "spaceMember">;
 type BotMemorySelection = RpcInput<"memory/saveBotProviderConfig">;
 const BOT_SECRET_KIND = "bot-memory-provider";
+export const MEMORY_IDENTITY_MISMATCH = "MEMORY_IDENTITY_MISMATCH";
+
+/** What an automatic setup already knows about the identity behind the credential it received. */
+interface ExpectedMemoryIdentity {
+  principalBinding: string;
+  /** A Space owner agreed to move this bot off the identity it was bound to. */
+  replaceBound: boolean;
+  /** Records the setup with the connection it made, so neither is saved without the other. */
+  record: (tx: Prisma.TransactionClient, revision: string) => Promise<unknown>;
+}
 
 async function authorize(db: ConfigDb, actor: Actor, botId: string) {
   await requireSpaceOwner(db, actor);
@@ -209,6 +221,7 @@ async function prepareBotConnection(
     settings: unknown;
     secret: { id: string; ciphertext: string; kind: string; spaceId: string | null } | null;
   } | null,
+  expected?: ExpectedMemoryIdentity,
 ) {
   try {
     const { adapter, settings, credentials: entered } = botMemoryConnectionInput(input);
@@ -249,6 +262,13 @@ async function prepareBotConnection(
       );
     }
     const principalBinding = memoryProviderPrincipalBinding(input.provider, prepared.settings);
+    if (expected && principalBinding !== expected.principalBinding) {
+      throw new ClientError(
+        "FORBIDDEN",
+        "The memory service answered for a different identity.",
+        MEMORY_IDENTITY_MISMATCH,
+      );
+    }
     const unchanged =
       reuse &&
       Object.keys(prepared.credentials).length === Object.keys(credentials).length &&
@@ -275,6 +295,7 @@ export async function saveBotMemoryProviderConfig(
   deps: BotMemoryProviderConfigDeps,
   actor: Actor,
   input: BotMemorySelection,
+  expected?: ExpectedMemoryIdentity,
 ) {
   const where = await authorize(deps.prisma, actor, input.botId);
   await requireActivation(deps, deps.prisma);
@@ -290,7 +311,7 @@ export async function saveBotMemoryProviderConfig(
           deps.prisma,
           async (tx) => {
             const current = await lockConfig(tx, deps, actor, input, existing, "share");
-            return prepareBotConnection(deps, actor, input, current);
+            return prepareBotConnection(deps, actor, input, current, expected);
           },
           { timeout: 45_000 },
         )
@@ -330,7 +351,8 @@ export async function saveBotMemoryProviderConfig(
         if (
           prepared?.principalBinding &&
           current?.principalBinding &&
-          current.principalBinding !== prepared.principalBinding
+          current.principalBinding !== prepared.principalBinding &&
+          !expected?.replaceBound
         ) {
           throw new ClientError(
             "CONFLICT",
@@ -364,6 +386,7 @@ export async function saveBotMemoryProviderConfig(
           update: values,
           select: publicConfigSelect,
         });
+        await expected?.record(tx, row.revision);
         const old = current?.secret;
         if (
           old?.kind === BOT_SECRET_KIND &&

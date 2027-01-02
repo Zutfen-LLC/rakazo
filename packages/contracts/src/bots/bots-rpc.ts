@@ -46,6 +46,10 @@ import {
   ReviewMemorySuggestionInput,
 } from "./bot-memory.js";
 import {
+  BotMemoryProvisioningSchema,
+  MemoryProvisioningSchema,
+} from "./bot-memory-provisioning.js";
+import {
   BotSecretMetadata,
   BotSecretPutInput,
   StoredBotSecretName,
@@ -277,6 +281,31 @@ export const botsRpc = {
         ]),
       )
       .output(BotMemoryProviderConfigSchema),
+    provisioning: oc.output(MemoryProvisioningSchema.nullable()),
+    connectProvisioning: oc
+      .input(
+        z.object({
+          portalOrigin: z.string().trim().min(1).max(2_000),
+          token: z.string().trim().min(1).max(200),
+          autoProvision: z.boolean(),
+        }),
+      )
+      .output(MemoryProvisioningSchema),
+    updateProvisioning: oc
+      .input(z.object({ autoProvision: z.boolean() }))
+      .output(MemoryProvisioningSchema),
+    disconnectProvisioning: oc.output(z.object({ ok: z.literal(true) })),
+    botProvisioning: oc.input(z.object({ botId: Id })).output(BotMemoryProvisioningSchema),
+    /** Starts or retries setup. Progress arrives on the Space's memory signal. */
+    provisionBot: oc
+      .input(
+        z.object({
+          botId: Id,
+          replaceExisting: z.boolean().default(false),
+          reconnectChallenge: z.string().max(80).optional(),
+        }),
+      )
+      .output(BotMemoryProvisioningSchema),
 
     /** Connection form catalog. Bot-only entries cannot be used at Space or account scope. */
     providers: oc

@@ -22,9 +22,11 @@ import {
   FieldLabel,
   Input,
   OptionSelect,
+  Switch,
 } from "@rakazo/ui-web";
+import { useQuery } from "@tanstack/react-query";
 import { useEffect, useId, useRef, useState } from "react";
-import { useSave } from "../../../lib/query/query";
+import { spaceQueries, useQueryUserId, useSave } from "../../../lib/query/query";
 import type { RpcClient } from "../../../lib/query/rpc";
 import { errorText } from "../../../lib/query/user-error";
 import { useMemberLimits } from "../../../lib/spaces/space-policy";
@@ -40,6 +42,8 @@ export interface CreateBotDialogInput {
   avatarFamily?: number;
   /** The chosen space, when it is not the current one. */
   spaceId?: string;
+  /** Whether the bot gets its own Engram memory, when its Space can set that up. */
+  provisionMemory?: boolean;
 }
 
 /** Mounted only while open; the parent unmounts it from `onCancel` or after `onCreate`. */
@@ -61,6 +65,7 @@ export function CreateBotDialog({
 }) {
   const { t } = useLingui();
   const spaceSelectId = useId();
+  const memorySwitchId = useId();
   const nameRef = useRef<HTMLInputElement>(null);
   const [name, setName] = useState("");
   const [spaceId, setSpaceId] = useState(() => chooseSpaceId(null, spaces, currentSpaceId));
@@ -82,6 +87,12 @@ export function CreateBotDialog({
   const error = save.error ? errorText(save.error, t`Could not create bot`) : null;
   const trimmed = name.trim();
   const { botsLocked } = useMemberLimits(spaceId);
+  const memoryDefault = useQuery({
+    ...spaceQueries(useQueryUserId(), spaceId).memory.provisioning.queryOptions(),
+    retry: false,
+  }).data?.autoProvision;
+  const [memoryChoice, setMemoryChoice] = useState<boolean>();
+  const provisionMemory = memoryDefault === undefined ? undefined : (memoryChoice ?? memoryDefault);
 
   function create() {
     if (!trimmed || submitting || botsLocked) return;
@@ -89,6 +100,7 @@ export function CreateBotDialog({
       name: trimmed,
       ...appearance,
       ...(spaceId && spaceId !== currentSpaceId ? { spaceId } : {}),
+      ...(provisionMemory === undefined ? {} : { provisionMemory }),
     });
   }
 
@@ -171,6 +183,20 @@ export function CreateBotDialog({
               onChange={pickLook}
             />
           </fieldset>
+          {provisionMemory === undefined ? null : (
+            <div className="flex items-center justify-between gap-4">
+              <FieldLabel id={`${memorySwitchId}-label`} htmlFor={memorySwitchId}>
+                <Trans>Own Engram memory</Trans>
+              </FieldLabel>
+              <Switch
+                id={memorySwitchId}
+                aria-labelledby={`${memorySwitchId}-label`}
+                checked={provisionMemory}
+                disabled={submitting}
+                onCheckedChange={setMemoryChoice}
+              />
+            </div>
+          )}
           <DialogFooter>
             <Button type="button" variant="outline" disabled={submitting} onClick={onCancel}>
               <Trans>Cancel</Trans>

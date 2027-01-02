@@ -39,6 +39,7 @@ export * from "./bots/bot.js";
 export * from "./bots/bot-avatar.js";
 export * from "./bots/bot-email.js";
 export * from "./bots/bot-memory.js";
+export * from "./bots/bot-memory-provisioning.js";
 export * from "./bots/bot-secrets.js";
 export * from "./bots/bot-settings-layout.js";
 export * from "./bots/bot-template.js";

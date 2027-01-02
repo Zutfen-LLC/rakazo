@@ -2,13 +2,21 @@ import { ORPCError } from "@orpc/server";
 import { MemoryRevisionConflictError } from "@rakazo/adapter-kit";
 import {
   buildAgentMemoryPrompt,
+  connectMemoryProvisioning,
+  disconnectMemoryProvisioning,
   isScratchpadStatus,
   latestEndedDate,
   listScratchpadItems,
   mapScratchpadItem,
   memoryProviderDescriptors,
   readAgentMemory,
+  readBotMemoryProviderConfig,
+  readBotMemoryProvisioning,
+  readMemoryProvisioning,
+  requestBotMemoryProvisioning,
   reviewMemorySuggestion,
+  saveBotMemoryProviderConfig,
+  updateMemoryProvisioning,
 } from "@rakazo/adapters";
 import type { Actor, SettingsScope } from "@rakazo/contracts";
 import { isDeletableMemoryDocument, MEMORY_INDEX_PATH } from "@rakazo/contracts";
@@ -28,10 +36,6 @@ import {
   safeIsSpaceOwner,
   visibleBotWhere,
 } from "@rakazo/db";
-import {
-  readBotMemoryProviderConfig,
-  saveBotMemoryProviderConfig,
-} from "../integrations/bot-memory-provider-config.js";
 import {
   disconnectMemoryProvider,
   persistMemoryProviderConfig,
@@ -299,6 +303,32 @@ export function memoryRoutes(ctx: RouterContext) {
           return result;
         },
       ),
+      provisioning: authed.memory.provisioning.handler(({ context }) =>
+        readMemoryProvisioning(deps, context.actor),
+      ),
+      connectProvisioning: authed.memory.connectProvisioning.handler(async ({ context, input }) => {
+        const result = await connectMemoryProvisioning(deps, context.actor, input);
+        await deps.events?.publishSpaceChange?.(context.actor.spaceId, "memory");
+        return result;
+      }),
+      updateProvisioning: authed.memory.updateProvisioning.handler(async ({ context, input }) => {
+        const result = await updateMemoryProvisioning(deps, context.actor, input);
+        await deps.events?.publishSpaceChange?.(context.actor.spaceId, "memory");
+        return result;
+      }),
+      disconnectProvisioning: authed.memory.disconnectProvisioning.handler(async ({ context }) => {
+        const result = await disconnectMemoryProvisioning(deps, context.actor);
+        await deps.events?.publishSpaceChange?.(context.actor.spaceId, "memory");
+        return result;
+      }),
+      botProvisioning: authed.memory.botProvisioning.handler(({ context, input }) =>
+        readBotMemoryProvisioning(deps.prisma, context.actor, input.botId),
+      ),
+      provisionBot: authed.memory.provisionBot.handler(async ({ context, input }) => {
+        const result = await requestBotMemoryProvisioning(deps, context.actor, input);
+        await deps.events?.publishSpaceChange?.(context.actor.spaceId, "memory");
+        return result;
+      }),
       providers: authed.memory.providers.handler(({ input }) =>
         memoryProviderDescriptors(input?.scope),
       ),
