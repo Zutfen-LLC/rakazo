@@ -5,6 +5,7 @@ import { TransferError } from "./transfer-selection.js";
 const CUSTODY_TABLES = [
   "bot_memory_connections",
   "bot_memory_provisioning",
+  "bot_memory_retirements",
   "legacy_memory_history_cleanup",
   "memory_history_writes",
   "space_memory_provisioning",

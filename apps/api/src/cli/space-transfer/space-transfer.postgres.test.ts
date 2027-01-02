@@ -735,6 +735,7 @@ dbTests("moving Spaces between installs", { timeout: 180_000 }, () => {
     it.each([
       "bot_memory_connections",
       "bot_memory_provisioning",
+      "bot_memory_retirements",
       "space_memory_provisioning",
       "legacy_memory_history_cleanup",
       "memory_history_writes",
@@ -760,6 +761,12 @@ dbTests("moving Spaces between installs", { timeout: 180_000 }, () => {
              ("botId", "spaceId", "externalId", "connectionRevision", "updatedAt")
              SELECT id, $1, 'synthetic', 'synthetic', now() FROM bots WHERE "spaceId" = $1 LIMIT 1`,
             [spaceId],
+          );
+        } else if (table === "bot_memory_retirements") {
+          await sourcePool.query(
+            `INSERT INTO bot_memory_retirements ("botId", "spaceId", "externalId")
+             VALUES ($1, $2, 'synthetic-retirement')`,
+            [botId, spaceId],
           );
         } else if (table === "space_memory_provisioning") {
           await sourcePool.query(

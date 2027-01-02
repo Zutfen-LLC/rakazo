@@ -136,6 +136,7 @@ export const TABLE_PLANS: Readonly<Record<string, TablePlan>> = {
   bot_memory_connections: { skip: "source-bound memory connection authority" },
   space_memory_provisioning: { skip: "source-bound memory provisioning authority" },
   bot_memory_provisioning: { skip: "source-bound memory provisioning authority" },
+  bot_memory_retirements: { skip: "source-bound memory retirement custody" },
   legacy_memory_history_cleanup: { skip: "indeterminate historical cleanup custody" },
   memory_history_writes: { skip: "source-bound historical write custody" },
   space_policies: bySpace,
