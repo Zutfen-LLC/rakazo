@@ -48,7 +48,7 @@ const RETRY_MS = 15_000;
 type Target = BackgroundJobPayloads["memory.provision-bot"];
 type Outcome = { status: Exclude<BotMemoryProvisioning["status"], "none">; reason?: string | null };
 type InactiveIdentity = { generation: number; principalId: string };
-type Reconnect = InactiveIdentity & { attemptId: string; secretId: string; userId: string };
+type Reconnect = InactiveIdentity & { revision: string; secretId: string; userId: string };
 
 class AgentInactive extends EngramProvisioningRefusal {
   constructor(readonly identity?: InactiveIdentity) {
@@ -279,6 +279,11 @@ async function readSetup(
   };
 }
 
+function readSetupSnapshot(prisma: PrismaClient, target: Target) {
+  // A successful save advances both revisions atomically. Don't compare across that commit.
+  return transaction(prisma, (tx) => readSetup(tx, target), { isolationLevel: "RepeatableRead" });
+}
+
 function publicSetup(found: Awaited<ReturnType<typeof readSetup>>): BotMemoryProvisioning {
   const challenge = found.ours ? found.setup!.reconnectChallenge?.split(":") : undefined;
   return {
@@ -308,7 +313,7 @@ export async function readBotMemoryProvisioning(
   botId: string,
 ): Promise<BotMemoryProvisioning> {
   await authorizeBot(prisma, actor, botId);
-  return publicSetup(await readSetup(prisma, { spaceId: actor.spaceId, botId }));
+  return publicSetup(await readSetupSnapshot(prisma, { spaceId: actor.spaceId, botId }));
 }
 
 /**
@@ -352,9 +357,10 @@ async function recordSetup(
       "This bot already has its own memory connection. Confirm that Engram should replace it.",
     );
   }
-  let revision = found.current?.revision;
-  if (!revision || found.current?.mode !== "CUSTOM") {
-    revision = randomUUID();
+  const revision = randomUUID();
+  if (found.current?.mode === "CUSTOM") {
+    await tx.botMemoryConnection.update({ where, data: { revision } });
+  } else {
     const disconnected = { mode: "DISABLED", revision };
     await tx.botMemoryConnection.upsert({
       where,
@@ -367,7 +373,6 @@ async function recordSetup(
     reason: null,
     connectionRevision: revision,
     replaceExisting: found.byHand ? replaceExisting : (found.setup?.replaceExisting ?? false),
-    attemptId: randomUUID(),
     reconnectChallenge: null,
   };
   await tx.botMemoryProvisioning.upsert({
@@ -387,7 +392,7 @@ async function recordSetup(
   return reconnectChallenge === undefined
     ? undefined
     : {
-        attemptId: values.attemptId,
+        revision,
         generation: Number(generation),
         principalId: principalId!,
         secretId: secretId!,
@@ -426,7 +431,7 @@ export async function requestBotMemoryProvisioning(
   });
   // Approval belongs only to this live request; no queued job can replay it.
   startBotMemoryProvisioning(deps, target, approval && { ...approval, userId: actor.userId });
-  return publicSetup(await readSetup(deps.prisma, target));
+  return publicSetup(await readSetupSnapshot(deps.prisma, target));
 }
 
 /** After the commit: set the bot up now. The backup job only matters if this process dies. */
@@ -480,10 +485,13 @@ export async function provisionBotMemory(
     memoryProvisionBotJobKey(target.botId),
     { ttlMs: LEASE_MS },
     async ({ signal }) => {
-      const found = await readSetup(deps.prisma, target);
+      const found = await readSetupSnapshot(deps.prisma, target);
       const { connection, setup } = found;
       if (!connection || !setup || !found.ours || setup.status === "connected") return true;
-      if (setup.reconnectChallenge || (reconnect && reconnect.attemptId !== setup.attemptId))
+      if (
+        setup.reconnectChallenge ||
+        (reconnect && reconnect.revision !== setup.connectionRevision)
+      )
         return true;
       const bot = await deps.prisma.bot.findFirst({
         where: { id: target.botId, spaceId: target.spaceId, archivedAt: null },
@@ -493,7 +501,6 @@ export async function provisionBotMemory(
       const where = {
         ...target,
         connectionRevision: setup.connectionRevision,
-        attemptId: setup.attemptId,
       };
       try {
         const connectedBy = { spaceId: target.spaceId, userId: connection.connectedByUserId };
@@ -568,10 +575,10 @@ export async function provisionBotMemory(
                 spaceId: target.spaceId,
                 userId: reconnect.userId,
               });
-              const current = await readSetup(deps.prisma, target);
+              const current = await readSetupSnapshot(deps.prisma, target);
               if (
                 !current.ours ||
-                current.setup?.attemptId !== reconnect.attemptId ||
+                current.setup?.connectionRevision !== reconnect.revision ||
                 current.connection?.secretId !== reconnect.secretId
               ) {
                 throw new ClientError("CONFLICT", "Engram memory setup changed.");

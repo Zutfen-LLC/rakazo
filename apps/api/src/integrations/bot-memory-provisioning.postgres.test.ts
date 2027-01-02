@@ -11,6 +11,7 @@ import {
 } from "@rakazo/adapters";
 import type { Actor } from "@rakazo/contracts";
 import { BOT_COLORS } from "@rakazo/contracts";
+import { deferred } from "@rakazo/core/test-async";
 import type { PrismaClient } from "@rakazo/db";
 import { asSystem, createDb, createThreadEvents, runAsTenant } from "@rakazo/db";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -82,18 +83,10 @@ class FakeEngram {
   }
 
   pauseNextPut() {
-    let signalArrival!: () => void;
-    let release!: () => void;
-    const arrived = new Promise<void>((resolve) => {
-      signalArrival = resolve;
-    });
-    this.putGate = {
-      arrived: signalArrival,
-      release: new Promise<void>((resolve) => {
-        release = resolve;
-      }),
-    };
-    return { arrived, release };
+    const arrived = deferred();
+    const release = deferred();
+    this.putGate = { arrived: arrived.resolve, release: release.promise };
+    return { arrived: arrived.promise, release: release.resolve };
   }
 
   private route(

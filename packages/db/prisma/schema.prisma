@@ -3273,7 +3273,6 @@ model BotMemoryProvisioning {
   connectionRevision String
   /// A Space owner agreed to replace a connection made by hand.
   replaceExisting    Boolean  @default(false)
-  attemptId          String?
   reconnectChallenge String?
   portalOrigin       String?
   tenantId           String?

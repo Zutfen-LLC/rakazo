@@ -83,7 +83,11 @@ export async function retryBotMemoryRetirement(deps: RetirementDeps, botId: stri
     try {
       const client = engramProvisioningClient({
         portalOrigin: connection.portalOrigin,
-        token: await deps.secretStore.load(connection.secret.ciphertext, connection.secret.id),
+        token: await deps.secretStore
+          .load(connection.secret.ciphertext, connection.secret.id)
+          .catch(() => {
+            throw new RetryJobLaterError(UNAVAILABLE_MS, { held: true });
+          }),
       });
       const remote = await client.connection();
       if (remote.tenant_id?.toLowerCase() !== retirement.tenantId) {
