@@ -71,6 +71,8 @@ function refusal(status: number, body: unknown): EngramProvisioningRefusal {
     return new EngramProvisioningRefusal("capacity", parsed.data?.capacity?.state ?? null);
   }
   if (code === "AGENT_NOT_ENTITLED") return new EngramProvisioningRefusal("denied", "not_entitled");
+  if (code === "APPLICATION_AGENT_RETIRED")
+    return new EngramProvisioningRefusal("denied", "agent_retired");
   if (code === "AGENT_ROTATION_LIMIT") return new EngramProvisioningRefusal("limited", "limited");
   if (status === 401 || status === 403) {
     return new EngramProvisioningRefusal("denied", "grant_invalid");
