@@ -19,7 +19,7 @@ ALTER TABLE "bot_memory_retirements" ENABLE ROW LEVEL SECURITY;
 CREATE POLICY bot_memory_retirements_tenant ON "bot_memory_retirements"
   USING ("spaceId" = NULLIF(current_setting('app.space_id', true), ''));
 CREATE POLICY bot_memory_retirements_system ON "bot_memory_retirements"
-  USING (current_setting('app.rls_bypass', true) = 'on');
+  USING ((SELECT app_rls_bypass()));
 
 -- Bot deletion retains only the historical writes made with its managed principal.
 -- Manual and shared memory still honor the person's deletion choice.

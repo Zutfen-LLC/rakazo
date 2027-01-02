@@ -132,6 +132,7 @@ export const ROW_SECURITY_MODELS: ReadonlySet<string> = new Set([
   "BotMemoryConnection",
   "SpaceMemoryProvisioning",
   "BotMemoryProvisioning",
+  "BotMemoryRetirement",
   "MemoryHistoryWrite",
   "LegacyMemoryHistoryCleanup",
   "MeetingSession",
