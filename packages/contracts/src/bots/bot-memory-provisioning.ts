@@ -16,5 +16,7 @@ export const BotMemoryProvisioningSchema = z.object({
   reason: z.string().nullable(),
   /** The bot has a connection made by hand, which setting it up would replace. */
   replacesExisting: z.boolean(),
+  /** One-use confirmation for an observed inactive Engram identity. */
+  reconnectChallenge: z.string().optional(),
 });
 export type BotMemoryProvisioning = z.infer<typeof BotMemoryProvisioningSchema>;

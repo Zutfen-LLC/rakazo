@@ -67,6 +67,7 @@ import {
   memoryProvisioningTenant,
   retryBotMemoryProvisioning,
 } from "../../memory/bot-memory-provisioning.js";
+import { retryBotMemoryRetirement } from "../../memory/bot-memory-retirement.js";
 import {
   abandonRetainedConversation,
   settleRetainedConversation,
@@ -609,6 +610,7 @@ export function createBackgroundJobHandlers(deps: {
         memoryProvisioningTenant(deps.prisma, spaceId),
       (payload) => retryBotMemoryProvisioning({ ...deps, secrets: deps.secretStore }, payload),
     ),
+    "memory.retire-bot": ({ botId }) => retryBotMemoryRetirement(deps, botId),
     "memory.purge-history": asOwner(
       async (payload: BackgroundJobPayloads["memory.purge-history"]) => payload,
       async (payload) => retryConversationMemoryPurge(deps, payload),

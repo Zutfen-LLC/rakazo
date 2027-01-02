@@ -48,6 +48,8 @@ export interface BackgroundJobPayloads {
   "memory.remove-retired-history": { originId: string };
   /** Backup for giving one bot its own external memory identity. */
   "memory.provision-bot": { spaceId: string; botId: string };
+  /** Reconcile a permanently removed bot's application-managed identity. */
+  "memory.retire-bot": { botId: string };
   /**
    * `messageIds`: what the person sent while the run worked, which the run also answered.
    * `pending`: cleanup captured before submission. `unconfirmed` keeps checking through the
@@ -353,6 +355,7 @@ const payloadSchemas = {
   "memory.purge-history": memoryPurge,
   "memory.remove-retired-history": z.object({ originId: z.string().min(1) }).strict(),
   "memory.provision-bot": z.object({ spaceId: z.string().min(1), botId: z.string().min(1) }),
+  "memory.retire-bot": z.object({ botId: z.string().min(1) }),
   "memory.submit-turn": memorySubmission,
   "memory.retain-turn": z.object({
     runId: z.string().min(1),
@@ -837,6 +840,20 @@ export function memoryProvisionBotJob(
     ...(availableAt ? { availableAt } : {}),
     replaceKey: memoryProvisionBotJobKey(payload.botId),
     maxAttempts: 6,
+  };
+}
+
+export function memoryRetireBotJobKey(botId: string): string {
+  return `memory.retire-bot:${botId}`;
+}
+
+export function memoryRetireBotJob(botId: string, availableAt?: Date): BackgroundJob {
+  return {
+    name: "memory.retire-bot",
+    payload: { botId },
+    ...(availableAt ? { availableAt } : {}),
+    replaceKey: memoryRetireBotJobKey(botId),
+    maxAttempts: 25,
   };
 }
 

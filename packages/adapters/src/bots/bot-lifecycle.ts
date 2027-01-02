@@ -22,8 +22,8 @@ export type BotLifecycleDeps = {
   dataDir?: string;
   memoryProviders?: MemoryProviderResolver;
   artifacts?: ArtifactStore;
-  /** Removes deleted page links' sealed tokens from a remote secret store. */
-  secretStore?: Pick<SecretStore, "delete">;
+  /** Removes page link tokens and opens the grant for managed memory retirement. */
+  secretStore?: Pick<SecretStore, "delete" | "load">;
   messagingInstallations?: {
     removeForBot(bot: { id: string; spaceId: string; userId: string }): Promise<void>;
   };

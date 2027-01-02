@@ -218,7 +218,12 @@ function BotMemorySetupRow({ botId }: { botId: string }) {
   const read = queries.memory.botProvisioning.queryOptions({ input: { botId } });
   const setup = useQuery(read).data;
   const start = useSave({
-    save: (replaceExisting: boolean, rpc) => rpc.memory.provisionBot({ botId, replaceExisting }),
+    save: (replaceExisting: boolean, rpc) =>
+      rpc.memory.provisionBot({
+        botId,
+        replaceExisting,
+        ...(setup?.reconnectChallenge && { reconnectChallenge: setup.reconnectChallenge }),
+      }),
     stale: [
       read.queryKey,
       queries.memory.botProviderConfig.queryOptions({ input: { botId } }).queryKey,

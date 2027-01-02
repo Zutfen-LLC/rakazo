@@ -298,7 +298,13 @@ export const botsRpc = {
     botProvisioning: oc.input(z.object({ botId: Id })).output(BotMemoryProvisioningSchema),
     /** Starts or retries setup. Progress arrives on the Space's memory signal. */
     provisionBot: oc
-      .input(z.object({ botId: Id, replaceExisting: z.boolean().default(false) }))
+      .input(
+        z.object({
+          botId: Id,
+          replaceExisting: z.boolean().default(false),
+          reconnectChallenge: z.string().max(80).optional(),
+        }),
+      )
       .output(BotMemoryProvisioningSchema),
 
     /** Connection form catalog. Bot-only entries cannot be used at Space or account scope. */

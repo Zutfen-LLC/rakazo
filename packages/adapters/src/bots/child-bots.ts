@@ -59,6 +59,10 @@ import { isSandboxGoneError } from "../computers/sandbox/sandbox-errors.js";
 import { sandboxKindCapabilities } from "../computers/sandbox/sandbox-kind-capabilities.js";
 import { BrowserStoppedReleaseError } from "../computers/screens/computer-screens.js";
 import { screenIsAsleep, toComputerRef } from "../computers/screens/computer-support.js";
+import {
+  recordBotMemoryRetirement,
+  startBotMemoryRetirement,
+} from "../memory/bot-memory-retirement.js";
 import { purgeDeletedBotMemory } from "../memory/conversation-memory-cleanup.js";
 import { wakeRun } from "../runs/wakeups/wake-run.js";
 import { removePiBotSessions } from "../runtime/pi/pi-session.js";
@@ -529,6 +533,12 @@ export async function destroyBot(
           WHERE "botId" = ${bot.id}
         `;
       }
+      const retireMemory =
+        deps.secretStore &&
+        (await recordBotMemoryRetirement(tx, deps.jobs, {
+          botId: bot.id,
+          spaceId: bot.spaceId,
+        }));
       await tx.botDeletion.create({
         data: {
           id: bot.id,
@@ -565,10 +575,14 @@ export async function destroyBot(
         groupMemory: groupCleanup.memory,
         cancelledGroupRuns: groupCleanup.cancelledRuns,
         pageShareSecrets: [...pageShareSecrets, ...groupCleanup.pageShareSecrets],
+        retireMemory,
       };
     }, THREAD_LOCK_TRANSACTION_OPTIONS),
   );
   if (!deletion) return { removedGroupIds: [] as string[], alreadyRemoved: true };
+  if (deletion.retireMemory && deps.secretStore) {
+    startBotMemoryRetirement({ ...deps, secretStore: deps.secretStore }, bot.id);
+  }
   void deletion.syncCalendars?.();
   if (deletion.meetingRetirements?.length) {
     await deps.meetings?.retireDeletedBotSessions(deletion.meetingRetirements);

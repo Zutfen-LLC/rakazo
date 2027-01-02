@@ -3252,6 +3252,7 @@ model SpaceMemoryProvisioning {
   tenantId          String
   connectedByUserId String
   autoProvision     Boolean  @default(false)
+  applicationKey    String?
   secretId          String   @unique
   secret            Secret   @relation(fields: [secretId], references: [id], onDelete: Cascade)
   createdAt         DateTime @default(now())
@@ -3272,11 +3273,31 @@ model BotMemoryProvisioning {
   connectionRevision String
   /// A Space owner agreed to replace a connection made by hand.
   replaceExisting    Boolean  @default(false)
+  attemptId          String?
+  reconnectChallenge String?
+  portalOrigin       String?
+  tenantId           String?
+  applicationKey     String?
+  principalId        String?
   createdAt          DateTime @default(now())
   updatedAt          DateTime @updatedAt
 
   @@id([botId, spaceId])
   @@map("bot_memory_provisioning")
+}
+
+/// Lifecycle intent survives removal of the bot and its connection. It contains no grant.
+model BotMemoryRetirement {
+  botId          String   @id
+  spaceId        String
+  externalId     String
+  portalOrigin   String?
+  tenantId       String?
+  applicationKey String?
+  principalId    String?
+  retiredAt      DateTime?
+
+  @@map("bot_memory_retirements")
 }
 
 /// Historical external write intent, not related to mutable source rows or secrets.

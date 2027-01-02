@@ -174,6 +174,7 @@ export {
   startBotMemoryProvisioning,
   updateMemoryProvisioning,
 } from "./memory/bot-memory-provisioning.js";
+export { retryBotMemoryRetirement } from "./memory/bot-memory-retirement.js";
 export { purgeClearedConversationMemory } from "./memory/conversation-memory-cleanup.js";
 export { readAgentMemory } from "./memory/memory-context.js";
 export { agentMemoryMaxBytes, buildAgentMemoryPrompt } from "./memory/memory-context.prompt.js";

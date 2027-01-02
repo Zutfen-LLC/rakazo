@@ -47,6 +47,14 @@ const RETRY_MS = 15_000;
 
 type Target = BackgroundJobPayloads["memory.provision-bot"];
 type Outcome = { status: Exclude<BotMemoryProvisioning["status"], "none">; reason?: string | null };
+type InactiveIdentity = { generation: number; principalId: string };
+type Reconnect = InactiveIdentity & { attemptId: string; secretId: string; userId: string };
+
+class AgentInactive extends EngramProvisioningRefusal {
+  constructor(readonly identity?: InactiveIdentity) {
+    super("denied", "agent_inactive");
+  }
+}
 
 interface BotMemoryProvisioningDeps {
   prisma: PrismaClient;
@@ -176,7 +184,12 @@ async function verifyConnection(
   await pinEngramOrigin(serviceOrigin, {
     allowPrivateEndpoint: deps.env?.mcpAllowPrivateEndpoint === true,
   });
-  return { portalOrigin, serviceOrigin, tenantId: connection.tenant_id.toLowerCase() };
+  return {
+    portalOrigin,
+    serviceOrigin,
+    tenantId: connection.tenant_id.toLowerCase(),
+    applicationKey: connection.application_key,
+  };
 }
 
 function originOf(value: string): string {
@@ -267,11 +280,16 @@ async function readSetup(
 }
 
 function publicSetup(found: Awaited<ReturnType<typeof readSetup>>): BotMemoryProvisioning {
+  const challenge = found.ours ? found.setup!.reconnectChallenge?.split(":") : undefined;
   return {
     available: Boolean(found.connection),
     status: found.ours ? (found.setup!.status as BotMemoryProvisioning["status"]) : "none",
     reason: found.ours ? found.setup!.reason : null,
     replacesExisting: found.byHand,
+    ...(challenge &&
+      challenge[3] === found.connection?.secretId && {
+        reconnectChallenge: challenge[0],
+      }),
   };
 }
 
@@ -302,12 +320,32 @@ async function recordSetup(
   tx: Prisma.TransactionClient,
   target: Target,
   replaceExisting: boolean,
+  reconnectChallenge?: string,
 ) {
   const { spaceId, botId } = target;
   const where = { botId_spaceId: target };
   await lockRows(tx, { bots: botId, bot_memory_connections: botId }, { spaceId });
+  if (
+    !(await tx.bot.findFirst({
+      where: { id: botId, spaceId, archivedAt: null },
+      select: { id: true },
+    }))
+  ) {
+    throw new IsolationError();
+  }
   const found = await readSetup(tx, target);
   if (!found.connection) throw notConnected();
+  const [nonce, generation, principalId, secretId] =
+    found.setup?.reconnectChallenge?.split(":") ?? [];
+  if (
+    reconnectChallenge !== undefined &&
+    (!found.ours ||
+      reconnectChallenge !== nonce ||
+      !principalId ||
+      secretId !== found.connection.secretId)
+  ) {
+    throw new ClientError("CONFLICT", "Engram memory setup changed. Open its settings again.");
+  }
   if (found.byHand && !replaceExisting) {
     throw new ClientError(
       "CONFLICT",
@@ -328,7 +366,9 @@ async function recordSetup(
     status: "pending",
     reason: null,
     connectionRevision: revision,
-    replaceExisting: found.byHand && replaceExisting,
+    replaceExisting: found.byHand ? replaceExisting : (found.setup?.replaceExisting ?? false),
+    attemptId: randomUUID(),
+    reconnectChallenge: null,
   };
   await tx.botMemoryProvisioning.upsert({
     where,
@@ -336,11 +376,22 @@ async function recordSetup(
       spaceId,
       botId,
       externalId: `${found.connection.installationId}.${spaceId}.${botId}`,
+      portalOrigin: found.connection.portalOrigin,
+      tenantId: found.connection.tenantId,
+      applicationKey: found.connection.applicationKey,
       ...values,
     },
     update: values,
   });
   await deps.jobs.enqueueIn(tx, memoryProvisionBotJob(target, new Date(Date.now() + BACKUP_MS)));
+  return reconnectChallenge === undefined
+    ? undefined
+    : {
+        attemptId: values.attemptId,
+        generation: Number(generation),
+        principalId: principalId!,
+        secretId: secretId!,
+      };
 }
 
 /** What bot creation adds to its own transaction, or undefined when this bot needs no setup. */
@@ -357,7 +408,9 @@ export async function botMemorySetupOnCreate(
   if (requested && !connection) throw notConnected();
   if (!connection || (!requested && !connection.autoProvision)) return undefined;
   if (!connection.autoProvision) await requireSpaceOwner(deps.prisma, actor);
-  return (tx, botId) => recordSetup(deps, tx, { spaceId: actor.spaceId, botId }, false);
+  return async (tx, botId) => {
+    await recordSetup(deps, tx, { spaceId: actor.spaceId, botId }, false);
+  };
 }
 
 export async function requestBotMemoryProvisioning(
@@ -367,19 +420,25 @@ export async function requestBotMemoryProvisioning(
 ): Promise<BotMemoryProvisioning> {
   await authorizeBot(deps.prisma, actor, input.botId);
   const target = { spaceId: actor.spaceId, botId: input.botId };
-  await transaction(deps.prisma, (tx) =>
-    recordSetup(deps, tx, target, input.replaceExisting ?? false),
-  );
-  startBotMemoryProvisioning(deps, target);
+  const approval = await transaction(deps.prisma, async (tx) => {
+    await requireSpaceOwner(tx, actor);
+    return recordSetup(deps, tx, target, input.replaceExisting ?? false, input.reconnectChallenge);
+  });
+  // Approval belongs only to this live request; no queued job can replay it.
+  startBotMemoryProvisioning(deps, target, approval && { ...approval, userId: actor.userId });
   return publicSetup(await readSetup(deps.prisma, target));
 }
 
 /** After the commit: set the bot up now. The backup job only matters if this process dies. */
-export function startBotMemoryProvisioning(deps: BotMemoryProvisioningDeps, target: Target): void {
+export function startBotMemoryProvisioning(
+  deps: BotMemoryProvisioningDeps,
+  target: Target,
+  reconnect?: Reconnect,
+): void {
   void (async () => {
     const tenant = await memoryProvisioningTenant(deps.prisma, target.spaceId);
     if (!tenant) return;
-    const settled = await runAsTenant(tenant, () => provisionBotMemory(deps, target));
+    const settled = await runAsTenant(tenant, () => provisionBotMemory(deps, target, reconnect));
     if (settled) await deps.jobs.cancel(memoryProvisionBotJobKey(target.botId));
     else await deps.jobs.enqueue(memoryProvisionBotJob(target, new Date(Date.now() + RETRY_MS)));
   })().catch((error: unknown) => {
@@ -414,6 +473,7 @@ export async function retryBotMemoryProvisioning(
 export async function provisionBotMemory(
   deps: BotMemoryProvisioningDeps,
   target: Target,
+  reconnect?: Reconnect,
 ): Promise<boolean> {
   return withLease(
     deps.prisma,
@@ -423,6 +483,8 @@ export async function provisionBotMemory(
       const found = await readSetup(deps.prisma, target);
       const { connection, setup } = found;
       if (!connection || !setup || !found.ours || setup.status === "connected") return true;
+      if (setup.reconnectChallenge || (reconnect && reconnect.attemptId !== setup.attemptId))
+        return true;
       const bot = await deps.prisma.bot.findFirst({
         where: { id: target.botId, spaceId: target.spaceId, archivedAt: null },
         select: { name: true },
@@ -431,6 +493,7 @@ export async function provisionBotMemory(
       const where = {
         ...target,
         connectionRevision: setup.connectionRevision,
+        attemptId: setup.attemptId,
       };
       try {
         const connectedBy = { spaceId: target.spaceId, userId: connection.connectedByUserId };
@@ -445,11 +508,77 @@ export async function provisionBotMemory(
           token: await deps.secrets.load(grant.ciphertext, grant.id),
           signal,
         });
+        if (
+          (setup.portalOrigin && setup.portalOrigin !== connection.portalOrigin) ||
+          (setup.tenantId && setup.tenantId !== connection.tenantId)
+        )
+          throw wrongIdentity();
+        const remote =
+          !setup.applicationKey || !connection.applicationKey ? await client.connection() : null;
+        if (remote && remote.tenant_id?.toLowerCase() !== connection.tenantId)
+          throw wrongIdentity();
+        const applicationKey = remote?.application_key ?? connection.applicationKey;
+        if (!applicationKey || (setup.applicationKey && setup.applicationKey !== applicationKey)) {
+          throw wrongIdentity();
+        }
+        if (!setup.applicationKey) {
+          if (found.current?.principalBinding && !setup.replaceExisting) {
+            const existing = await client.status(setup.externalId);
+            if (
+              existing.external_id !== setup.externalId ||
+              !existing.identity ||
+              principalBindingOf(existing.identity) !== found.current.principalBinding
+            )
+              throw wrongIdentity();
+          }
+          // A delete racing this backfill either captures the binding or prevents the PUT.
+          await transaction(deps.prisma, async (tx) => {
+            await lockRows(tx, { bots: target.botId }, { spaceId: target.spaceId });
+            const stamped = await tx.botMemoryProvisioning.updateMany({
+              where: { ...where, applicationKey: null },
+              data: {
+                applicationKey,
+                tenantId: connection.tenantId,
+                portalOrigin: connection.portalOrigin,
+              },
+            });
+            if (!stamped.count) throw new ClientError("CONFLICT", "Engram memory setup changed.");
+          });
+        }
         const { identity, apiKey } = await obtainCredential(
           client,
           setup.externalId,
           bot.name,
           signal,
+          (agent) => {
+            if (agent.external_id !== setup.externalId) throw wrongIdentity();
+            if (
+              agent.identity &&
+              (agent.identity.tenant_id.toLowerCase() !== connection.tenantId ||
+                (found.current?.principalBinding &&
+                  !setup.replaceExisting &&
+                  principalBindingOf(agent.identity) !== found.current.principalBinding))
+            )
+              throw wrongIdentity();
+          },
+          reconnect && {
+            ...reconnect,
+            authorize: async () => {
+              await requireSpaceOwner(deps.prisma, {
+                spaceId: target.spaceId,
+                userId: reconnect.userId,
+              });
+              const current = await readSetup(deps.prisma, target);
+              if (
+                !current.ours ||
+                current.setup?.attemptId !== reconnect.attemptId ||
+                current.connection?.secretId !== reconnect.secretId
+              ) {
+                throw new ClientError("CONFLICT", "Engram memory setup changed.");
+              }
+              signal.throwIfAborted();
+            },
+          },
         );
         if (identity.tenant_id.toLowerCase() !== connection.tenantId) throw wrongIdentity();
         await saveBotMemoryProviderConfig(
@@ -469,21 +598,22 @@ export async function provisionBotMemory(
             defaultMemoryScope: "isolated",
           },
           {
-            principalBinding: memoryProviderPrincipalBinding("engram", {
-              bindingTenant: identity.tenant_id.toLowerCase(),
-              bindingPrincipal: identity.principal_id.toLowerCase(),
-            })!,
+            principalBinding: principalBindingOf(identity),
             replaceBound: setup.replaceExisting,
-            record: (tx, connectionRevision) =>
-              tx.botMemoryProvisioning.updateMany({
+            record: async (tx, connectionRevision) => {
+              const saved = await tx.botMemoryProvisioning.updateMany({
                 where,
                 data: {
                   status: "connected",
                   reason: null,
                   replaceExisting: false,
+                  reconnectChallenge: null,
                   connectionRevision,
+                  principalId: identity.principal_id.toLowerCase(),
                 },
-              }),
+              });
+              if (!saved.count) throw new ClientError("CONFLICT", "Engram memory setup changed.");
+            },
           },
         );
         return true;
@@ -496,7 +626,14 @@ export async function provisionBotMemory(
         });
         await deps.prisma.botMemoryProvisioning.updateMany({
           where,
-          data: { status: outcome.status, reason: outcome.reason ?? null },
+          data: {
+            status: outcome.status,
+            reason: outcome.reason ?? null,
+            reconnectChallenge:
+              error instanceof AgentInactive && error.identity
+                ? `${randomUUID()}:${error.identity.generation}:${error.identity.principalId}:${connection.secretId}`
+                : null,
+          },
         });
         return outcome.status !== "unavailable";
       } finally {
@@ -518,16 +655,37 @@ async function obtainCredential(
   externalId: string,
   nickname: string,
   signal: AbortSignal,
+  verify: (agent: ProvisionedAgent) => void,
+  reconnect?: InactiveIdentity & { authorize: () => Promise<void> },
 ) {
-  const agent = await client.provision(externalId, nickname);
+  const agent = reconnect
+    ? await client.status(externalId)
+    : await client.provision(externalId, nickname);
+  verify(agent);
   const { generation, state } = agent.credential;
-  if (agent.status === "inactive") await client.change(externalId, "reactivate", generation);
-  else if (agent.status === "active" && (state === "claimed" || state === "unavailable")) {
+  if (agent.status === "inactive") {
+    if (!agent.identity) throw wrongIdentity();
+    if (
+      reconnect?.generation !== generation ||
+      reconnect.principalId !== agent.identity.principal_id
+    ) {
+      throw inactiveAgent(agent);
+    }
+    await reconnect.authorize();
+    await client.change(externalId, "reactivate", generation);
+  } else if (agent.status === "deactivating") {
+    throw new AgentInactive();
+  } else if (reconnect) {
+    throw new ClientError("CONFLICT", "Engram memory setup changed.");
+  } else if (agent.status === "active" && (state === "claimed" || state === "unavailable")) {
     await client.change(externalId, "rotate", generation);
   }
   const ready: ProvisionedAgent = await pollUntil(
     async () => {
       const current = await client.status(externalId);
+      verify(current);
+      if (current.status === "inactive") throw inactiveAgent(current);
+      if (current.status === "deactivating") throw new AgentInactive();
       if (current.status === "active" && current.credential.state === "ready") return current;
       const operation = current.operation?.status;
       if (operation !== "pending" && operation !== "retrying") {
@@ -545,6 +703,23 @@ async function obtainCredential(
   if (!ready.identity || ready.external_id !== externalId) throw wrongIdentity();
   const apiKey = await client.claim(externalId, ready.credential.generation);
   return { identity: ready.identity, apiKey };
+}
+
+function inactiveAgent(agent: ProvisionedAgent) {
+  return new AgentInactive(
+    (agent.identity && {
+      generation: agent.credential.generation,
+      principalId: agent.identity.principal_id,
+    }) ||
+      undefined,
+  );
+}
+
+function principalBindingOf(identity: NonNullable<ProvisionedAgent["identity"]>) {
+  return memoryProviderPrincipalBinding("engram", {
+    bindingTenant: identity.tenant_id.toLowerCase(),
+    bindingPrincipal: identity.principal_id.toLowerCase(),
+  })!;
 }
 
 function wrongIdentity() {

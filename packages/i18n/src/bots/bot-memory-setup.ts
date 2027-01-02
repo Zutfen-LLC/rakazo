@@ -16,6 +16,10 @@ const messages = {
     id: "The Engram account is not active.",
     message: "The Engram account is not active.",
   },
+  inactive: /* i18n */ {
+    id: "This bot's Engram memory is inactive.",
+    message: "This bot's Engram memory is inactive.",
+  },
   refused: /* i18n */ {
     id: "Engram did not confirm this bot's identity, so nothing was connected.",
     message: "Engram did not confirm this bot's identity, so nothing was connected.",
@@ -43,6 +47,7 @@ export function botMemorySetupMessage({
       return messages.full;
     case "denied":
       if (reason === "grant_invalid") return messages.reconnect;
+      if (reason === "agent_inactive") return messages.inactive;
       return reason === "not_entitled" ? messages.notEntitled : messages.refused;
     case "unavailable":
       return reason === "limited" ? messages.limited : messages.unavailable;

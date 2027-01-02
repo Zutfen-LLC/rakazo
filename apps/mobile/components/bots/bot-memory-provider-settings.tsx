@@ -252,12 +252,16 @@ function BotMemorySetupRow({ botId }: { botId: string }) {
   const { t, i18n } = useLingui();
   const read = rpcQuery("memory/botProvisioning", { botId });
   const query = useScreenQuery(read);
+  const setup = query.data;
   const start = useSave({
     save: (replaceExisting: boolean, send) =>
-      send("memory/provisionBot", { botId, replaceExisting }),
+      send("memory/provisionBot", {
+        botId,
+        replaceExisting,
+        ...(setup?.reconnectChallenge && { reconnectChallenge: setup.reconnectChallenge }),
+      }),
     stale: [read.queryKey, rpcQuery("memory/botProviderConfig", { botId }).queryKey],
   });
-  const setup = query.data;
   const action = botMemorySetupAction(setup);
   if (!setup || !action) return null;
   const confirmReplace = () =>

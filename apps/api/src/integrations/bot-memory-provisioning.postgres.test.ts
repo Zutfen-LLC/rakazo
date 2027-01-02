@@ -3,7 +3,12 @@ import type { ServerResponse } from "node:http";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { createRouterClient } from "@orpc/server";
-import { EncryptedSecretStore, provisionBotMemory } from "@rakazo/adapters";
+import {
+  EncryptedSecretStore,
+  GraphileJobPublisher,
+  provisionBotMemory,
+  retryBotMemoryRetirement,
+} from "@rakazo/adapters";
 import type { Actor } from "@rakazo/contracts";
 import { BOT_COLORS } from "@rakazo/contracts";
 import type { PrismaClient } from "@rakazo/db";
@@ -22,6 +27,7 @@ interface FakeAgent {
   generation: number;
   state: "ready" | "claimed";
   key: string;
+  inactive?: boolean;
 }
 
 /** Engram's provisioning and identity routes, holding just enough state to be retried against. */
@@ -29,10 +35,15 @@ class FakeEngram {
   readonly tenant = randomUUID();
   readonly agents = new Map<string, FakeAgent>();
   readonly nicknames: string[] = [];
+  readonly fenced = new Set<string>();
   seats = 10;
   revoked = false;
   loseNextClaim = false;
   wrongIdentity = false;
+  reactivations = 0;
+  retirementStatus = 204;
+  refusedLatePuts = 0;
+  private putGate?: { arrived: () => void; release: Promise<void> };
   readonly url: Promise<string>;
   private readonly publicKey = generateKeyPairSync("rsa", {
     modulusLength: 2048,
@@ -46,7 +57,14 @@ class FakeEngram {
     });
     req.on("end", () => {
       const bearer = req.headers.authorization?.replace(/^Bearer /, "") ?? "";
-      this.route(req.method!, req.url!, bearer, body ? JSON.parse(body) : {}, res);
+      const route = () =>
+        this.route(req.method!, req.url!, bearer, body ? JSON.parse(body) : {}, res);
+      if (req.method === "PUT" && this.putGate) {
+        const gate = this.putGate;
+        this.putGate = undefined;
+        gate.arrived();
+        void gate.release.then(route);
+      } else route();
     });
   });
 
@@ -63,6 +81,21 @@ class FakeEngram {
     await new Promise((resolve) => this.server.close(resolve));
   }
 
+  pauseNextPut() {
+    let signalArrival!: () => void;
+    let release!: () => void;
+    const arrived = new Promise<void>((resolve) => {
+      signalArrival = resolve;
+    });
+    this.putGate = {
+      arrived: signalArrival,
+      release: new Promise<void>((resolve) => {
+        release = resolve;
+      }),
+    };
+    return { arrived, release };
+  }
+
   private route(
     method: string,
     url: string,
@@ -75,7 +108,9 @@ class FakeEngram {
       res.end(JSON.stringify(answer));
     };
     if (url === "/whoami") {
-      const agent = [...this.agents.values()].find(({ key }) => key === bearer);
+      const agent = [...this.agents.values()].find(
+        ({ key, inactive }) => !inactive && key === bearer,
+      );
       if (!agent) return respond(401, {});
       return respond(200, {
         principal_id: this.wrongIdentity ? randomUUID() : agent.principal,
@@ -93,7 +128,7 @@ class FakeEngram {
         public_key: this.publicKey,
       });
     }
-    const used = this.agents.size;
+    const used = [...this.agents.values()].filter((agent) => !agent.inactive).length;
     const capacity = {
       state: "active",
       allocated: used,
@@ -107,6 +142,7 @@ class FakeEngram {
     if (url.endsWith("/v1/connection")) {
       return respond(200, {
         schema_version: "1",
+        application_key: "rakazo",
         tenant_id: this.tenant,
         core_origin: `http://127.0.0.1:${(this.server.address() as AddressInfo).port}`,
         capacity,
@@ -114,7 +150,18 @@ class FakeEngram {
     }
     const [externalId = "", action] = url.split("/agents/")[1]!.split("/").map(decodeURIComponent);
     let agent = this.agents.get(externalId);
+    if (action === "retire") {
+      if (this.retirementStatus === 503) return respond(503, {});
+      this.fenced.add(externalId);
+      if (this.retirementStatus === 202) return respond(202, {});
+      if (agent) agent.inactive = true;
+      return respond(204, null);
+    }
     if (method === "PUT") {
+      if (this.fenced.has(externalId)) {
+        this.refusedLatePuts += 1;
+        return respond(409, { code: "AGENT_RETIRED" });
+      }
       this.nicknames.push(String(body.nickname));
       if (!agent && used >= this.seats) {
         return respond(409, { code: "AGENT_CAPACITY_EXHAUSTED", recovery: "Free one.", capacity });
@@ -122,7 +169,18 @@ class FakeEngram {
       agent ??= { principal: randomUUID(), generation: 1, state: "ready", key: this.newKey() };
       this.agents.set(externalId, agent);
     }
-    if (!agent) return respond(404, {});
+    if (!agent) return respond(404, { code: "AGENT_NOT_FOUND" });
+
+    if (
+      action === "reactivate" &&
+      agent.inactive &&
+      agent.generation === body.expected_generation
+    ) {
+      this.reactivations += 1;
+      agent.inactive = false;
+      agent.generation += 1;
+      Object.assign(agent, { state: "ready", key: this.newKey() });
+    }
     if (action === "rotate") {
       agent.generation += 1;
       Object.assign(agent, { state: "ready", key: this.newKey() });
@@ -138,8 +196,11 @@ class FakeEngram {
     }
     return respond(200, {
       external_id: externalId,
-      status: "active",
-      credential: { generation: agent.generation, state: agent.state },
+      status: agent.inactive ? "inactive" : "active",
+      credential: {
+        generation: agent.generation,
+        state: agent.inactive ? "unavailable" : agent.state,
+      },
       operation: { kind: "provision", status: "succeeded" },
       identity: { tenant_id: this.tenant, principal_id: agent.principal },
     });
@@ -162,18 +223,12 @@ describe.skipIf(!enabled)("automatic bot memory (PostgreSQL)", () => {
   let baseUrl: string;
   let spaceId: string;
 
-  const jobs = {
-    cancel: vi.fn(async () => undefined),
-    enqueue: vi.fn(async () => undefined),
-    enqueueIn: vi.fn(async () => undefined),
-    enqueueManyIn: vi.fn(async () => undefined),
-    cancelIn: vi.fn(async () => undefined),
-    close: vi.fn(async () => undefined),
-  };
+  let jobs: GraphileJobPublisher;
+  const secrets = new EncryptedSecretStore("fixture-only-key");
   const deps = () =>
     ({
       prisma: app.prisma,
-      secrets: new EncryptedSecretStore("fixture-only-key"),
+      secrets,
       env: { mcpAllowPrivateEndpoint: true },
       events: createThreadEvents(app.prisma),
       jobs,
@@ -216,6 +271,7 @@ describe.skipIf(!enabled)("automatic bot memory (PostgreSQL)", () => {
   beforeAll(async () => {
     vi.stubEnv("MCP_ALLOW_PRIVATE_ENDPOINT", "true");
     app = createDb(databaseUrl!, { encryptContent: false });
+    jobs = new GraphileJobPublisher(app.pool);
     owner = createDb(ownerUrl!, { encryptContent: false });
     system = asSystem(owner.prisma);
     await system.organization.create({
@@ -235,6 +291,7 @@ describe.skipIf(!enabled)("automatic bot memory (PostgreSQL)", () => {
   });
 
   beforeEach(async () => {
+    vi.spyOn(jobs, "enqueueIn");
     await engram?.close();
     engram = new FakeEngram();
     baseUrl = await engram.url;
@@ -263,6 +320,7 @@ describe.skipIf(!enabled)("automatic bot memory (PostgreSQL)", () => {
   afterAll(async () => {
     vi.unstubAllEnvs();
     await engram?.close();
+    await jobs?.close();
     await Promise.all([app?.pool.end(), owner?.pool.end()]);
   });
 
@@ -286,7 +344,7 @@ describe.skipIf(!enabled)("automatic bot memory (PostgreSQL)", () => {
       await as(ownerId).memory.provisioning(),
       await as(ownerId).memory.botProviderConfig({ botId: first.id }),
       await as(ownerId).memory.botProvisioning({ botId: first.id }),
-      jobs.enqueueIn.mock.calls.map((call: unknown[]) => call[1]),
+      vi.mocked(jobs.enqueueIn).mock.calls.map((call) => call[1]),
     ]);
     expect(visible).not.toContain(TOKEN);
     expect(visible).not.toContain("eng_synthetic_");
@@ -312,12 +370,170 @@ describe.skipIf(!enabled)("automatic bot memory (PostgreSQL)", () => {
     expect(agent).toMatchObject({ principal, generation: 2 });
   });
 
+  it("does not reactivate an administratively disabled agent on background setup", async () => {
+    await connect();
+    engram.loseNextClaim = true;
+    const bot = await create("Paused by administrator");
+    expect(await settled(bot.id)).toMatchObject({ status: "unavailable" });
+    const [agent] = engram.agents.values();
+    agent!.inactive = true;
+    await runAsTenant({ spaceId, userId: ownerId }, () =>
+      provisionBotMemory(deps(), { spaceId, botId: bot.id }),
+    );
+    expect(engram.reactivations).toBe(0);
+    const inactive = await settled(bot.id);
+    expect(inactive).toMatchObject({ status: "denied", reason: "agent_inactive" });
+    expect(await connection(bot.id)).toMatchObject({ mode: "DISABLED", secretId: null });
+    const { principal } = agent!;
+    const input = { botId: bot.id, reconnectChallenge: inactive.reconnectChallenge };
+    expect(input.reconnectChallenge).toBeTruthy();
+    await expect(as(memberId).memory.provisionBot(input)).rejects.toThrow();
+    await as(ownerId).memory.provisionBot(input);
+    expect(await settled(bot.id)).toMatchObject({ status: "connected" });
+    expect(agent).toMatchObject({ principal, generation: 2, inactive: false });
+    expect(engram.agents.size).toBe(1);
+    agent!.inactive = true;
+    await expect(as(ownerId).memory.provisionBot(input)).rejects.toThrow("memory setup changed");
+    expect(engram.reactivations).toBe(1);
+    expect(agent!.inactive).toBe(true);
+  });
+
+  it("retires automatic memory on permanent removal but not on archive", async () => {
+    await connect();
+    engram.seats = 1;
+    const bot = await create("Retire");
+    expect(await settled(bot.id)).toMatchObject({ status: "connected" });
+    const [agent] = engram.agents.values();
+    const { principal, key } = agent!;
+    await as(ownerId).bots.archive({ botId: bot.id });
+    expect(agent!.inactive).not.toBe(true);
+    await as(ownerId).bots.restore({ botId: bot.id });
+    expect((await connection(bot.id)).mode).toBe("CUSTOM");
+    const current = await connection(bot.id);
+    const managed = {
+      id: randomUUID(),
+      spaceId,
+      userId: ownerId,
+      botId: bot.id,
+      threadId: bot.threadId,
+      generation: 0,
+      provider: "engram",
+      secretId: current.secretId!,
+      secretKind: "bot-memory-provider",
+      secretVersion: randomUUID(),
+      settings: { bindingTenant: engram.tenant, bindingPrincipal: principal },
+    };
+    const otherId = randomUUID();
+    await system.memoryHistoryWrite.createMany({
+      data: [
+        managed,
+        {
+          ...managed,
+          id: otherId,
+          settings: { bindingTenant: engram.tenant, bindingPrincipal: randomUUID() },
+        },
+      ],
+    });
+    await as(ownerId).bots.remove({ botId: bot.id, deleteMemories: true });
+    await vi.waitFor(() => expect(agent).toMatchObject({ principal, inactive: true }));
+    const origins = await system.memoryHistoryWrite.findMany({
+      where: { id: { in: [managed.id, otherId] } },
+    });
+    expect(Object.fromEntries(origins.map(({ id, cleanupState }) => [id, cleanupState]))).toEqual({
+      [managed.id]: "live",
+      [otherId]: "pending",
+    });
+    expect(
+      (await fetch(`${baseUrl}/whoami`, { headers: { authorization: `Bearer ${key}` } })).status,
+    ).toBe(401);
+    expect(await settled((await create("Seat reused")).id)).toMatchObject({ status: "connected" });
+  });
+
+  it("keeps a durable retirement pending through an outage and until revocation is confirmed", async () => {
+    await connect();
+    engram.seats = 1;
+    const bot = await create("Needs retirement retry");
+    await settled(bot.id);
+    const [agent] = engram.agents.values();
+    const read = () => system.botMemoryRetirement.findUniqueOrThrow({ where: { botId: bot.id } });
+    const retry = () =>
+      retryBotMemoryRetirement({ prisma: app.prisma, secretStore: secrets }, bot.id);
+    engram.retirementStatus = 503;
+    await as(ownerId).bots.remove({ botId: bot.id, deleteMemories: false });
+    expect(await system.bot.findUnique({ where: { id: bot.id } })).toBeNull();
+    expect((await read()).retiredAt).toBeNull();
+    const backup = await owner.pool.query("SELECT key FROM graphile_worker.jobs WHERE key = $1", [
+      `memory.retire-bot:${bot.id}`,
+    ]);
+    expect(backup.rowCount).toBe(1);
+    await expect(retry()).rejects.toMatchObject({ held: true });
+    engram.retirementStatus = 202;
+    await expect(retry()).rejects.toMatchObject({ held: true });
+    expect((await read()).retiredAt).toBeNull();
+    expect(agent!.inactive).not.toBe(true);
+    const waiting = await create("Seat still held");
+    expect(await settled(waiting.id)).toMatchObject({ status: "capacity_exhausted" });
+    engram.retirementStatus = 204;
+    await retry();
+    expect((await read()).retiredAt).toBeInstanceOf(Date);
+    await expect(retry()).resolves.toBeUndefined();
+    expect(agent!.inactive).toBe(true);
+  });
+
+  it("fences a provisioning PUT that arrives after the bot is permanently removed", async () => {
+    await connect();
+    const put = engram.pauseNextPut();
+    try {
+      const bot = await create("Provisioning during deletion");
+      await put.arrived;
+      const { externalId } = await setupRow(bot.id);
+      expect(engram.agents.has(externalId)).toBe(false);
+      await as(ownerId).bots.remove({ botId: bot.id, deleteMemories: false });
+      await vi.waitFor(async () => {
+        const retirement = await system.botMemoryRetirement.findUnique({
+          where: { botId: bot.id },
+        });
+        expect(retirement?.retiredAt).toBeInstanceOf(Date);
+      });
+      put.release();
+      await vi.waitFor(() => expect(engram.refusedLatePuts).toBe(1));
+      expect(engram.agents.size).toBe(0);
+    } finally {
+      put.release();
+    }
+  });
+
   it("connects nothing when the credential answers as another identity", async () => {
     await connect();
     engram.wrongIdentity = true;
     const bot = await create("Impostor");
     expect(await settled(bot.id)).toMatchObject({ status: "denied", reason: "identity_mismatch" });
     expect(await connection(bot.id)).toMatchObject({ mode: "DISABLED", secretId: null });
+  });
+
+  it("does not retire a manually connected identity on permanent removal", async () => {
+    await connect(false);
+    const bot = await create("Manual identity");
+    const manual: FakeAgent = {
+      principal: randomUUID(),
+      generation: 1,
+      state: "claimed",
+      key: "eng_synthetic_manual",
+    };
+    engram.agents.set("manual", manual);
+    await as(ownerId).memory.saveBotProviderConfig({
+      botId: bot.id,
+      revision: null,
+      mode: "CUSTOM",
+      provider: "engram",
+      defaultMemoryScope: "isolated",
+      settings: { baseUrl },
+      credentials: { apiKey: manual.key },
+    });
+    await as(ownerId).bots.remove({ botId: bot.id, deleteMemories: false });
+    expect(await system.botMemoryRetirement.findUnique({ where: { botId: bot.id } })).toBeNull();
+    expect(manual.inactive).not.toBe(true);
+    expect(engram.fenced.size).toBe(0);
   });
 
   it("saves the bot without memory when seats run out, then connects it on retry", async () => {

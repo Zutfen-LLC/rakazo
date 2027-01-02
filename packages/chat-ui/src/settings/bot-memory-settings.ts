@@ -31,7 +31,7 @@ export function botMemorySetupAction(
   if (!setup.available || setup.status === "pending") return "none";
   if (setup.status === "none") return "setup";
   // Engram can turn an identity off without telling this app, so a connected bot can renew it.
-  return setup.status === "connected" ? "reconnect" : "retry";
+  return setup.status === "connected" || setup.reconnectChallenge ? "reconnect" : "retry";
 }
 
 /** Discard drafts on a bot/Space/session change, or on a newer server revision. */

@@ -28,6 +28,7 @@ const capacitySchema = z.object({
 });
 const connectionSchema = z.object({
   schema_version: z.literal("1"),
+  application_key: z.string().min(2).max(64),
   tenant_id: z.uuid().nullable(),
   core_origin: z.string().nullable(),
   capacity: capacitySchema,
@@ -90,7 +91,7 @@ export function engramProvisioningClient(input: {
 }) {
   const origin = normalizeOrigin(input.portalOrigin);
   async function call<T>(
-    schema: z.ZodType<T>,
+    schema: z.ZodType<T> | ((status: number) => T),
     method: "GET" | "PUT" | "POST",
     path: string,
     body?: unknown,
@@ -132,6 +133,7 @@ export function engramProvisioningClient(input: {
       throw new EngramProvisioningRefusal("unavailable");
     }
     if (status < 200 || status >= 300) throw refusal(status, answer);
+    if (typeof schema === "function") return schema(status);
     const parsed = schema.safeParse(answer);
     if (!parsed.success) throw new EngramProvisioningRefusal("unavailable");
     return parsed.data;
@@ -142,6 +144,8 @@ export function engramProvisioningClient(input: {
     provision: (externalId: string, nickname: string) =>
       call(agentSchema, "PUT", agent(externalId), { nickname }),
     status: (externalId: string) => call(agentSchema, "GET", agent(externalId)),
+    retire: (externalId: string) =>
+      call((status) => status === 204, "POST", `${agent(externalId)}/retire`),
     change: (externalId: string, action: "rotate" | "reactivate", generation: number) =>
       call(agentSchema, "POST", `${agent(externalId)}/${action}`, {
         expected_generation: generation,
