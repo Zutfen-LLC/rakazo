@@ -687,14 +687,14 @@ describe("reviewing submissions", () => {
 
   it("ends a long skill description at a word boundary with an ellipsis", async () => {
     const { deps, prisma } = await submitted();
-    const words = Array.from({ length: 80 }, (_, i) => `word${i}`);
+    const words = Array.from({ length: 80 }, (_, i) => "word" + i);
     preview.mockResolvedValue({
       source: { gitUrl: "https://github.com/acme/plugins", subdir: "tickets" },
       resolvedSha: SHA,
       mcpServers: [],
       skills: [
         { name: "short", description: "Search tickets" },
-        { name: "long", description: `\0  ${words.join(" ")}  ` },
+        { name: "long", description: "\0  " + words.join(" ") + "  " },
       ],
       skipped: [],
     });
@@ -707,7 +707,7 @@ describe("reviewing submissions", () => {
     expect([...stored].length).toBeLessThanOrEqual(300);
     expect(stored.endsWith("…")).toBe(true);
     const kept = stored.slice(0, -1);
-    expect(words.join(" ").startsWith(`${kept} `)).toBe(true);
+    expect(words.join(" ").startsWith(kept + " ")).toBe(true);
     expect(words).toContain(kept.split(" ").at(-1));
   });
 });
